@@ -53,7 +53,7 @@ object SecurityFloors {
 
     fun applyTo(configuration: Configuration) = configuration.resolutionStrategy.eachDependency {
         val floor = floors["${requested.group}:${requested.name}"] ?: return@eachDependency
-        val version = requested.version ?: return@eachDependency
+        val version = requested.version?.takeIf { it.isNotBlank() } ?: return@eachDependency
         if (!isBelow(version, floor)) return@eachDependency
         // guava ships -android and -jre flavours; keep whichever was asked for.
         val flavour = if (requested.name == "guava") {

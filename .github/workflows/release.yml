@@ -28,6 +28,7 @@ jobs:
   # the release job re-checks the remote tag before signing and before publishing.
   resolve:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
       sha: ${{ steps.resolve.outputs.sha }}
@@ -57,6 +58,7 @@ jobs:
   gate-android:
     needs: resolve
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -69,7 +71,7 @@ jobs:
       - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 21
 
       # See ci.yml's `android` job for why `packages: ''` replaces this action's
       # default ("tools platform-tools", which no longer resolves — the legacy
@@ -92,6 +94,7 @@ jobs:
   gate-instrumentation:
     needs: resolve
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -102,7 +105,7 @@ jobs:
       - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 21
 
       - run: cp app/google-services.ci.json app/google-services.json
       - run: chmod +x gradlew
@@ -119,12 +122,14 @@ jobs:
           api-level: 29
           target: google_apis
           arch: x86_64
+          profile: pixel_6
           disable-animations: true
           script: ./gradlew connectedProdDebugAndroidTest --no-daemon
 
   gate-web:
     needs: resolve
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -158,6 +163,9 @@ jobs:
       - run: npm audit --audit-level=high
         working-directory: web
 
+      - run: npm run test:prod-env
+        working-directory: web
+
       - run: npm test
         working-directory: web
 
@@ -170,12 +178,16 @@ jobs:
       - run: npm run lint:telemetry
         working-directory: web
 
+      - run: npm run lint:hooks
+        working-directory: web
+
       - run: npm run build
         working-directory: web
 
   gate-rules:
     needs: resolve
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -207,6 +219,7 @@ jobs:
   gate-telemetry:
     needs: resolve
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -223,9 +236,72 @@ jobs:
       - run: npm test
         working-directory: tools/error-endpoint
 
-  release:
-    needs: [resolve, gate-android, gate-instrumentation, gate-web, gate-rules, gate-telemetry]
+  gate-android-recovery-integration:
+    needs: resolve
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+      - uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          packages: ''
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+        working-directory: web
+      - run: |
+          cp app/google-services.ci.json app/google-services.json
+          chmod +x gradlew
+      - run: exec python3 -B scripts/test_firestore_recovery_runner.py
+      - run: exec bash scripts/run-firestore-recovery-tests.sh
+
+  gate-browser-security:
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+        working-directory: web
+      - name: Write emulator-only Firebase config
+        run: |
+          cat > web/.env.emulator <<'EOF'
+          VITE_FIREBASE_API_KEY=fake-api-key
+          VITE_FIREBASE_AUTH_DOMAIN=localhost
+          VITE_FIREBASE_PROJECT_ID=demo-ausgegeben
+          VITE_FIREBASE_APP_ID=1:0:web:0
+          VITE_FIREBASE_USE_EMULATORS=true
+          EOF
+      - run: npx playwright install --with-deps chromium
+        working-directory: web
+      - run: npm run test:e2e
+        working-directory: web
+
+  release:
+    needs: [resolve, gate-android, gate-android-recovery-integration, gate-instrumentation, gate-web, gate-rules, gate-telemetry, gate-browser-security]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     # SUPPLY-1: signing material and publish secrets live in the production-release
     # GitHub Environment, which requires a manual deployment approval (required
     # reviewer) before this job runs — the secrets are never exposed to a run that
@@ -239,6 +315,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
           # Full history + tags: the publish step derives the release-notes range from
           # `git describe --tags HEAD^`, which on the default shallow clone always failed,
           # silently passing an empty --notes-start-tag and falling through to the
@@ -260,7 +337,7 @@ jobs:
       - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 21
 
       # See ci.yml's `android` job for why `packages: ''` replaces this action's
       # default ("tools platform-tools", which no longer resolves — the legacy
@@ -298,6 +375,11 @@ jobs:
             exit 1
           fi
           printf '%s' "$GOOGLE_SERVICES_JSON" | base64 -d > app/google-services.json
+          PROJECT_ID=$(python3 -c 'import json; print(json.load(open("app/google-services.json"))["project_info"]["project_id"])')
+          if [ "$PROJECT_ID" != "ausgegeben01" ]; then
+            echo "::error::Decoded app/google-services.json targets '$PROJECT_ID' instead of production project 'ausgegeben01'"
+            exit 1
+          fi
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > release.jks
 
       # Android will not install an APK whose versionCode is not greater than the
@@ -508,19 +590,23 @@ jobs:
           RELEASE_TITLE: Ausgegeben ${{ steps.version.outputs.name }}
         # --verify-tag: never let `gh release create` create a tag that has vanished.
         run: |
-          gh release create "$RELEASE_TAG" \
-            "$APK_NAME" \
-            SHA256SUMS \
-            --verify-tag \
-            --title "$RELEASE_TITLE" \
-            --generate-notes \
-            --notes-start-tag "$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo '')" \
-          || gh release create "$RELEASE_TAG" \
-                 "$APK_NAME" \
-                 SHA256SUMS \
-                 --verify-tag \
-                 --title "$RELEASE_TITLE" \
-                 --generate-notes
+          PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || true)
+          if [ -n "$PREV_TAG" ]; then
+            gh release create "$RELEASE_TAG" \
+              "$APK_NAME" \
+              SHA256SUMS \
+              --verify-tag \
+              --title "$RELEASE_TITLE" \
+              --generate-notes \
+              --notes-start-tag "$PREV_TAG"
+          else
+            gh release create "$RELEASE_TAG" \
+              "$APK_NAME" \
+              SHA256SUMS \
+              --verify-tag \
+              --title "$RELEASE_TITLE" \
+              --generate-notes
+          fi
 
       # Covers the failure paths that never reach the early shred above.
       - name: Shred signing material

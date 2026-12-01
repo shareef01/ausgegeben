@@ -31,6 +31,10 @@ android-sdk/
 /build
 /app/build
 
+# Python bytecode
+__pycache__/
+*.pyc
+
 # OS
 .DS_Store
 
