@@ -17,12 +17,37 @@ const JWKS_CACHE_SECONDS = 6 * 60 * 60;
 // anyone can mint a token with an unknown kid, and verification runs before the rate
 // limit: without a floor each such request cost an outbound fetch to Google.
 const JWKS_FORCED_REFRESH_COOLDOWN_SECONDS = 60;
+const ALLOWED_SOURCES = new Set(['render', 'window', 'promise', 'manual']);
 let jwksCache = null;
 let lastForcedRefreshAt = -Infinity;
+
+// In-isolate fixed-window counters. On `*.workers.dev` subdomains Cloudflare's
+// `caches.default` is a silent no-op (match always returns undefined and put succeeds
+// without storing), and `env.REPORT_LIMITER` is inactive on this account. These
+// in-memory counters provide real per-isolate enforcement on `*.workers.dev` and also
+// close the intra-isolate Cache API read-then-write race without adding paid storage.
+// Capped to prevent memory exhaustion from spoofed/distributed IP floods.
+const MAX_ISOLATE_KEYS = 2048;
+const PRE_AUTH_RATE_LIMIT = 60;
+let isolateWindow = -1;
+let isolateCounters = new Map();
+let preAuthWindow = -1;
+let preAuthCounters = new Map();
 
 function resetJwksCacheForTests() {
   jwksCache = null;
   lastForcedRefreshAt = -Infinity;
+  isolateWindow = -1;
+  isolateCounters = new Map();
+  preAuthWindow = -1;
+  preAuthCounters = new Map();
+}
+
+function resetRateLimitersForTests() {
+  isolateWindow = -1;
+  isolateCounters = new Map();
+  preAuthWindow = -1;
+  preAuthCounters = new Map();
 }
 
 function corsHeaders(origin) {
@@ -42,13 +67,13 @@ function decodeBase64Url(value) {
 }
 
 async function readJwks(fetcher, nowSeconds, forceRefresh = false) {
-  if (!forceRefresh && jwksCache && jwksCache.expiresAt > nowSeconds) return jwksCache.keys;
+  if (!forceRefresh && jwksCache && jwksCache.expiresAt > nowSeconds) return jwksCache;
   const response = await fetcher(APP_CHECK_JWKS);
   if (!response.ok) throw new Error('jwks_fetch_failed');
   const body = await response.json();
   if (!body || !Array.isArray(body.keys)) throw new Error('jwks_invalid');
-  jwksCache = { keys: body.keys, expiresAt: nowSeconds + JWKS_CACHE_SECONDS };
-  return body.keys;
+  jwksCache = { keys: body.keys, imported: new Map(), expiresAt: nowSeconds + JWKS_CACHE_SECONDS };
+  return jwksCache;
 }
 
 /** Verify Firebase App Check exactly as required for a custom backend. */
@@ -69,20 +94,24 @@ async function verifyAppCheckToken(token, env, fetcher = fetch, nowSeconds = Mat
     if (!Number.isFinite(claims.exp) || claims.exp <= nowSeconds) return false;
     if (!Number.isFinite(claims.iat) || claims.iat > nowSeconds + 60) return false;
 
-    let jwks = await readJwks(fetcher, nowSeconds);
-    let jwk = jwks.find((candidate) => candidate?.kid === header.kid);
+    let cached = await readJwks(fetcher, nowSeconds);
+    let jwk = cached.keys.find((candidate) => candidate?.kid === header.kid);
     // Firebase can rotate signing keys before our six-hour cache expires. Refresh
     // once for an unknown kid, at most once per cooldown per isolate, then fail closed;
     // a forged token can trigger neither a fetch loop nor a fetch per request.
     if (!jwk && nowSeconds - lastForcedRefreshAt >= JWKS_FORCED_REFRESH_COOLDOWN_SECONDS) {
       lastForcedRefreshAt = nowSeconds;
-      jwks = await readJwks(fetcher, nowSeconds, true);
-      jwk = jwks.find((candidate) => candidate?.kid === header.kid);
+      cached = await readJwks(fetcher, nowSeconds, true);
+      jwk = cached.keys.find((candidate) => candidate?.kid === header.kid);
     }
     if (!jwk) return false;
-    const key = await crypto.subtle.importKey(
-      'jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify'],
-    );
+    let key = cached.imported.get(header.kid);
+    if (!key) {
+      key = await crypto.subtle.importKey(
+        'jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify'],
+      );
+      cached.imported.set(header.kid, key);
+    }
     return await crypto.subtle.verify(
       'RSASSA-PKCS1-v1_5', key, decodeBase64Url(parts[2]),
       new TextEncoder().encode(`${parts[0]}.${parts[1]}`),
@@ -133,15 +162,17 @@ function isAllowedOrigin(origin, env) {
  */
 function logSafe(value, max) {
   return String(value ?? '')
-    // Newlines, tabs and the rest of C0/C1 become spaces so nothing can break out of
-    // its log line. Written with escapes rather than literal control bytes.
-    .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+    // Newlines, tabs, C0/C1, and Unicode line/paragraph separators become spaces so
+    // nothing can break out of its log line.
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ')
     .replace(/Bearer\s+[A-Za-z0-9._~+\/-]+=*/gi, 'Bearer [REDACTED]')
     // The final segment (signature) is optional: an unsigned/`alg:none` JWT has an
     // empty third segment, which `+` (one-or-more) previously failed to match. No
     // trailing \b either — see errorSink.ts's redact() for why that also silently
     // fails to match a trailing-dot JWT even once `*` allows the empty segment.
     .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g, '[JWT REDACTED]')
+    .replace(/\bAIza[0-9A-Za-z_-]{30,}\b/g, '[APIKEY REDACTED]')
+    .replace(/\busers\/[A-Za-z0-9_-]{6,}(?=\/|$|\s)/g, 'users/[UID REDACTED]')
     .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '[EMAIL REDACTED]')
     // Consume to the next field separator (or end of string), not just to the next
     // space — see errorSink.ts's redact() for the exact bug this closes.
@@ -195,8 +226,40 @@ const RATE_WINDOW_SECONDS = 60;
  * writes land, undercounting by up to (burst size - 1). Fine for an abuse backstop;
  * would not be fine as the sole guard for something that needed an exact ceiling.
  */
+function checkIsolateCounter(store, windowRef, key, limit) {
+  const window = Math.floor(Date.now() / (RATE_WINDOW_SECONDS * 1000));
+  if (windowRef.current !== window) {
+    store.clear();
+    windowRef.current = window;
+  }
+  const seen = store.get(key) ?? 0;
+  if (seen >= limit) return false;
+  if (!store.has(key) && store.size >= MAX_ISOLATE_KEYS) {
+    // Bound map memory under distributed IP floods; reject new keys once saturated.
+    return false;
+  }
+  store.set(key, seen + 1);
+  return true;
+}
+
+function withinPreAuthRateLimit(request) {
+  const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown';
+  const ref = { current: preAuthWindow };
+  const ipOk = checkIsolateCounter(preAuthCounters, ref, ip, PRE_AUTH_RATE_LIMIT);
+  const globalOk = ipOk && checkIsolateCounter(preAuthCounters, ref, '__preauth_global__', GLOBAL_RATE_LIMIT * 2);
+  preAuthWindow = ref.current;
+  return globalOk;
+}
+
 async function checkAndIncrement(key, limit) {
   const window = Math.floor(Date.now() / (RATE_WINDOW_SECONDS * 1000));
+  // Synchronous in-isolate check runs first: enforces real limits on `*.workers.dev`
+  // (where `caches.default` is a silent no-op) and closes the intra-isolate race.
+  const ref = { current: isolateWindow };
+  const isolateOk = checkIsolateCounter(isolateCounters, ref, key, limit);
+  isolateWindow = ref.current;
+  if (!isolateOk) return false;
+
   // A synthetic GET is the documented way to key the Cache API by something other
   // than a real URL. The host is deliberately unroutable.
   const cacheKey = new Request(`https://ratelimit.invalid/${encodeURIComponent(key)}/${window}`);
@@ -311,8 +374,20 @@ async function readBodyCapped(request, max) {
   return new TextDecoder().decode(bytes);
 }
 
+function isValidReportPayload(report) {
+  if (!report || typeof report !== 'object' || Array.isArray(report)) return false;
+  if (report.source !== undefined && (typeof report.source !== 'string' || !ALLOWED_SOURCES.has(report.source))) {
+    return false;
+  }
+  if (!report.error || typeof report.error !== 'object' || Array.isArray(report.error)) {
+    return false;
+  }
+  return true;
+}
+
 function summarize(report) {
   const error = report?.error ?? {};
+  const cleanUrl = typeof report?.url === 'string' ? report.url.split(/[?#]/)[0] : '';
   return {
     source: logSafe(report?.source ?? 'unknown', 64),
     name: logSafe(error.name ?? 'unknown', 128),
@@ -321,14 +396,24 @@ function summarize(report) {
     // Objects are logged structurally rather than interpolated, so they cannot forge a
     // log line; the body cap is what bounds their size.
     context: safeContext(report?.context),
-    url: logSafe(report?.url, 512),
+    url: logSafe(cleanUrl, 512),
     release: logSafe(report?.release, 64),
     userAgent: logSafe(report?.userAgent, 300),
     reportedAt: isoOrNull(report?.at),
   };
 }
 
-export { logSafe, readBodyCapped, resetJwksCacheForTests, safeContext, summarize, verifyAppCheckToken, withinRateLimit };
+export {
+  isValidReportPayload,
+  logSafe,
+  readBodyCapped,
+  resetJwksCacheForTests,
+  resetRateLimitersForTests,
+  summarize,
+  verifyAppCheckToken,
+  withinPreAuthRateLimit,
+  withinRateLimit,
+};
 
 export default {
   async fetch(request, env) {
@@ -345,6 +430,15 @@ export default {
 
     if (!isAllowedOrigin(origin, env)) {
       return new Response('forbidden', { status: 403 });
+    }
+
+    // Coarse per-IP backstop before RSA verification prevents unauthenticated forged-JWT
+    // floods from burning Worker CPU on `crypto.subtle.verify`.
+    if (!withinPreAuthRateLimit(request)) {
+      return new Response('too many requests', {
+        status: 429,
+        headers: { ...corsHeaders(origin), 'Retry-After': '60' },
+      });
     }
 
     const appCheckToken = request.headers.get('X-Firebase-AppCheck');
@@ -379,6 +473,10 @@ export default {
       report = JSON.parse(body);
     } catch {
       return new Response('invalid json', { status: 400, headers: corsHeaders(origin) });
+    }
+
+    if (!isValidReportPayload(report)) {
+      return new Response('invalid report payload', { status: 400, headers: corsHeaders(origin) });
     }
 
     const entry = summarize(report);

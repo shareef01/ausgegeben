@@ -105,11 +105,27 @@ describe('errorSink', () => {
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(10));
   });
 
-  it('drops the report when App Check cannot produce a token', async () => {
+  it('drops the report when App Check cannot produce a token, without burning the retry slot', async () => {
     vi.mocked(getBackendAppCheckToken).mockResolvedValueOnce(null);
-    createEndpointSink(URL_UNDER_TEST)(report());
+    const sink = createEndpointSink(URL_UNDER_TEST);
+    sink(report());
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(fetch).not.toHaveBeenCalled();
+
+    // Once App Check recovers, the same error can still be delivered.
+    sink(report());
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+  });
+
+  it('redacts Firestore user paths, Google API keys, and Unicode line separators (AUS-A13)', () => {
+    const payload = buildPayload(report({
+      error: new Error('Failed at users/secret_uid_999/expenses/e1 key AIzaSyB1234567890abcdefghijklmnopqrs\u2028next'),
+    }));
+    expect(payload.error.message).not.toContain('secret_uid_999');
+    expect(payload.error.message).not.toContain('AIzaSyB1234567890');
+    expect(payload.error.message).not.toContain('\u2028');
+    expect(payload.error.message).toContain('users/[UID REDACTED]');
+    expect(payload.error.message).toContain('[APIKEY REDACTED]');
   });
 
   it('never throws when delivery fails', () => {

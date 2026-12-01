@@ -415,7 +415,7 @@ export function validateBackup(data: unknown): ValidationResult {
         // Enforce cent precision (max 2 decimal places)
         const inCents = e.amount * 100;
         if (Math.abs(inCents - Math.round(inCents)) > 1e-4) {
-          errors.push(`Expense at index ${index} has sub-cent precision: ${e.amount}`);
+          errors.push(`Expense at index ${index} has sub-cent precision`);
         }
       }
 

@@ -315,7 +315,7 @@ export function planReplace(params: {
   for (const c of backup.categories) {
     const existing = currentCatMap.get(c.id);
     if (existing && existing.transactionType !== c.transactionType) {
-      conflicts.push(`CATEGORY_TYPE_CONFLICT: ${c.name} (${existing.transactionType} vs ${c.transactionType})`);
+      conflicts.push(`CATEGORY_TYPE_CONFLICT: ${c.id} (${existing.transactionType} vs ${c.transactionType})`);
     }
   }
 

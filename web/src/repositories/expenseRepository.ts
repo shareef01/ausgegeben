@@ -1096,9 +1096,10 @@ export const expenseRepository = {
         throw new Error(`${name}_deletion_verification_failed`);
       }
     }
-    for (const ref of docRefs) {
+    for (const d of DELETABLE_USER_DOCS) {
+      const ref = doc(fs()!, 'users', userId, d.collection, d.id);
       if ((await getDocFromServer(ref)).exists()) {
-        throw new Error(`${ref.path}_deletion_verification_failed`);
+        throw new Error(`${d.collection}/${d.id}_deletion_verification_failed`);
       }
     }
     emitDataChanged();
