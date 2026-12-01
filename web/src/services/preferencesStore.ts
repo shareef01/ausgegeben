@@ -1,4 +1,4 @@
-﻿import { create } from 'zustand';
+import { create } from 'zustand';
 import type { AppPreferences, ThemeMode, SyncedPreferences } from '@/models/types';
 import type { Locale } from '@/i18n';
 import { readStoredThemeMode, writeStoredThemeMode } from '@/theme/tokens';

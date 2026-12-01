@@ -1,4 +1,4 @@
-﻿import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const reconcile = vi.fn();
 const catchUpIncomplete = vi.fn(() => false);
