@@ -142,9 +142,8 @@ android {
 
     buildTypes {
         debug {
-            if (hasReleaseKeystore) {
-                signingConfig = signingConfigs.getByName("release")
-            }
+            // Debug builds always use the default Android debug keystore, never the
+            // production release signing key (AUS-A08 / AUS-A14).
         }
         release {
             isMinifyEnabled = true
@@ -235,7 +234,7 @@ dependencies {
     testImplementation(libs.androidx.core)
     testImplementation(libs.androidx.junit)
     testImplementation(libs.junit)
-    testImplementation("org.json:json:20260719")
+    testImplementation(libs.org.json)
     testImplementation(libs.kotlinx.coroutines.test)
     // Instrumentation uses a separate test APK. Coroutines core is loaded from the
     // target app, so its ServiceLoader cannot discover a provider packaged only in

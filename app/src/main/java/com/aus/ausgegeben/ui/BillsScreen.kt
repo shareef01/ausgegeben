@@ -275,13 +275,10 @@ fun BillsScreen(
 
                     if (uiState.pace != null || uiState.comparison != null) {
                         item(key = "smart-metrics") {
-                            val revealAlpha = remember(entranceKey) { Animatable(0f) }
-                            LaunchedEffect(entranceKey) {
-                                revealAlpha.animateTo(1f, tween(420, delayMillis = 60))
-                            }
+                            val revealAlpha = rememberRevealAlpha(entranceKey, durationMillis = 420, delayMillis = 60)
                             Box(
                                 modifier = Modifier
-                                    .graphicsLayer { alpha = revealAlpha.value }
+                                    .graphicsLayer { alpha = revealAlpha }
                                     .fillMaxWidth()
                                     .padding(horizontal = AppSpacing.md, vertical = 6.dp)
                             ) {
@@ -320,13 +317,10 @@ fun BillsScreen(
 
                     if (uiState.allTimeAverages != null) {
                         item(key = "all-time-averages") {
-                            val revealAlpha = remember(entranceKey) { Animatable(0f) }
-                            LaunchedEffect(entranceKey) {
-                                revealAlpha.animateTo(1f, tween(420, delayMillis = 60))
-                            }
+                            val revealAlpha = rememberRevealAlpha(entranceKey, durationMillis = 420, delayMillis = 60)
                             Box(
                                 modifier = Modifier
-                                    .graphicsLayer { alpha = revealAlpha.value }
+                                    .graphicsLayer { alpha = revealAlpha }
                                     .fillMaxWidth()
                                     .padding(horizontal = AppSpacing.md, vertical = 6.dp)
                             ) {
@@ -340,13 +334,10 @@ fun BillsScreen(
 
                     if (uiState.categoryMovers.isNotEmpty()) {
                         item(key = "category-movers") {
-                            val revealAlpha = remember(entranceKey) { Animatable(0f) }
-                            LaunchedEffect(entranceKey) {
-                                revealAlpha.animateTo(1f, tween(420, delayMillis = 80))
-                            }
+                            val revealAlpha = rememberRevealAlpha(entranceKey, durationMillis = 420, delayMillis = 80)
                             Box(
                                 modifier = Modifier
-                                    .graphicsLayer { alpha = revealAlpha.value }
+                                    .graphicsLayer { alpha = revealAlpha }
                                     .fillMaxWidth()
                                     .padding(horizontal = AppSpacing.md, vertical = 6.dp)
                             ) {
@@ -361,11 +352,8 @@ fun BillsScreen(
 
                     if (isWide) {
                         item(key = "islands-grid") {
-                            val revealAlpha = remember(entranceKey) { Animatable(0f) }
-                            LaunchedEffect(entranceKey) {
-                                revealAlpha.animateTo(1f, tween(420, delayMillis = 100))
-                            }
-                            Box(modifier = Modifier.graphicsLayer { alpha = revealAlpha.value }) {
+                            val revealAlpha = rememberRevealAlpha(entranceKey, durationMillis = 420, delayMillis = 100)
+                            Box(modifier = Modifier.graphicsLayer { alpha = revealAlpha }) {
                                 FlowRow(
                                     modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -407,11 +395,8 @@ fun BillsScreen(
                     } else {
                         if (uiState.expensesByCategory.isNotEmpty()) {
                             item(key = "expenses-card") {
-                                val revealAlpha = remember(entranceKey) { Animatable(0f) }
-                                LaunchedEffect(entranceKey) {
-                                    revealAlpha.animateTo(1f, tween(500, delayMillis = 100))
-                                }
-                                Box(modifier = Modifier.graphicsLayer { alpha = revealAlpha.value }) {
+                                val revealAlpha = rememberRevealAlpha(entranceKey, durationMillis = 500, delayMillis = 100)
+                                Box(modifier = Modifier.graphicsLayer { alpha = revealAlpha }) {
                                     CategoryAnalyticsIsland(
                                         title = stringResource(R.string.bills_section_expenses),
                                         data = uiState.expensesByCategory,
@@ -424,11 +409,8 @@ fun BillsScreen(
 
                         if (uiState.incomeByCategory.isNotEmpty()) {
                             item(key = "income-card") {
-                                val revealAlpha = remember(entranceKey) { Animatable(0f) }
-                                LaunchedEffect(entranceKey) {
-                                    revealAlpha.animateTo(1f, tween(500, delayMillis = 250))
-                                }
-                                Box(modifier = Modifier.graphicsLayer { alpha = revealAlpha.value }) {
+                                val revealAlpha = rememberRevealAlpha(entranceKey, durationMillis = 500, delayMillis = 250)
+                                Box(modifier = Modifier.graphicsLayer { alpha = revealAlpha }) {
                                     CategoryAnalyticsIsland(
                                         title = stringResource(R.string.bills_section_income),
                                         data = uiState.incomeByCategory,
@@ -441,11 +423,8 @@ fun BillsScreen(
 
                         if (uiState.transfersByCategory.isNotEmpty()) {
                             item(key = "transfers-card") {
-                                val revealAlpha = remember(entranceKey) { Animatable(0f) }
-                                LaunchedEffect(entranceKey) {
-                                    revealAlpha.animateTo(1f, tween(500, delayMillis = 350))
-                                }
-                                Box(modifier = Modifier.graphicsLayer { alpha = revealAlpha.value }) {
+                                val revealAlpha = rememberRevealAlpha(entranceKey, durationMillis = 500, delayMillis = 350)
+                                Box(modifier = Modifier.graphicsLayer { alpha = revealAlpha }) {
                                     CategoryAnalyticsIsland(
                                         title = stringResource(R.string.bills_section_transfers),
                                         data = uiState.transfersByCategory,
@@ -459,13 +438,10 @@ fun BillsScreen(
 
                     if (uiState.cashFlowTrend.isNotEmpty()) {
                         item(key = "cash-flow") {
-                            val revealAlpha = remember(entranceKey) { Animatable(0f) }
-                            LaunchedEffect(entranceKey) {
-                                revealAlpha.animateTo(1f, tween(500, delayMillis = 550))
-                            }
+                            val revealAlpha = rememberRevealAlpha(entranceKey, durationMillis = 500, delayMillis = 550)
                             Box(
                                 modifier = Modifier
-                                    .graphicsLayer { alpha = revealAlpha.value }
+                                    .graphicsLayer { alpha = revealAlpha }
                                     .then(if (isWide) Modifier.fillMaxWidth(0.85f) else Modifier),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -486,6 +462,20 @@ fun BillsScreen(
 }
 
 @Composable
+private fun rememberRevealAlpha(entranceKey: Any, durationMillis: Int, delayMillis: Int): Float {
+    val reduceMotion = rememberReduceMotion()
+    val revealAlpha = remember(entranceKey) { Animatable(if (reduceMotion) 1f else 0f) }
+    LaunchedEffect(entranceKey, reduceMotion) {
+        if (reduceMotion) {
+            revealAlpha.snapTo(1f)
+            return@LaunchedEffect
+        }
+        revealAlpha.animateTo(1f, tween(durationMillis, delayMillis = delayMillis))
+    }
+    return revealAlpha.value
+}
+
+@Composable
 private fun InsightsStatGrid(
     income: Double,
     expense: Double,
@@ -495,7 +485,7 @@ private fun InsightsStatGrid(
     currencyCode: String,
     modifier: Modifier = Modifier
 ) {
-    val net = income - expense
+    val net = CurrencyUtils.fromMinorUnits(CurrencyUtils.toMinorUnits(income) - CurrencyUtils.toMinorUnits(expense))
     // The expense total is "anticipated" only when a future-dated expense is counted; the net
     // is anticipated when either side contributes one.
     val disclosure = totalsDisclosure(upcomingExpense, upcomingIncome)
@@ -641,8 +631,8 @@ private fun CashFlowCard(
     currencyCode: String,
     periodKey: String,
 ) {
-    val totalIncome = trend.sumOf { it.income }
-    val totalExpense = trend.sumOf { it.expense }
+    val totalIncome = trend.map { it.income }.sumMoney()
+    val totalExpense = trend.map { it.expense }.sumMoney()
 
     Box(
         modifier = Modifier
@@ -719,7 +709,7 @@ private fun CategoryAnalyticsIsland(
     currencyCode: String,
     kind: AnalyticsKind = AnalyticsKind.Expense,
 ) {
-    val total = data.values.sum()
+    val total = data.values.sumMoney()
     val sorted = remember(data) { data.toList().sortedByDescending { it.second } }
     val chartColors = remember(sorted) {
         harmonizedChartColors(sorted.map { (category, _) -> category.name to category.colorInt })

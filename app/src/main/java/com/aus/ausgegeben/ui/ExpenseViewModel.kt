@@ -170,7 +170,9 @@ class ExpenseViewModel(
      * do not open a second identical month query.
      */
     private val monthExpensesShared: Flow<List<Expense>> =
-        flowOf(AnalyticsPeriod.THIS_MONTH.dateRangeMillis())
+        localDayShared
+            .map { day -> AnalyticsPeriod.THIS_MONTH.dateRangeMillis(day) }
+            .distinctUntilChanged()
             .flatMapLatest { range ->
                 if (range == null) expenseActions.allExpenses
                 else expenseActions.getRecordExpensesInRange(range.first, range.second)
@@ -184,12 +186,14 @@ class ExpenseViewModel(
      * (reuses [monthExpensesShared] for this month). Type/search filtering is client-side
      * in [pagedExpenses] — avoids a parallel queryExpenses listener.
      */
-    private val listExpensesShared: Flow<List<Expense>> = _listPeriod
-        .flatMapLatest { periodKey ->
+    private val listExpensesShared: Flow<List<Expense>> = combine(_listPeriod, localDayShared) { periodKey, day ->
+        periodKey to if (periodKey == RecordListPeriod.THIS_MONTH.key) null else recordListDateRangeMillis(periodKey, day)
+    }
+        .distinctUntilChanged()
+        .flatMapLatest { (periodKey, range) ->
             if (periodKey == RecordListPeriod.THIS_MONTH.key) {
                 monthExpensesShared
             } else {
-                val range = recordListDateRangeMillis(periodKey)
                 val base = if (range == null) {
                     expenseActions.recordExpenses
                 } else {

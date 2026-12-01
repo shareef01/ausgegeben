@@ -104,6 +104,7 @@ class PreferencesCloudSync @Inject constructor(
                 return@addSnapshotListener
             }
             scope.launch(Dispatchers.IO) {
+                var readyAfterSnapshot = true
                 try {
                     if (!current()) return@launch
                     val localAt = preferenceManager.preferencesUpdatedAt()
@@ -116,6 +117,8 @@ class PreferencesCloudSync @Inject constructor(
                         // the real cloud preferences. Web has the same rule (await_server).
                         if (shouldCreateFromLocal(exists = false, fromCache = snap.metadata.isFromCache)) {
                             snapshotForPush()?.let { writeRemote(uid, it, session) }
+                        } else {
+                            readyAfterSnapshot = false
                         }
                         return@launch
                     }
@@ -126,7 +129,7 @@ class PreferencesCloudSync @Inject constructor(
                         PrefsLwwAction.HOLD -> _syncError.value = null
                     }
                 } finally {
-                    if (current()) _preferencesReady.value = true
+                    if (readyAfterSnapshot && current()) _preferencesReady.value = true
                 }
             }
         }

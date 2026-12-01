@@ -101,6 +101,21 @@ describe('financial parity fixture (shared with Android FinancialParityTest)', (
       .filter(([, v]) => v.income === 0 && v.expense === 0)
       .map(([k]) => k);
     expect(zeroDays).toEqual([]);
+
+    // Same-day 0.10 + 0.20 must produce exact 0.30 (AUS-A06)
+    const exact = expected.dayTotalsExactCentSum;
+    const sameDayExpenses: Expense[] = exact.amounts.map((amount: number, i: number) => ({
+      id: `exact-${i}`,
+      amount,
+      dateMillis: exact.dateMillis,
+      categoryId: 'cat-food',
+      note: 'exact',
+      transactionType: 'expense',
+    }));
+    expect(computeDayTotals(sameDayExpenses)[bucketKey(exact.localDate)]).toEqual({
+      income: 0,
+      expense: exact.expectedTotal,
+    });
   });
 
   it('averages over the months that actually contain rows', () => {

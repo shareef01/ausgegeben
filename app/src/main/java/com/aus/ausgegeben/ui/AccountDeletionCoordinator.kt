@@ -5,10 +5,12 @@ import com.aus.ausgegeben.data.auth.AccountDeletionAuth
 import com.aus.ausgegeben.data.auth.AuthRepository
 import com.aus.ausgegeben.util.runSuspendCatching
 import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
 
 data class AccountDeletionUiState(
     val pending: Boolean = false,
@@ -59,59 +61,62 @@ class AccountDeletionCoordinator(
 
     suspend fun deleteAccount(password: String): DeleteAccountOutcome {
         _state.update { it.copy(deleting = true) }
-        val reauth = auth.reauthenticate(password)
-        if (reauth.isFailure) {
-            _state.update { it.copy(deleting = false) }
-            return when (reauth.exceptionOrNull()?.message) {
-                AuthRepository.WRONG_PASSWORD -> DeleteAccountOutcome.WrongPassword
-                AuthRepository.TOO_MANY_ATTEMPTS ->
-                    DeleteAccountOutcome.Closed(AccountDeletionToast.TOO_MANY)
-                else -> DeleteAccountOutcome.Closed(AccountDeletionToast.FAILED)
+        try {
+            val reauth = auth.reauthenticate(password)
+            if (reauth.isFailure) {
+                return when (reauth.exceptionOrNull()?.message) {
+                    AuthRepository.WRONG_PASSWORD -> DeleteAccountOutcome.WrongPassword
+                    AuthRepository.TOO_MANY_ATTEMPTS ->
+                        DeleteAccountOutcome.Closed(AccountDeletionToast.TOO_MANY)
+                    else -> DeleteAccountOutcome.Closed(AccountDeletionToast.FAILED)
+                }
             }
-        }
-        val marked = account.markAccountDeletionPending()
-        if (marked.isFailure) {
-            _state.update { it.copy(deleting = false) }
-            return DeleteAccountOutcome.Closed(AccountDeletionToast.INCOMPLETE)
-        }
-        _state.update { it.copy(pending = true) }
+            val marked = account.markAccountDeletionPending()
+            if (marked.isFailure) {
+                return DeleteAccountOutcome.Closed(AccountDeletionToast.INCOMPLETE)
+            }
+            _state.update { it.copy(pending = true) }
 
-        // All Firestore operations are server-acknowledged. An interruption leaves the
-        // permanent marker in place and a later reauthenticated attempt resumes safely.
-        val wiped = account.deleteAllUserData()
-        if (wiped.isFailure) {
+            // All Firestore operations are server-acknowledged. An interruption leaves the
+            // permanent marker in place and a later reauthenticated attempt resumes safely.
+            val wiped = account.deleteAllUserData()
+            if (wiped.isFailure) {
+                return DeleteAccountOutcome.Closed(AccountDeletionToast.INCOMPLETE)
+            }
+            val deleted = auth.deleteAccount()
+            var localCleanupFailed = false
+            if (deleted.isSuccess) {
+                // Deleting the Auth identity transitions authState -> null immediately,
+                // which can unmount SettingsScreen and cancel its composition scope.
+                // Run local erasure in NonCancellable so prefs, reminders, and the
+                // Firestore offline cache are always wiped once the cloud account is gone.
+                localCleanupFailed = withContext(NonCancellable) {
+                    account.clearAccountLocalState().isFailure
+                }
+            }
+            return deleted.fold(
+                onSuccess = {
+                    _state.update { it.copy(pending = false) }
+                    if (localCleanupFailed) {
+                        DeleteAccountOutcome.Closed(AccountDeletionToast.LOCAL_DATA_REMAINS)
+                    } else {
+                        DeleteAccountOutcome.Success
+                    }
+                },
+                onFailure = { error ->
+                    // A partial client wipe leaves the tombstone in place. Treat it as
+                    // pending until the next reauthenticated attempt resumes.
+                    _state.update { it.copy(pending = true) }
+                    val toast = when {
+                        error is FirebaseAuthRecentLoginRequiredException ->
+                            AccountDeletionToast.NEEDS_REAUTH
+                        else -> AccountDeletionToast.INCOMPLETE
+                    }
+                    DeleteAccountOutcome.Closed(toast)
+                },
+            )
+        } finally {
             _state.update { it.copy(deleting = false) }
-            return DeleteAccountOutcome.Closed(AccountDeletionToast.INCOMPLETE)
         }
-        val deleted = auth.deleteAccount()
-        var localCleanupFailed = false
-        if (deleted.isSuccess) {
-            // The cloud copy is gone; drop the local one too. Sign-out has always done
-            // this, so without it deletion was the *less* thorough of the two and left
-            // cached transactions and every preference on the device.
-            localCleanupFailed = account.clearAccountLocalState().isFailure
-        }
-        _state.update { it.copy(deleting = false) }
-        return deleted.fold(
-            onSuccess = {
-                _state.update { it.copy(pending = false) }
-                if (localCleanupFailed) {
-                    DeleteAccountOutcome.Closed(AccountDeletionToast.LOCAL_DATA_REMAINS)
-                } else {
-                    DeleteAccountOutcome.Success
-                }
-            },
-            onFailure = { error ->
-                // A partial client wipe leaves the tombstone in place. Treat it as
-                // pending until the next reauthenticated attempt resumes.
-                _state.update { it.copy(pending = true) }
-                val toast = when {
-                    error is FirebaseAuthRecentLoginRequiredException ->
-                        AccountDeletionToast.NEEDS_REAUTH
-                    else -> AccountDeletionToast.INCOMPLETE
-                }
-                DeleteAccountOutcome.Closed(toast)
-            },
-        )
     }
 }

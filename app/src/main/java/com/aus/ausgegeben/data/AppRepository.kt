@@ -265,9 +265,24 @@ class AppRepository @Inject constructor(
      * A failure is returned separately from cloud/Auth deletion so the UI can truthfully
      * report that the account is gone while local financial cache removal is unconfirmed.
      */
-    override suspend fun clearAccountLocalState(): Result<Unit> = runSuspendCatching {
-        preferenceManager.clearAccountLocalState()
-        firestoreClient.clearOfflineCache()
+    override suspend fun clearAccountLocalState(): Result<Unit> {
+        var firstFailure: Throwable? = null
+        val previousUid = uid()
+        runSuspendCatching {
+            com.aus.ausgegeben.notification.ReminderScheduler.cancel(appContext)
+        }.onFailure { if (firstFailure == null) firstFailure = it }
+        if (previousUid != null) {
+            runSuspendCatching {
+                recurringRepository.clearIssuesForOwner(previousUid)
+            }.onFailure { if (firstFailure == null) firstFailure = it }
+        }
+        runSuspendCatching {
+            preferenceManager.clearAccountLocalState()
+        }.onFailure { if (firstFailure == null) firstFailure = it }
+        runSuspendCatching {
+            firestoreClient.clearOfflineCache()
+        }.onFailure { if (firstFailure == null) firstFailure = it }
+        return firstFailure?.let { Result.failure(it) } ?: Result.success(Unit)
     }
 
     suspend fun ensureSeeded() {

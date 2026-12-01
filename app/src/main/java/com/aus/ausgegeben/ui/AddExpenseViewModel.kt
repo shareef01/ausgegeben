@@ -372,8 +372,9 @@ class AddExpenseViewModel @Inject constructor(
         if (dateMillis !in thisMonth.first until thisMonth.second) return null
         val budget = preferenceManager.monthlyBudgetFlow.first() ?: return null
         val spent = expenseActions.sumMonthExpenses(excludeExpenseId)
-        val projected = spent + newAmount
-        if (projected <= budget) return null
+        val projectedMinor = CurrencyUtils.toMinorUnits(spent) + CurrencyUtils.toMinorUnits(newAmount)
+        if (projectedMinor <= CurrencyUtils.toMinorUnits(budget)) return null
+        val projected = CurrencyUtils.fromMinorUnits(projectedMinor)
         val currency = preferenceManager.currencyFlow.first()
         val app = getApplication<Application>()
         return app.getString(

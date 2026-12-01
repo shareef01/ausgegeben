@@ -26,7 +26,11 @@ object ConnectivityObserver {
             }
 
             override fun onLost(network: Network) {
-                trySend(false)
+                val activeCapabilities = connectivityManager.getNetworkCapabilities(connectivityManager.activeNetwork)
+                val stillConnected = activeCapabilities?.hasCapability(
+                    NetworkCapabilities.NET_CAPABILITY_INTERNET
+                ) == true
+                trySend(stillConnected)
             }
 
             override fun onCapabilitiesChanged(

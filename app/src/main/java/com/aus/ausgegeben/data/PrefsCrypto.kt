@@ -52,16 +52,31 @@ import javax.crypto.spec.GCMParameterSpec
  * mitigations there.
  */
 class PrefsCrypto {
-    private val secretKey: SecretKey? = runCatching { getOrCreateKey() }.getOrElse { e ->
-        val message = "Prefs Keystore unavailable; sensitive prefs stay plaintext"
-        if (isTestHost) Log.w(TAG, message, e) else Log.e(TAG, message, e)
-        null
+    @Volatile
+    private var cachedKey: SecretKey? = null
+    private var loggedUnavailable = false
+
+    private fun resolveSecretKey(): SecretKey? {
+        cachedKey?.let { return it }
+        return synchronized(this) {
+            cachedKey?.let { return it }
+            runCatching { getOrCreateKey() }.onSuccess {
+                cachedKey = it
+            }.getOrElse { e ->
+                if (!loggedUnavailable) {
+                    loggedUnavailable = true
+                    val message = "Prefs Keystore unavailable; sensitive prefs stay plaintext"
+                    if (isTestHost) Log.w(TAG, message, e) else Log.e(TAG, message, e)
+                }
+                null
+            }
+        }
     }
 
-    val encryptionAvailable: Boolean get() = secretKey != null
+    val encryptionAvailable: Boolean get() = resolveSecretKey() != null
 
     fun seal(plain: String): String {
-        val key = secretKey ?: return plain
+        val key = resolveSecretKey() ?: return plain
         return runCatching {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.ENCRYPT_MODE, key)
@@ -82,7 +97,7 @@ class PrefsCrypto {
     fun open(stored: String?): String? {
         if (stored.isNullOrEmpty()) return stored
         if (!stored.startsWith(PREFIX)) return stored
-        val key = secretKey ?: return null
+        val key = resolveSecretKey() ?: return null
         return runCatching {
             val packed = Base64.decode(stored.removePrefix(PREFIX), Base64.NO_WRAP)
             val buf = ByteBuffer.wrap(packed)

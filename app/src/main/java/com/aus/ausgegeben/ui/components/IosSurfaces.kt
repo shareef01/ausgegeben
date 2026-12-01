@@ -277,7 +277,7 @@ fun IosSegmentedControl(
 
             Box(
                 modifier = Modifier
-                    .offset(x = pillOffset)
+                    .offset { androidx.compose.ui.unit.IntOffset(pillOffset.roundToPx(), 0) }
                     .width(pillWidth)
                     .fillMaxHeight()
                     .padding(2.dp)

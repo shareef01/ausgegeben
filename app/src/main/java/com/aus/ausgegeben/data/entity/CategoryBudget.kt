@@ -45,6 +45,7 @@ fun categoryBudgetProgress(
     }
     return budgets.mapNotNull { b -> cats[b.categoryId]?.let { c ->
         val limit = CurrencyUtils.toMinorUnits(b.monthlyLimit)
+        if (limit <= 0L) return@let null
         val used = spent[b.categoryId] ?: 0L
         val actual = spentToDate[b.categoryId] ?: 0L
         CategoryBudgetProgress(

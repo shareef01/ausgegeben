@@ -129,6 +129,7 @@
     <string name="settings_replace_backup_preflight">Backup-Transaktionen: %1$d\nBackup-Kategorien: %2$d\n\nZu entfernende aktuelle Transaktionen: %3$d\nBetroffene aktuelle Kategorien: %4$d\nBehaltene aktuelle Kategorien (nicht in der Sicherung): %5$d\n\nVor Beginn der Änderungen wird ein Sicherheits-Snapshot erstellt.</string>
     <string name="settings_replace_success">daten erfolgreich ersetzt</string>
     <string name="settings_replace_failed">ersetzen der daten fehlgeschlagen: %1$s</string>
+    <string name="settings_replace_fingerprint_mismatch">Die ausgewählte Sicherung passt nicht zum unvollständigen Vorgang.</string>
     <string name="settings_replace_unresolved_banner">eine vorherige backup-ersetzung wurde nicht abgeschlossen.</string>
     <string name="settings_replace_resume">ersetzung fortsetzen</string>
     <string name="settings_replace_rollback">vorherige daten wiederherstellen</string>

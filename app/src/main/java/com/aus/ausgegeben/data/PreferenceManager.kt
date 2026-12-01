@@ -126,7 +126,8 @@ class PreferenceManager @Inject constructor(
     val languageFlow: Flow<String> = dataFlow().map { it[PreferencesKeys.LANGUAGE] ?: "en" }
 
     override val currencyFlow: Flow<String> = dataFlow().map { prefs ->
-        prefs.sealedString(PreferencesKeys.CURRENCY, "EUR")
+        val raw = prefs.sealedString(PreferencesKeys.CURRENCY, "EUR")
+        if (raw in com.aus.ausgegeben.util.CurrencyUtils.supportedCurrencies) raw else "EUR"
     }
 
     val themeModeFlow: Flow<ThemeMode> = dataFlow().map { preferences ->
@@ -198,7 +199,7 @@ class PreferenceManager @Inject constructor(
     suspend fun preferencesUpdatedAt(): Long = preferencesUpdatedAtFlow.first()
 
     suspend fun reminderTime(): Pair<Int, Int> {
-        val prefs = context.dataStore.data.first()
+        val prefs = dataFlow().first()
         val hour = prefs.sealedInt(
             PreferencesKeys.REMINDER_HOUR,
             PreferencesKeys.LEGACY_REMINDER_HOUR,
@@ -222,7 +223,7 @@ class PreferenceManager @Inject constructor(
      * Display-facing flows intentionally keep using the lenient variants.
      */
     suspend fun snapshotSyncedPreferences(): SyncedPreferences {
-        val prefs = context.dataStore.data.first()
+        val prefs = dataFlow().first()
         val theme = prefs[PreferencesKeys.THEME_MODE]?.let { ThemeMode.fromStorageKey(it) }
             ?: when (prefs[PreferencesKeys.DARK_MODE]) {
                 false -> ThemeMode.LIGHT
@@ -448,7 +449,7 @@ class PreferenceManager @Inject constructor(
      * from here.
      */
     override suspend fun reconcilePendingExpenseSubmissions(exists: suspend (String) -> Boolean) {
-        val snapshot = context.dataStore.data.first()
+        val snapshot = dataFlow().first()
         // Enumerate from the snapshot, folding in a legacy single-slot entry that no
         // edit has migrated yet, so an upgraded install's first reconciliation still
         // sees and resolves it.

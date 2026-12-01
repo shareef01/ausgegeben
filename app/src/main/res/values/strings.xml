@@ -128,6 +128,7 @@
     <string name="settings_replace_backup_preflight">Backup transactions: %1$d\nBackup categories: %2$d\n\nCurrent transactions to remove: %3$d\nCurrent categories affected: %4$d\nCurrent categories kept (not in the backup): %5$d\n\nA recovery snapshot will be created before changes begin.</string>
     <string name="settings_replace_success">Data replaced successfully</string>
     <string name="settings_replace_failed">Failed to replace data: %1$s</string>
+    <string name="settings_replace_fingerprint_mismatch">Selected backup does not match the unfinished operation.</string>
     <string name="settings_replace_unresolved_banner">A previous backup replacement did not finish.</string>
     <string name="settings_replace_resume">Resume replacement</string>
     <string name="settings_replace_rollback">Restore previous data</string>

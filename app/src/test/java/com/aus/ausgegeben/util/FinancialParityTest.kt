@@ -177,6 +177,24 @@ class FinancialParityTest {
             actual.containsKey(expected.getString("dayTotalsTransferOnlyDay")),
         )
         assertEquals(wanted.length(), actual.size)
+
+        // Same-day 0.10 + 0.20 must produce exact 0.30 (AUS-A06)
+        val exact = expected.getJSONObject("dayTotalsExactCentSum")
+        val exactDateMillis = exact.getLong("dateMillis")
+        val exactAmounts = exact.getJSONArray("amounts")
+        val sameDayExpenses = (0 until exactAmounts.length()).map { i ->
+            Expense(
+                id = "exact-$i",
+                amount = exactAmounts.getDouble(i),
+                dateMillis = exactDateMillis,
+                categoryId = "cat-food",
+                note = "exact",
+                transactionType = "expense",
+            )
+        }
+        val exactDayTotals = computeDayTotals(sameDayExpenses)
+        val exactPair = exactDayTotals.values.single()
+        assertMoney(exact.getDouble("expectedTotal"), exactPair.second, "same-day exact cent sum")
     }
 
     @Test

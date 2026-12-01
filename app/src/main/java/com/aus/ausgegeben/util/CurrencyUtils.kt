@@ -62,7 +62,8 @@ object CurrencyUtils {
             return DecimalFormat("#,##0.00", symbols).format(amount)
         }
         val fmt = java.text.NumberFormat.getCurrencyInstance(locale) as DecimalFormat
-        fmt.currency = java.util.Currency.getInstance(currencyCode)
+        fmt.currency = runCatching { java.util.Currency.getInstance(currencyCode) }
+            .getOrElse { java.util.Currency.getInstance("EUR") }
         return fmt.format(amount)
     }
 
