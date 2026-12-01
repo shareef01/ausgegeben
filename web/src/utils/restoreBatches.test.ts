@@ -56,9 +56,9 @@ describe('chunkByBudgetCheck', () => {
     },
   );
 
-  it('splits 25 non-expense rows as 16+9 and 19 as 16+3', () => {
-    expect(chunksOf(makeRows(0, 25)).map((c) => c.length)).toEqual([16, 9]);
-    expect(chunksOf(makeRows(0, 19)).map((c) => c.length)).toEqual([16, 3]);
+  it('splits 25 non-expense rows as 14+11 and 19 as 14+5', () => {
+    expect(chunksOf(makeRows(0, 25)).map((c) => c.length)).toEqual([14, 11]);
+    expect(chunksOf(makeRows(0, 19)).map((c) => c.length)).toEqual([14, 5]);
     expect(chunksOf(makeRows(0, RESTORE_BATCH_MAX_BUDGET_CHECKS)).map((c) => c.length)).toEqual([
       RESTORE_BATCH_MAX_BUDGET_CHECKS,
     ]);
@@ -87,7 +87,7 @@ describe('chunkByBudgetCheck', () => {
 
   it('pins the measured ceiling and its reserve', () => {
     expect(RESTORE_BATCH_MAX_DOCUMENT_ACCESS).toBe(20);
-    expect(RESTORE_BATCH_MAX_BUDGET_CHECKS).toBe(16);
+    expect(RESTORE_BATCH_MAX_BUDGET_CHECKS).toBe(14);
     expect(RESTORE_BATCH_MAX_BUDGET_CHECKS).toBeLessThan(RESTORE_BATCH_MAX_DOCUMENT_ACCESS);
   });
 });

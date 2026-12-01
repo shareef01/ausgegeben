@@ -1,7 +1,7 @@
 import { categoryBudgetRepository } from '@/services/categoryBudgets';
 import { recurringRepository } from '@/services/recurringRepository';
 import { assertReceiptIdentities } from '@/services/recurringBackupSection';
-import { collection, doc, getDocFromServer, getDocs, setDoc, writeBatch } from 'firebase/firestore';
+import { collection, deleteField, doc, getDocFromServer, getDocsFromServer, setDoc, writeBatch } from 'firebase/firestore';
 import { getFirebaseFirestore } from '@/services/firebase';
 import { useAuthStore } from '@/services/authStore';
 import { chunkByBudgetCheck, chunkByCategory } from '@/utils/restoreBatches';
@@ -138,9 +138,9 @@ export async function restoreBackup(
     throw new Error('PREFERENCES_REVISION_UNWRITABLE');
   }
 
-  // Pre-flight check: query existing categories to detect conflicting transactionType
+  // Pre-flight check: query existing categories from server to detect conflicting transactionType or busy state
   const catColRef = collection(db, 'users', expectedUid, CATEGORIES_COLLECTION);
-  const existingCatsSnap = await getDocs(catColRef);
+  const existingCatsSnap = await getDocsFromServer(catColRef);
   const existingCatsById = new Map<string, Record<string, unknown>>(
     existingCatsSnap.docs.map((d) => [d.id, d.data() as Record<string, unknown>]),
   );
@@ -206,6 +206,7 @@ export async function restoreBackup(
           note: (e.note ?? '').slice(0, 2000),
           transactionType: e.transactionType,
           id: e.id,
+          deleted: deleteField(),
         },
       })),
     );

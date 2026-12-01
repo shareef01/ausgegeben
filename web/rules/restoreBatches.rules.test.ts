@@ -105,10 +105,11 @@ describe('restore batches: non-expense categories spend access budget', () => {
     return batch.commit();
   }
 
-  it('accepts 19 income category updates and refuses 20', async () => {
+  it('accepts 18 income category updates and refuses 19', async () => {
     const db = testEnv.authenticatedContext(UID, { email_verified: true }).firestore();
-    await assertSucceeds(writeIncomeCategories(db, 19));
-    await assertFails(writeIncomeCategories(db, 20));
+    // 20-access ceiling minus 2 shared reads (meta/accountDeletion + meta/restoreOperation) = 18.
+    await assertSucceeds(writeIncomeCategories(db, 18));
+    await assertFails(writeIncomeCategories(db, 19));
   });
 
   it('accepts transfer categories under the same ceiling', async () => {
@@ -124,15 +125,14 @@ describe('restore batches: non-expense categories spend access budget', () => {
       }
       return batch.commit();
     };
-    await assertSucceeds(write(19));
-    await assertFails(write(20));
+    await assertSucceeds(write(18));
+    await assertFails(write(19));
   });
 
-  it('the restore-journal lease update in the same batch costs no document access', async () => {
-    const db = testEnv.authenticatedContext(UID, { email_verified: true }).firestore();
-    const opRef = doc(db, `users/${UID}/meta/restoreOperation`);
-    await assertSucceeds(
-      setDoc(opRef, {
+  it('the restore-journal lease update in the same batch costs no extra document access', async () => {
+    const opPath = `users/${UID}/meta/restoreOperation`;
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), opPath), {
         operationId: 'op-1',
         ownerUid: UID,
         mode: 'replace',
@@ -140,14 +140,17 @@ describe('restore batches: non-expense categories spend access budget', () => {
         phase: 'COMPLETED',
         createdAt: 1,
         updatedAt: 1,
-      }),
-    );
+      });
+    });
+    const db = testEnv.authenticatedContext(UID, { email_verified: true }).firestore();
+    const opRef = doc(db, opPath);
     const withJournal = (batch: ReturnType<typeof writeBatch>) =>
       batch.update(opRef, { updatedAt: Date.now(), progress: { leaseHolder: 'holder', fencingToken: 3 } });
 
-    // Identical boundary with the journal update in the batch: 19 pass, 20 fail.
-    await assertSucceeds(writeIncomeCategories(db, 19, withJournal));
-    await assertFails(writeIncomeCategories(db, 20, withJournal));
+    // With meta/restoreOperation present, activeRestoreLease() checks exists() + get()
+    // (2 shared accesses) alongside meta/accountDeletion (1) = 3 shared accesses -> 17 pass, 18 fail.
+    await assertSucceeds(writeIncomeCategories(db, 17, withJournal));
+    await assertFails(writeIncomeCategories(db, 18, withJournal));
   });
 
   it('chunkByBudgetCheck keeps every batch inside the measured ceiling', async () => {

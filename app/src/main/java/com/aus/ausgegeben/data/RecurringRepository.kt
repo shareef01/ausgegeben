@@ -49,9 +49,9 @@ class RecurringReceiptInvalidException(
     ),
 )
 
-private val lastIssuesByOwner = mutableMapOf<String, List<RecurringIssue>>()
+private val lastIssuesByOwner = java.util.concurrent.ConcurrentHashMap<String, List<RecurringIssue>>()
 /** Whether the most recent pass, per owner, stopped at its budget with due work left (AUS-202). */
-private val lastPassIncompleteByOwner = mutableMapOf<String, Boolean>()
+private val lastPassIncompleteByOwner = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
 
 @Singleton
 class RecurringRepository @Inject constructor(private val client: FirestoreClient, private val auth: AuthRepository) {
@@ -143,23 +143,50 @@ class RecurringRepository @Inject constructor(private val client: FirestoreClien
             throw error
         }
     }
+    fun clearIssuesForOwner(u: String) {
+        lastIssuesByOwner.remove(u)
+        lastPassIncompleteByOwner.remove(u)
+    }
+
     suspend fun reconcile(u: String, now: Long = System.currentTimeMillis()): Int {
-        val rows=getAll(u).toMutableList(); var count=0
-        val issues=mutableListOf<RecurringIssue>(); val quarantined=mutableSetOf<String>()
+        owned(u)
+        val snap = templates(u).get(Source.SERVER).await()
+        owned(u)
+        val rows = mutableListOf<RecurringTemplate>()
+        val issues = mutableListOf<RecurringIssue>()
+        val quarantined = mutableSetOf<String>()
+        for (doc in snap.documents) {
+            val parsed = runCatching { RecurringTemplate.from(doc.id, doc.data!!) }.getOrNull()
+            if (parsed == null) {
+                issues += RecurringIssue("INVALID_RECURRING_TEMPLATE", doc.id, "", "", "", "")
+                quarantined += doc.id
+            } else {
+                rows += parsed
+            }
+        }
+        var count = 0
         repeat(Recurrence.MAX_PER_PASS) {
-            val due=rows.filter { it.enabled && it.nextDate != null && it.nextDate <= Recurrence.localDate(now,it.timeZone) && it.id !in quarantined }.minWithOrNull(compareBy<RecurringTemplate> { it.nextDate }.thenBy { it.id })
-            if (due == null) { lastIssuesByOwner[u]=issues.toList(); lastPassIncompleteByOwner[u]=false; return count }
-            val next = try { materialize(u,due.id,now) } catch (e: RecurringIssueException) {
+            val due = rows.filter { it.enabled && it.nextDate != null && it.nextDate <= Recurrence.localDate(now, it.timeZone) && it.id !in quarantined }
+                .minWithOrNull(compareBy<RecurringTemplate> { it.nextDate }.thenBy { it.id })
+            if (due == null) { lastIssuesByOwner[u] = issues.toList(); lastPassIncompleteByOwner[u] = false; return count }
+            val next = try {
+                materialize(u, due.id, now)
+            } catch (e: RecurringIssueException) {
                 // One unreconcilable template must not stall every other template.
                 issues += e.issue; quarantined += due.id; return@repeat
+            } catch (e: IllegalStateException) {
+                if (e.message == "RECURRING_CATEGORY_UNAVAILABLE") {
+                    quarantined += due.id; return@repeat
+                }
+                throw e
             }
-            val index=rows.indexOfFirst { it.id == due.id }
-            if(next != null) { rows[index]=next; count++ } else rows.removeAt(index)
+            val index = rows.indexOfFirst { it.id == due.id }
+            if (next != null) { rows[index] = next; count++ } else rows.removeAt(index)
         }
-        lastIssuesByOwner[u]=issues.toList()
+        lastIssuesByOwner[u] = issues.toList()
         // The budget ran out. More work only if this pass made progress: one that spent its
         // budget re-quarantining the same templates would only repeat itself (web parity).
-        lastPassIncompleteByOwner[u]=count > 0
+        lastPassIncompleteByOwner[u] = count > 0
         return count
     }
     /** The most recent reconcile pass hit its per-pass budget with due work left (AUS-202). */
@@ -200,7 +227,14 @@ class RecurringRepository @Inject constructor(private val client: FirestoreClien
             )
         }
     }
-    suspend fun restoreReceipts(u: String, receipts: List<OccurrenceReceipt>) {
+    private fun restoreOpDoc(u: String) =
+        db.collection("users").document(u).collection(FirestorePaths.META_COLLECTION).document(FirestorePaths.RESTORE_OPERATION_DOC)
+
+    suspend fun restoreReceipts(
+        u: String,
+        receipts: List<OccurrenceReceipt>,
+        fenceUpdate: (() -> Map<String, Any>)? = null,
+    ) {
         owned(u)
         if (receipts.isEmpty()) return
         val current = getReceipts(u)
@@ -210,6 +244,7 @@ class RecurringRepository @Inject constructor(private val client: FirestoreClien
         // the whole set before the first batch. Receipts already stored (e.g. a rollback
         // re-offering legacy rows) are skipped above and never re-checked.
         OccurrenceReceipt.requireIdentities(toWrite)
+        val maxCreatedAt = System.currentTimeMillis() + 240_000L
         for (chunk in toWrite.chunked(400)) {
             val batch = db.batch()
             for (r in chunk) {
@@ -218,13 +253,39 @@ class RecurringRepository @Inject constructor(private val client: FirestoreClien
                     "templateId" to r.templateId,
                     "scheduledDate" to r.scheduledDate,
                     "expenseId" to r.expenseId,
-                    "createdAt" to r.createdAt,
+                    "createdAt" to minOf(r.createdAt, maxCreatedAt),
                 ))
             }
+            fenceUpdate?.let { batch.update(restoreOpDoc(u), it()) }
             batch.commit().await()
         }
     }
-    suspend fun restoreTemplate(u: String, template: RecurringTemplate?, templateId: String) {
+
+    suspend fun deleteExtraReceipts(
+        u: String,
+        keepIds: Set<String>,
+        fenceUpdate: () -> Map<String, Any>,
+    ) {
+        owned(u)
+        val current = getReceipts(u)
+        val toDelete = current.filter { it.id !in keepIds }
+        for (chunk in toDelete.chunked(400)) {
+            val batch = db.batch()
+            for (r in chunk) {
+                val ref = db.collection("users").document(u).collection(FirestorePaths.OCCURRENCES_COLLECTION).document(r.id)
+                batch.delete(ref)
+            }
+            batch.update(restoreOpDoc(u), fenceUpdate())
+            batch.commit().await()
+        }
+    }
+
+    suspend fun restoreTemplate(
+        u: String,
+        template: RecurringTemplate?,
+        templateId: String,
+        fenceUpdate: (() -> Map<String, Any>)? = null,
+    ) {
         owned(u)
         val target = templates(u).document(templateId)
         target.get(Source.SERVER).await()
@@ -242,6 +303,7 @@ class RecurringRepository @Inject constructor(private val client: FirestoreClien
                         "recurringMutationId" to templateId,
                     ))
                     tx.delete(target)
+                    fenceUpdate?.let { tx.update(restoreOpDoc(u), it()) }
                 }
                 return@runTransaction
             }
@@ -264,10 +326,13 @@ class RecurringRepository @Inject constructor(private val client: FirestoreClien
                     "recurringMutationId" to template.id,
                 ))
             }
-            val nextCreatedAt = previous?.createdAt ?: template.createdAt
-            val nextUpdatedAt = maxOf(template.updatedAt, (previous?.updatedAt ?: 0) + 1, System.currentTimeMillis())
+            val now = System.currentTimeMillis()
+            val clampedTemplateUpdatedAt = minOf(template.updatedAt, now + 240_000L)
+            val nextCreatedAt = previous?.createdAt ?: minOf(template.createdAt, now + 240_000L)
+            val nextUpdatedAt = maxOf(clampedTemplateUpdatedAt, nextCreatedAt, (previous?.updatedAt ?: 0) + 1, now)
             val next = template.copy(createdAt = nextCreatedAt, updatedAt = nextUpdatedAt)
             tx.set(target, next.payload())
+            fenceUpdate?.let { tx.update(restoreOpDoc(u), it()) }
             Unit
         }.await()
     }

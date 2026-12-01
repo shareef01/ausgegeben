@@ -13,6 +13,7 @@ export interface Category {
   updatedAt?: number;
   migrationState?: 'migrating';
   pendingTransactionType?: TransactionType;
+  deletionState?: 'deleting';
 }
 
 export interface Expense {

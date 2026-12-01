@@ -57,9 +57,9 @@ class RestoreBatchesTest {
     }
 
     @Test
-    fun `splits 25 non-expense rows as 16 plus 9 and 19 as 16 plus 3`() {
-        assertEquals(listOf(16, 9), RestoreBatches.chunks(rows(0, 25)).map { it.size })
-        assertEquals(listOf(16, 3), RestoreBatches.chunks(rows(0, 19)).map { it.size })
+    fun `splits 25 non-expense rows as 14 plus 11 and 19 as 14 plus 5`() {
+        assertEquals(listOf(14, 11), RestoreBatches.chunks(rows(0, 25)).map { it.size })
+        assertEquals(listOf(14, 5), RestoreBatches.chunks(rows(0, 19)).map { it.size })
         assertEquals(
             listOf(RestoreBatches.MAX_BUDGET_CHECKS),
             RestoreBatches.chunks(rows(0, RestoreBatches.MAX_BUDGET_CHECKS)).map { it.size },
@@ -88,9 +88,9 @@ class RestoreBatchesTest {
     }
 
     @Test
-    fun `the measured ceiling is 20 document accesses with four reserved`() {
+    fun `the measured ceiling is 20 document accesses with six reserved`() {
         assertEquals(20, RestoreBatches.MAX_DOCUMENT_ACCESS)
-        assertEquals(16, RestoreBatches.MAX_BUDGET_CHECKS)
+        assertEquals(14, RestoreBatches.MAX_BUDGET_CHECKS)
         assertTrue(RestoreBatches.MAX_BUDGET_CHECKS < RestoreBatches.MAX_DOCUMENT_ACCESS)
     }
 

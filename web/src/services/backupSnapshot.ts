@@ -9,7 +9,7 @@ import {
   doc,
   getDoc,
   getDocFromServer,
-  getDocs,
+  getDocsFromServer,
   setDoc,
   writeBatch,
 } from 'firebase/firestore';
@@ -223,7 +223,7 @@ export async function deleteSafetySnapshot(userId: string): Promise<void> {
   if (!db) return;
 
   const colRef = collection(db, 'users', userId, RESTORE_SNAPSHOT_COLLECTION);
-  const snap = await getDocs(colRef);
+  const snap = await getDocsFromServer(colRef);
   if (snap.empty) return;
 
   for (let i = 0; i < snap.docs.length; i += RESTORE_BATCH_CHUNK_SIZE) {

@@ -1,7 +1,8 @@
 import { collection, doc, getDocsFromServer, getDocFromServer, onSnapshot, runTransaction, type Unsubscribe } from 'firebase/firestore';
 import { getFirebaseFirestore } from '@/services/firebase';
 import { useAuthStore } from '@/services/authStore';
-import { CATEGORY_BUDGETS_COLLECTION } from '@/repositories/firestorePaths';
+import { CATEGORY_BUDGETS_COLLECTION, META_COLLECTION, RESTORE_OPERATION_DOC } from '@/repositories/firestorePaths';
+import { restoreFenceUpdatePayload, type RestoreFence } from '@/services/restoreOperation';
 import type { Category, Expense } from '@/models/types';
 import { toMinorUnits } from '@/utils/money';
 
@@ -29,11 +30,17 @@ export const categoryBudgetRepository = {
   async save(uid: string, budget: CategoryBudget | null, categoryId: string, expectedAt: number | null): Promise<void> {
     await commitBudget(uid, budget, categoryId, expectedAt);
   },
-  async restore(uid: string, budget: CategoryBudget | null, categoryId: string): Promise<void> {
-    await commitBudget(uid, budget, categoryId);
+  async restore(uid: string, budget: CategoryBudget | null, categoryId: string, fence?: RestoreFence): Promise<void> {
+    await commitBudget(uid, budget, categoryId, undefined, fence);
   },
 };
-async function commitBudget(uid: string, budget: CategoryBudget | null, categoryId: string, expectedAt?: number | null) {
+async function commitBudget(
+  uid: string,
+  budget: CategoryBudget | null,
+  categoryId: string,
+  expectedAt?: number | null,
+  fence?: RestoreFence,
+) {
   if (useAuthStore.getState().user?.uid !== uid) throw new Error('AUTH_ACCOUNT_CHANGED');
   if (budget && (!validCategoryBudget(budget) || budget.categoryId !== categoryId)) throw new Error('INVALID_BUDGET');
   const db = getFirebaseFirestore()!;
@@ -51,6 +58,9 @@ async function commitBudget(uid: string, budget: CategoryBudget | null, category
       warningThresholdPercent: budget.warningThresholdPercent,
       updatedAt: Math.max(Date.now(), (revision ?? 0) + 1),
     });
+    if (fence) {
+      tx.update(doc(db, 'users', uid, META_COLLECTION, RESTORE_OPERATION_DOC), restoreFenceUpdatePayload(fence));
+    }
   });
 }
 
