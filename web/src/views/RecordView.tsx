@@ -609,7 +609,14 @@ export const TransactionRow = memo(({ expense, category, currency }: {
       </div>
 
       <div className="transaction-row__meta">
-        <div className="transaction-row__title">{categoryName}</div>
+        <div className="transaction-row__title">
+          {categoryName}
+          {expense.hasPendingWrites ? (
+            <span className="transaction-row__pending" title={t('queuedWritesPending')}>
+              {t('recordPendingSync')}
+            </span>
+          ) : null}
+        </div>
         {note && <div className="transaction-row__sub" title={note}>{note}</div>}
       </div>
 

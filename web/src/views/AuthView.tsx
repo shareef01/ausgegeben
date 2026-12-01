@@ -120,7 +120,7 @@ export function AuthView() {
     (tab === 'signup' && !confirmPassword);
 
   return (
-    <div className="app-shell auth-page">
+    <main className="app-shell auth-page">
       <div className="auth-page__card">
         <div className="auth-page__brand mb-10">
           <AppBrandIcon size={72} className="mb-6" />
@@ -159,6 +159,7 @@ export function AuthView() {
               onChange={(e) => setEmail(e.target.value)}
               disabled={!firebaseReady || busy}
               aria-invalid={emailInvalid || undefined}
+              aria-describedby={emailInvalid && error ? 'auth-form-error' : undefined}
             />
           </div>
           <div>
@@ -174,7 +175,12 @@ export function AuthView() {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 disabled={!firebaseReady || busy}
-                aria-describedby={passwordTooShort ? 'auth-password-hint' : undefined}
+                aria-describedby={
+                  [
+                    passwordTooShort ? 'auth-password-hint' : null,
+                    passwordInvalid && error ? 'auth-form-error' : null,
+                  ].filter(Boolean).join(' ') || undefined
+                }
                 aria-invalid={passwordInvalid || undefined}
               />
               <button
@@ -239,7 +245,7 @@ export function AuthView() {
             </span>
           </label>
 
-          {error ? <p className="auth-page__error" role="alert">{error}</p> : null}
+          {error ? <p id="auth-form-error" className="auth-page__error" role="alert">{error}</p> : null}
           {info ? <p className="auth-page__info" role="status" aria-live="polite">{info}</p> : null}
           {syncing ? <p className="auth-page__sync" role="status" aria-live="polite">{t('syncInProgress')}</p> : null}
 
@@ -267,7 +273,7 @@ export function AuthView() {
 
         <p className="auth-page__hint text-center text-xs mt-6">{t('authOfflineHint')}</p>
       </div>
-    </div>
+    </main>
   );
 }
 

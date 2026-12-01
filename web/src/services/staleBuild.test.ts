@@ -4,7 +4,9 @@ vi.mock('@/services/firebase', () => ({ isFirestoreCachePersistent: () => false 
 
 const { resetQueuedWritesForTests, trackQueuedWrite } = await import('@/services/queuedWrites');
 const {
+  beginCriticalOperation,
   guardChunkImport,
+  hasCriticalOperations,
   installPreloadErrorHandler,
   isChunkLoadError,
   preloadChunks,
@@ -121,6 +123,38 @@ describe('stale build guard (PWA update vs unsynced writes)', () => {
     installPreloadErrorHandler(target as unknown as Window);
     expect(target.addEventListener).toHaveBeenCalledWith('vite:preloadError', expect.any(Function));
     (target.addEventListener.mock.calls[0][1] as () => void)();
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('holds the reload while a critical operation (restore/delete/dirty form) is active', async () => {
+    const release = beginCriticalOperation();
+    expect(hasCriticalOperations()).toBe(true);
+
+    requestReloadWhenSafe();
+    expect(reload).not.toHaveBeenCalled();
+    expect(useStaleBuildStore.getState()).toMatchObject({ stale: true, waitingForWrites: true });
+
+    release();
+    release(); // idempotent
+    expect(hasCriticalOperations()).toBe(false);
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(useStaleBuildStore.getState().waitingForWrites).toBe(false);
+  });
+
+  it('waits for both queued writes and critical operations before reloading', async () => {
+    const ack = pendingAck();
+    trackQueuedWrite(ack.promise);
+    const release = beginCriticalOperation();
+
+    requestReloadWhenSafe();
+    expect(reload).not.toHaveBeenCalled();
+
+    ack.resolve();
+    await ack.promise;
+    await Promise.resolve();
+    expect(reload).not.toHaveBeenCalled();
+
+    release();
     expect(reload).toHaveBeenCalledTimes(1);
   });
 });

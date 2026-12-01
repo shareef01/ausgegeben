@@ -376,4 +376,49 @@ describe('cross-tab lifecycle messages', () => {
     expect(close(null, 'bob', false)).toBe(true); // unknown account: as before
     expect(close('alice', null, false)).toBe(true); // signed out: nothing to protect
   });
+
+  it('persists session invalidation in localStorage for suspended/non-BroadcastChannel tabs (AUS-A07)', () => {
+    const values = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => values.get(k) ?? null,
+      setItem: (k: string, v: string) => values.set(k, v),
+      removeItem: (k: string) => values.delete(k),
+      key: (i: number) => [...values.keys()][i] ?? null,
+      get length() { return values.size; },
+    });
+    try {
+      firebaseServices.broadcastSessionInvalidated('alice');
+      expect(firebaseServices.readSessionInvalidation('alice')).toBeTypeOf('number');
+      expect(firebaseServices.readSessionInvalidation('bob')).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('scopes clearResidualAuthStorage to endingUid without wiping another active account', () => {
+    const values = new Map<string, string>([
+      ['firebase:authUser:key:[DEFAULT]', JSON.stringify({ uid: 'alice' })],
+      ['firebase:authUser:key:other', JSON.stringify({ uid: 'bob' })],
+      ['firebase:appName:[DEFAULT]', 'ausgegeben'],
+    ]);
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => values.get(k) ?? null,
+      setItem: (k: string, v: string) => values.set(k, v),
+      removeItem: (k: string) => values.delete(k),
+      key: (i: number) => [...values.keys()][i] ?? null,
+      get length() { return values.size; },
+    });
+    try {
+      expect(firebaseServices.clearResidualAuthStorage('alice')).toBe(true);
+      expect(values.has('firebase:authUser:key:[DEFAULT]')).toBe(false);
+      expect(values.has('firebase:authUser:key:other')).toBe(true);
+      expect(values.has('firebase:appName:[DEFAULT]')).toBe(true);
+
+      expect(firebaseServices.clearResidualAuthStorage('bob')).toBe(true);
+      expect(values.has('firebase:authUser:key:other')).toBe(false);
+      expect(values.has('firebase:appName:[DEFAULT]')).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

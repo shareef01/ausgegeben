@@ -22,8 +22,7 @@ export default defineConfig(({ mode }) => {
     plugins: [
       react(),
       VitePWA({
-        registerType: 'autoUpdate',
-        includeAssets: ['icons/*.png', 'icons/*.svg', 'favicon.ico', 'favicon-32.png'],
+        registerType: 'prompt',
         manifest: {
           name: 'Ausgegeben',
           short_name: 'Ausgegeben',

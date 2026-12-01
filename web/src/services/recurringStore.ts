@@ -87,6 +87,6 @@ export function useRecurringSync() {
     const online=()=>{void syncRecurring();};
     const visible=()=>{if(document.visibilityState==='visible') online();};
     online(); window.addEventListener('online',online); document.addEventListener('visibilitychange',visible);
-    return ()=>{stop();window.removeEventListener('online',online);document.removeEventListener('visibilitychange',visible);useRecurringStore.setState({owner:null,rows:[],loaded:false,incomplete:true,error:false,syncing:false});};
+    return ()=>{stop();window.removeEventListener('online',online);document.removeEventListener('visibilitychange',visible);useRecurringStore.setState({owner:null,rows:[],loaded:false,incomplete:true,error:false,syncing:false,issues:[],quarantined:false});};
   },[uid,emailVerified]);
 }

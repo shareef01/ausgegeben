@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { useTranslation } from '@/i18n';
 import { formatAmount, formatAxisAmount } from '@/utils/currency';
+import { fromMinorUnits, toMinorUnits } from '@/utils/money';
 import { applyCss } from '@/utils/cssVars';
 import { usePreferencesStore } from '@/services/preferencesStore';
 
@@ -181,8 +182,8 @@ export function CashFlowChart({ trend, currency = 'EUR' }: CashFlowChartProps) {
   }, [trend, currency, locale, width]);
 
   const ariaSummary = useMemo(() => {
-    const totalIncome = trend.reduce((s, p) => s + p.income, 0);
-    const totalExpense = trend.reduce((s, p) => s + p.expense, 0);
+    const totalIncome = fromMinorUnits(trend.reduce((s, p) => s + toMinorUnits(p.income), 0));
+    const totalExpense = fromMinorUnits(trend.reduce((s, p) => s + toMinorUnits(p.expense), 0));
     return `${t('chartCashFlow')}. ${t('filterIncome')}: ${formatAmount(totalIncome, currency, true, locale)}. ${t('filterExpense')}: ${formatAmount(totalExpense, currency, true, locale)}.`;
   }, [trend, t, currency, locale]);
 
@@ -360,7 +361,7 @@ export function CashFlowChart({ trend, currency = 'EUR' }: CashFlowChartProps) {
                   <th scope="row">{p.label}</th>
                   <td data-label={t('filterIncome')}>{formatAmount(p.income, currency, true, locale)}</td>
                   <td data-label={t('filterExpense')}>{formatAmount(p.expense, currency, true, locale)}</td>
-                  <td data-label={t('billsNet')}>{formatAmount(p.income - p.expense, currency, true, locale)}</td>
+                  <td data-label={t('billsNet')}>{formatAmount(fromMinorUnits(toMinorUnits(p.income) - toMinorUnits(p.expense)), currency, true, locale)}</td>
                 </tr>
               ))}
             </tbody>

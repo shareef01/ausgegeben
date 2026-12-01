@@ -348,7 +348,7 @@ export function computeSpendingPace(
     budget,
     projectedOverBudget,
     actualExpenses: currentExpenses,
-    actualOverBudget: budget !== null && currentExpenses > budget,
+    actualOverBudget: budget !== null && currentExpMinor > toMinorUnits(budget),
   };
 }
 

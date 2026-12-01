@@ -18,6 +18,7 @@ import { useAuthStore } from '@/services/authStore';
 import { chunkByBudgetCheck, chunkByCategory } from '@/utils/restoreBatches';
 import { usePreferencesStore } from '@/services/preferencesStore';
 import { sanitizeSyncedPreferences } from '@/services/preferencesSync';
+import { beginCriticalOperation } from '@/services/staleBuild';
 import {
   CATEGORIES_COLLECTION,
   CATEGORY_BUDGETS_COLLECTION,
@@ -432,6 +433,7 @@ export async function executeReplace(
     throw new Error('RESTORE_OPERATION_ALREADY_IN_PROGRESS');
   }
   activeOperationsByUid.add(expectedUid);
+  const releaseCritical = beginCriticalOperation();
 
   const currentTabId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `tab_${Date.now()}_${Math.random()}`;
   let currentPhase: RestorePhase = 'PREPARING';
@@ -855,6 +857,7 @@ export async function executeReplace(
     }
     throw err;
   } finally {
+    releaseCritical();
     activeOperationsByUid.delete(expectedUid);
   }
 }
@@ -907,6 +910,7 @@ export async function rollbackReplace(
   }
   const { fencingToken } = await acquireRecoveryLease(db, expectedUid, currentTabId, true);
   activeOperationsByUid.add(expectedUid);
+  const releaseCritical = beginCriticalOperation();
   let rollbackCommitted = false;
   let lastOpUpdatedAt = operation.updatedAt ?? 0;
   const nextOpUpdatedAt = () => {
@@ -1155,6 +1159,7 @@ export async function rollbackReplace(
     }
     throw err;
   } finally {
+    releaseCritical();
     activeOperationsByUid.delete(expectedUid);
   }
 }

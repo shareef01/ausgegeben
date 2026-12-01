@@ -498,7 +498,17 @@ export const expenseRepository = {
     const constraints = start == null || end == null ? [] : [where('dateMillis', '>=', start), where('dateMillis', '<', end)];
     return onSnapshot(query(expCol(userId), ...constraints, orderBy('dateMillis', 'desc')),
       { includeMetadataChanges: true },
-      snap => cb(snap.docs.map(d => ({ ...d.data(), id: d.id } as Expense)).filter(e => e.deleted !== true), false, snap.metadata.fromCache),
+      snap => cb(
+        snap.docs
+          .map(d => ({
+            ...d.data(),
+            id: d.id,
+            ...(d.metadata.hasPendingWrites ? { hasPendingWrites: true } : {}),
+          } as Expense))
+          .filter(e => e.deleted !== true),
+        false,
+        snap.metadata.fromCache,
+      ),
       () => cb([], true, true));
   },
 

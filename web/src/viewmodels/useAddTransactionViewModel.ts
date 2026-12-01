@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Category, Expense, TransactionType } from '@/models/types';
 import { expenseRepository, EmailNotVerifiedError, UNCATEGORIZED_ID } from '@/repositories/expenseRepository';
 import { formatAmount, formatAmountForInput, parseAmount } from '@/utils/currency';
+import { fromMinorUnits, toMinorUnits } from '@/utils/money';
 import { isInThisMonth, thisMonthRange } from '@/utils/periodUtils';
 import { isTransactionDraftDirty } from '@/viewmodels/transactionDirty';
 import { usePreferencesStore } from '@/services/preferencesStore';
@@ -13,6 +14,7 @@ import {
 } from '@/services/expenseSubmissionJournal';
 import { hasQueuedWrites } from '@/services/queuedWrites';
 import { isFirestoreCachePersistent } from '@/services/firebase';
+import { beginCriticalOperation } from '@/services/staleBuild';
 
 export interface AddTransactionForm {
   amountInput: string;
@@ -46,12 +48,20 @@ const defaultForm = (): AddTransactionForm => ({
  * category acceptable" were two separately-written conditions that drifted. They are
  * now one predicate, so they cannot disagree again.
  */
-export function selectableCategoriesFor<T extends Pick<Category, 'id' | 'transactionType' | 'name'>>(
+export function selectableCategoriesFor<
+  T extends Pick<Category, 'id' | 'transactionType' | 'name'> &
+    Partial<Pick<Category, 'migrationState' | 'deletionState'>>,
+>(
   cats: T[],
   type: TransactionType,
 ): T[] {
   return cats.filter(
-    (c) => c.transactionType === type && Boolean(c.name?.trim()) && c.id !== UNCATEGORIZED_ID,
+    (c) =>
+      c.transactionType === type &&
+      Boolean(c.name?.trim()) &&
+      c.id !== UNCATEGORIZED_ID &&
+      c.migrationState !== 'migrating' &&
+      c.deletionState !== 'deleting',
   );
 }
 
@@ -63,7 +73,8 @@ export function selectableCategoriesFor<T extends Pick<Category, 'id' | 'transac
  * category is a silent edit to data the user never touched.
  */
 export function isStoredCategorySelectable(
-  cats: Pick<Category, 'id' | 'transactionType' | 'name'>[],
+  cats: (Pick<Category, 'id' | 'transactionType' | 'name'> &
+    Partial<Pick<Category, 'migrationState' | 'deletionState'>>)[],
   type: TransactionType,
   categoryId: string | null,
 ): boolean {
@@ -194,13 +205,15 @@ export function useAddTransactionViewModel(expenseId?: string) {
     setBaseline(null);
     loadedExpense.current = null;
     editorOwnerUid.current = useAuthStore.getState().user?.uid ?? null;
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
     try {
       const CATEGORY_TIMEOUT_MS = 8000;
       const catsPromise = expenseRepository.getAllCategories();
-      const timeoutPromise = new Promise<Category[]>((_, reject) =>
-        setTimeout(() => reject(new Error('Category load timed out')), CATEGORY_TIMEOUT_MS)
-      );
+      const timeoutPromise = new Promise<Category[]>((_, reject) => {
+        timeoutHandle = setTimeout(() => reject(new Error('Category load timed out')), CATEGORY_TIMEOUT_MS);
+      });
       const cats = await Promise.race([catsPromise, timeoutPromise]);
+      clearTimeout(timeoutHandle);
       setCategories(cats);
       if (expenseId) {
         const existing = await expenseRepository.getExpenseById(expenseId);
@@ -237,7 +250,7 @@ export function useAddTransactionViewModel(expenseId?: string) {
           setLoadFailed(true);
         }
       } else {
-        const first = cats.find((c) => c.transactionType === 'expense');
+        const first = selectableCategoriesFor(cats, 'expense')[0];
         const blankForm: AddTransactionForm = { ...defaultForm(), categoryId: first?.id ?? null };
         setForm(blankForm);
         setBaseline(blankForm);
@@ -248,6 +261,8 @@ export function useAddTransactionViewModel(expenseId?: string) {
       setReady(true);
       setError(t('errorLoadFailed'));
       setLoadFailed(Boolean(expenseId));
+    } finally {
+      clearTimeout(timeoutHandle);
     }
   }, [expenseId, t]);
 
@@ -303,8 +318,9 @@ export function useAddTransactionViewModel(expenseId?: string) {
     const [start, end] = thisMonthRange();
     // Exclude the just-saved expense so we can project spent + newAmount without double-counting.
     const spent = await expenseRepository.sumMonthExpenses(start, end, excludeExpenseId);
-    const projected = spent + newAmount;
-    if (projected <= monthlyBudget) return undefined;
+    const projectedMinor = toMinorUnits(spent) + toMinorUnits(newAmount);
+    if (projectedMinor <= toMinorUnits(monthlyBudget)) return undefined;
+    const projected = fromMinorUnits(projectedMinor);
     return t('errorBudgetExceeded', {
       spent: formatAmount(projected, currency),
       budget: formatAmount(monthlyBudget, currency),
@@ -400,6 +416,14 @@ export function useAddTransactionViewModel(expenseId?: string) {
     }
   }, []);
 
+  const isDirty = isTransactionDraftDirty(baseline, form, usePreferencesStore.getState().locale);
+
+  // Hold off stale-build auto-reloads while the user has unsaved edits in this dialog.
+  useEffect(() => {
+    if (!isDirty) return;
+    return beginCriticalOperation();
+  }, [isDirty]);
+
   return {
     form,
     setForm,
@@ -419,7 +443,7 @@ export function useAddTransactionViewModel(expenseId?: string) {
      * Whether closing now would throw away user input. Derived from the opened values,
      * so it works for edits (which are non-empty at rest) as well as new drafts.
      */
-    isDirty: isTransactionDraftDirty(baseline, form, usePreferencesStore.getState().locale),
+    isDirty,
     reloadCategories,
     reload: load,
   };

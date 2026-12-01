@@ -17,17 +17,23 @@ import {
   isFirebaseConfigured,
   isPersistentAuthEnabled,
   onSessionInvalidatedBroadcast,
+  readSessionInvalidation,
   setAuthPersistenceTarget,
   setPersistentAuthEnabled,
 } from '@/services/firebase';
 import { useAuthStore } from '@/services/authStore';
 import { usePreferencesStore } from '@/services/preferencesStore';
 import { LocalCleanupError, runLocalCleanup } from '@/services/localCleanup';
+import { recurringRepository } from '@/services/recurringRepository';
+import { beginCriticalOperation } from '@/services/staleBuild';
 import { TAB_PARAM } from '@/utils/tabHistory';
 
 let unsubscribe: (() => void) | null = null;
 let unsubscribeSessionInvalidated: (() => void) | null = null;
+let unsubscribeResumeChecks: (() => void) | null = null;
 let readyFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+let sessionObservedUid: string | null = null;
+let sessionObservedAt = 0;
 
 /**
  * Remove this tab's own Firebase Auth session without broadcasting again (AUTH-3).
@@ -98,6 +104,10 @@ function endSessionFromElsewhere(): void {
   // Hold the sign-in form until this tab's own Firebase session is gone: a sign-in that
   // started before the local signOut ran would otherwise be signed straight out again.
   // Its own hold: if this tab is mid-sign-out itself, finishing here must not release that.
+  const endingUid = getFirebaseAuth()?.currentUser?.uid ?? useAuthStore.getState().user?.uid ?? null;
+  if (endingUid) recurringRepository.clearIssuesForOwner(endingUid);
+  sessionObservedUid = null;
+  sessionObservedAt = 0;
   const release = useAuthStore.getState().beginEndingSession();
   useAuthStore.getState().setUser(null);
   usePreferencesStore.getState().resetPreferences();
@@ -108,6 +118,39 @@ function endSessionFromElsewhere(): void {
     // broadcast-triggered cache clearing reports failures.
     console.warn('[auth] cross-tab invalidation could not clear this tab\u2019s Firebase Auth session', error);
   });
+}
+
+function checkSessionInvalidationOnResume(): void {
+  const auth = getFirebaseAuth();
+  const currentUid = auth?.currentUser?.uid ?? useAuthStore.getState().user?.uid ?? null;
+  if (!currentUid || sessionObservedUid !== currentUid || sessionObservedAt <= 0) return;
+  const invalidatedAt = readSessionInvalidation(currentUid);
+  if (invalidatedAt !== null && invalidatedAt > sessionObservedAt) {
+    endSessionFromElsewhere();
+  }
+}
+
+function subscribeResumeInvalidationChecks(): () => void {
+  const cleanups: Array<() => void> = [];
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') checkSessionInvalidationOnResume();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    cleanups.push(() => document.removeEventListener('visibilitychange', onVisibility));
+  }
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    const onResume = () => checkSessionInvalidationOnResume();
+    window.addEventListener('pageshow', onResume);
+    window.addEventListener('focus', onResume);
+    cleanups.push(() => {
+      window.removeEventListener('pageshow', onResume);
+      window.removeEventListener('focus', onResume);
+    });
+  }
+  return () => {
+    for (const fn of cleanups) fn();
+  };
 }
 
 function markAuthReady(): void {
@@ -136,6 +179,15 @@ export const authService = {
 
     unsubscribe = onAuthStateChanged(auth, (user) => {
       const { setUser } = useAuthStore.getState();
+      if (user) {
+        if (sessionObservedUid !== user.uid) {
+          sessionObservedUid = user.uid;
+          sessionObservedAt = Date.now();
+        }
+      } else {
+        sessionObservedUid = null;
+        sessionObservedAt = 0;
+      }
       setUser(user);
       markAuthReady();
 
@@ -144,6 +196,7 @@ export const authService = {
       }
     });
     unsubscribeSessionInvalidated ??= onSessionInvalidatedBroadcast(handleSessionInvalidatedElsewhere);
+    unsubscribeResumeChecks ??= subscribeResumeInvalidationChecks();
   },
 
   stopListener(): void {
@@ -151,6 +204,10 @@ export const authService = {
     unsubscribe = null;
     unsubscribeSessionInvalidated?.();
     unsubscribeSessionInvalidated = null;
+    unsubscribeResumeChecks?.();
+    unsubscribeResumeChecks = null;
+    sessionObservedUid = null;
+    sessionObservedAt = 0;
     if (readyFallbackTimer) {
       clearTimeout(readyFallbackTimer);
       readyFallbackTimer = null;
@@ -218,9 +275,11 @@ export const authService = {
     // Until the local wipe below has finished, App shows the loading screen rather than
     // the sign-in form (see AuthStore.endingSession).
     const release = useAuthStore.getState().beginEndingSession();
+    const releaseCritical = beginCriticalOperation();
     try {
       await finishSignOut(auth, uid);
     } finally {
+      releaseCritical();
       release();
     }
   },
@@ -230,35 +289,40 @@ export const authService = {
     const auth = getFirebaseAuth();
     const user = auth?.currentUser;
     if (!user?.email) throw new Error('not_signed_in');
+    const releaseCritical = beginCriticalOperation();
     try {
-      await reauthenticateWithCredential(
-        user,
-        EmailAuthProvider.credential(user.email, password),
-      );
-      // Firestore rules independently require this recent auth_time for the marker.
-      await user.getIdToken(true);
-    } catch (err: unknown) {
-      const code = (err as { code?: string })?.code;
-      // Firebase collapsed wrong-password into invalid-credential on newer projects.
-      if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
-        throw new Error('wrong_password');
+      try {
+        await reauthenticateWithCredential(
+          user,
+          EmailAuthProvider.credential(user.email, password),
+        );
+        // Firestore rules independently require this recent auth_time for the marker.
+        await user.getIdToken(true);
+      } catch (err: unknown) {
+        const code = (err as { code?: string })?.code;
+        // Firebase collapsed wrong-password into invalid-credential on newer projects.
+        if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
+          throw new Error('wrong_password');
+        }
+        if (code === 'auth/too-many-requests') throw new Error('too_many_requests');
+        throw err;
       }
-      if (code === 'auth/too-many-requests') throw new Error('too_many_requests');
-      throw err;
-    }
-    const { expenseRepository } = await import('@/repositories/expenseRepository');
-    await expenseRepository.markAccountDeletionPending();
-    await expenseRepository.deleteAllUserData();
+      const { expenseRepository } = await import('@/repositories/expenseRepository');
+      await expenseRepository.markAccountDeletionPending();
+      await expenseRepository.deleteAllUserData();
 
-    // Auth reports the signed-out user from inside deleteUser, before the local wipe:
-    // keep the sign-in form back until that wipe is done (see AuthStore.endingSession).
-    // App only gates on this once the user is gone, so a failed deletion still returns
-    // to the signed-in Settings screen with its error.
-    const release = useAuthStore.getState().beginEndingSession();
-    try {
-      await finishAccountDeletion(user);
+      // Auth reports the signed-out user from inside deleteUser, before the local wipe:
+      // keep the sign-in form back until that wipe is done (see AuthStore.endingSession).
+      // App only gates on this once the user is gone, so a failed deletion still returns
+      // to the signed-in Settings screen with its error.
+      const release = useAuthStore.getState().beginEndingSession();
+      try {
+        await finishAccountDeletion(user);
+      } finally {
+        release();
+      }
     } finally {
-      release();
+      releaseCritical();
     }
   },
 
@@ -283,6 +347,9 @@ async function finishSignOut(auth: Auth | null, uid: string | undefined): Promis
   // sign-out can be reported as clean. An empty uid is used only for the (defensive)
   // no-session path: the journal/onboarding steps are then no-ops, while the shared
   // caches and residual credentials are still cleared.
+  if (uid) recurringRepository.clearIssuesForOwner(uid);
+  sessionObservedUid = null;
+  sessionObservedAt = 0;
   const cleanup = await runLocalCleanup({ uid: uid ?? '', mode: 'sign-out' });
   useAuthStore.getState().setUser(null);
   usePreferencesStore.getState().resetPreferences();
@@ -319,6 +386,9 @@ async function finishAccountDeletion(user: User): Promise<void> {
   // evidence of whether residual financial data was actually removed; when it is
   // incomplete the caller shows a warning and a durable marker lets the next launch
   // finish the job, without needing the deleted account's credentials.
+  recurringRepository.clearIssuesForOwner(user.uid);
+  sessionObservedUid = null;
+  sessionObservedAt = 0;
   const cleanup = await runLocalCleanup({ uid: user.uid, mode: 'delete-account' });
   useAuthStore.getState().setUser(null);
   usePreferencesStore.getState().resetPreferences();

@@ -27,7 +27,7 @@ import { hasQueuedWrites, useQueuedWritesStore } from '@/services/queuedWrites';
 interface StaleBuildState {
   /** A chunk of the running build could not be loaded; a reload is scheduled. */
   stale: boolean;
-  /** The reload is being held back until queued writes reach the server. */
+  /** The reload is being held back until queued writes and critical operations finish. */
   waitingForWrites: boolean;
 }
 
@@ -51,26 +51,57 @@ export function isChunkLoadError(error: unknown): boolean {
 
 let reloadImpl: () => void = () => window.location.reload();
 let unsubscribeWrites: (() => void) | null = null;
+let criticalOperations = 0;
+
+/**
+ * Mark an in-flight critical operation (restore, rollback, account deletion, sign-out,
+ * or an unsaved form draft) so a pending stale-build reload waits until it finishes.
+ * Returns an idempotent release function.
+ */
+export function beginCriticalOperation(): () => void {
+  criticalOperations += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    criticalOperations = Math.max(0, criticalOperations - 1);
+    maybeCompleteDeferredReload();
+  };
+}
+
+export function hasCriticalOperations(): boolean {
+  return criticalOperations > 0;
+}
+
+function canReloadNow(): boolean {
+  return !hasQueuedWrites() && criticalOperations === 0;
+}
+
+function maybeCompleteDeferredReload(): void {
+  const { stale, waitingForWrites } = useStaleBuildStore.getState();
+  if (!stale || !waitingForWrites) return;
+  if (!canReloadNow()) return;
+  unsubscribeWrites?.();
+  unsubscribeWrites = null;
+  useStaleBuildStore.setState({ waitingForWrites: false });
+  reloadImpl();
+}
 
 /**
  * Reload into the deployed build as soon as doing so cannot lose data: immediately when
- * nothing is queued, otherwise the moment the last queued write is acknowledged (or the
- * queue is discarded because the account changed). Idempotent.
+ * nothing is queued and no critical operation is running, otherwise once both drain.
+ * Idempotent.
  */
 export function requestReloadWhenSafe(): void {
   if (useStaleBuildStore.getState().stale) return;
-  if (!hasQueuedWrites()) {
+  if (canReloadNow()) {
     useStaleBuildStore.setState({ stale: true, waitingForWrites: false });
     reloadImpl();
     return;
   }
   useStaleBuildStore.setState({ stale: true, waitingForWrites: true });
-  unsubscribeWrites = useQueuedWritesStore.subscribe((state) => {
-    if (state.pending > 0) return;
-    unsubscribeWrites?.();
-    unsubscribeWrites = null;
-    useStaleBuildStore.setState({ waitingForWrites: false });
-    reloadImpl();
+  unsubscribeWrites = useQueuedWritesStore.subscribe(() => {
+    maybeCompleteDeferredReload();
   });
 }
 
@@ -114,6 +145,7 @@ export function setReloadForTests(fn: () => void): void {
 export function resetStaleBuildForTests(): void {
   unsubscribeWrites?.();
   unsubscribeWrites = null;
+  criticalOperations = 0;
   useStaleBuildStore.setState({ stale: false, waitingForWrites: false });
   reloadImpl = () => window.location.reload();
 }

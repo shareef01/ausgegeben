@@ -346,6 +346,10 @@ return {
   getRecurringIssues(uid: string): RecurringIssue[] {
     return [...(lastIssuesByOwner.get(uid) ?? [])];
   },
+  clearIssuesForOwner(uid: string): void {
+    if (!uid) return;
+    lastIssuesByOwner.delete(uid);
+  },
   async getAllReceipts(uid: string): Promise<OccurrenceReceipt[]> {
     owned(uid);
     const snap = await getDocsFromServer(collection(db(), 'users', uid, OCCURRENCES_COLLECTION));

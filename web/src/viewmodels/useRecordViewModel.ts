@@ -15,9 +15,10 @@ import { useLocalDay } from '@/hooks/useLocalDay';
 
 
 export function parseRecordAmount(input: string, locale: Locale = getLocale()): number | null {
-  if (!/^\d+(?:[.,]\d{1,2})?$/.test(input.trim())) return null;
-  const amount = parseAmount(input.trim(), locale);
-  return amount != null && Number.isSafeInteger(toMinorUnits(amount)) ? amount : null;
+  const trimmed = input.trim();
+  if (!trimmed || /[.,]$/.test(trimmed)) return null;
+  const amount = parseAmount(trimmed, locale);
+  return amount != null && amount >= 0 && Number.isSafeInteger(toMinorUnits(amount)) ? amount : null;
 }
 
 export function resolveCompatibleCategoryFilter(
@@ -336,8 +337,10 @@ export function useRecordViewModel() {
 
   const monthSpent = useMemo(
     () => {
-      const raw = monthExpenses.filter((e) => e.transactionType === 'expense').reduce((s, e) => s + e.amount, 0);
-      return Math.round(raw * 100) / 100;
+      const minor = monthExpenses
+        .filter((e) => e.transactionType === 'expense')
+        .reduce((s, e) => s + toMinorUnits(e.amount), 0);
+      return fromMinorUnits(minor);
     },
     [monthExpenses],
   );

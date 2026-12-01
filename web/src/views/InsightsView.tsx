@@ -8,6 +8,7 @@ import { useInsightsViewModel } from '@/viewmodels/useInsightsViewModel';
 import { usePreferencesStore } from '@/services/preferencesStore';
 import { pluralKey, useTranslation } from '@/i18n';
 import { formatAmount } from '@/utils/currency';
+import { fromMinorUnits, toMinorUnits } from '@/utils/money';
 import { totalsDisclosure } from '@/utils/insightsTotals';
 import type {
   Category,
@@ -208,7 +209,7 @@ function InsightsStatGrid({
   currency: string;
 }) {
   const { t } = useTranslation();
-  const net = income - expense;
+  const net = fromMinorUnits(toMinorUnits(income) - toMinorUnits(expense));
   const netTone = net >= 0 ? 'net-positive' : 'net-negative';
   // The expense total is "anticipated" only when a future-dated expense is counted; the net
   // is anticipated when either side contributes one.
@@ -261,12 +262,17 @@ export function CategoryCard({ title, map, categories, currency, accent }: Categ
   // segmentColor() and the "other" swatch resolve against the live palette.
   const themeRevision = useThemeRevision();
   const entries = useMemo(() => [...map.entries()].sort((a, b) => b[1] - a[1]), [map]);
-  const total = useMemo(() => entries.reduce((s, [, v]) => s + v, 0), [entries]);
+  const total = useMemo(
+    () => fromMinorUnits(entries.reduce((s, [, v]) => s + toMinorUnits(v), 0)),
+    [entries],
+  );
 
   // Keep small categories in the total when the display groups them under "other".
   const displayEntries = useMemo(() => {
     const top = entries.slice(0, TOP_CATEGORY_COUNT);
-    const restTotal = entries.slice(TOP_CATEGORY_COUNT).reduce((s, [, v]) => s + v, 0);
+    const restTotal = fromMinorUnits(
+      entries.slice(TOP_CATEGORY_COUNT).reduce((s, [, v]) => s + toMinorUnits(v), 0),
+    );
     const rows: { key: string; name: string; value: number; color: string }[] = top.map(([catId, value], i) => {
       const cat = categories.find((c) => c.id === catId);
       return {
@@ -280,7 +286,7 @@ export function CategoryCard({ title, map, categories, currency, accent }: Categ
       rows.push({
         key: '__other__',
         name: t('categoryOther'),
-        value: Math.round(restTotal * 100) / 100,
+        value: restTotal,
         color:
           getComputedStyle(document.documentElement)
             .getPropertyValue('--color-on-surface-variant')
@@ -351,8 +357,14 @@ function AccentDot({ color }: { color: string }) {
 
 function CashFlowCard({ trend, currency }: { trend: { label: string; income: number; expense: number }[]; currency: string }) {
   const { t } = useTranslation();
-  const totalIncome = useMemo(() => trend.reduce((s, p) => s + p.income, 0), [trend]);
-  const totalExpense = useMemo(() => trend.reduce((s, p) => s + p.expense, 0), [trend]);
+  const totalIncome = useMemo(
+    () => fromMinorUnits(trend.reduce((s, p) => s + toMinorUnits(p.income), 0)),
+    [trend],
+  );
+  const totalExpense = useMemo(
+    () => fromMinorUnits(trend.reduce((s, p) => s + toMinorUnits(p.expense), 0)),
+    [trend],
+  );
 
   return (
     <div className="insights-cashflow-card card">
