@@ -15,9 +15,10 @@ import { useLocalDay } from '@/hooks/useLocalDay';
 
 
 export function parseRecordAmount(input: string, locale: Locale = getLocale()): number | null {
-  if (!/^\d+(?:[.,]\d{1,2})?$/.test(input.trim())) return null;
-  const amount = parseAmount(input.trim(), locale);
-  return amount != null && Number.isSafeInteger(toMinorUnits(amount)) ? amount : null;
+  const trimmed = input.trim();
+  if (!trimmed || /[.,]$/.test(trimmed)) return null;
+  const amount = parseAmount(trimmed, locale);
+  return amount != null && amount >= 0 && Number.isSafeInteger(toMinorUnits(amount)) ? amount : null;
 }
 
 export function resolveCompatibleCategoryFilter(
@@ -156,19 +157,21 @@ export function filterRecordExpenses(params: {
   // 5. Deterministic Sorting with Tie-breaking (only when sortOrder is provided)
   if (sortOrder) {
     return [...list].sort((a, b) => {
-      const aMinor = toMinorUnits(a.amount);
-      const bMinor = toMinorUnits(b.amount);
       switch (sortOrder) {
         case 'date_asc': {
           if (a.dateMillis !== b.dateMillis) return a.dateMillis - b.dateMillis;
           return (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
         }
         case 'amount_desc': {
+          const aMinor = toMinorUnits(a.amount);
+          const bMinor = toMinorUnits(b.amount);
           if (bMinor !== aMinor) return bMinor - aMinor;
           if (b.dateMillis !== a.dateMillis) return b.dateMillis - a.dateMillis;
           return (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
         }
         case 'amount_asc': {
+          const aMinor = toMinorUnits(a.amount);
+          const bMinor = toMinorUnits(b.amount);
           if (aMinor !== bMinor) return aMinor - bMinor;
           if (b.dateMillis !== a.dateMillis) return b.dateMillis - a.dateMillis;
           return (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
@@ -336,8 +339,10 @@ export function useRecordViewModel() {
 
   const monthSpent = useMemo(
     () => {
-      const raw = monthExpenses.filter((e) => e.transactionType === 'expense').reduce((s, e) => s + e.amount, 0);
-      return Math.round(raw * 100) / 100;
+      const minor = monthExpenses
+        .filter((e) => e.transactionType === 'expense')
+        .reduce((s, e) => s + toMinorUnits(e.amount), 0);
+      return fromMinorUnits(minor);
     },
     [monthExpenses],
   );

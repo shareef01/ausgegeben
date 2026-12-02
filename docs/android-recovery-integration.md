@@ -7,11 +7,11 @@ bash scripts/run-firestore-recovery-tests.sh
 ```
 
 Requires Python 3.10+ (standard library only), JDK 21+, the Android SDK, Node, and
-the repository's locked Firebase CLI (15.30.0).
+the repository's locked Firebase CLI (`firebase-tools` `^15.32.1`, locked in `web/package-lock.json`).
 No AVD or real Firebase credentials are needed. The runner starts Auth (9099) and
 Firestore (8080) for `demo-ausgegeben`, using the production `firestore.rules`.
 It forces Gradle to execute the test task and rejects missing/skipped scenarios.
-Ordinary Android unit runs skip these six tests when the emulator is absent.
+Ordinary Android unit runs skip these 15 tests when the emulator is absent.
 
 ## Runner acceptance gate
 
@@ -29,7 +29,7 @@ writes a completion record in that same directory and parses only its report.
 The record alone cannot certify success. No timestamp comparison is used.
 
 Python ElementTree requires a complete XML document in Gradle's actual format:
-one correctly named suite, exactly the six full `(classname, name)` identities,
+one correctly named suite, exactly the 15 full `(classname, name)` identities,
 one occurrence each, matching counters, and no failure/error/skipped elements.
 Names in comments or output do not count. Missing, malformed, truncated, duplicate,
 extra, or skipped results fail. The canonical shell entry accepts no test filters;
@@ -77,7 +77,7 @@ python3 -B scripts/test_firestore_recovery_runner.py --integration
 
 Use `python` on Windows. The fast tests exercise malformed XML, real process trees
 with lightweight stand-ins, and outer shell `outer-SIGINT` and `outer-SIGTERM`
-signal transparency. The integration mode runs three canonical 6/6 executions,
+signal transparency. The integration mode runs three canonical full-suite (15/15) executions,
 INT-1/2/4/6 individually, then blocks the real Gradle test task at an explicit
 readiness marker. It captures owned PIDs before invoking Firebase's real graceful
 SIGTERM handler with and without an old genuine report. It also tests supervisor
@@ -135,10 +135,12 @@ proven explanation of those earlier moving rules failures.
 |---|---|
 | INT-1 | A real commit precedes simulated lost acknowledgement; recovery clears the journal and leaves exactly one remote expense. |
 | INT-2 | Ambiguous A survives explicit B's full save lifecycle; reconciliation leaves exactly two distinct remote expenses. |
-| INT-3 | Retrying one operation ID returns the same deterministic document and leaves one expense. |
+| INT-3 / INT-3b | Retrying one operation ID (online or after offline insert) returns the same deterministic document and leaves one expense. |
 | INT-4 | Recreated production wrappers plus a fresh, empty Firestore memory cache recover a pending durable journal entry through the server. |
 | INT-5 | Completing A late preserves pending B, which reconciles independently. |
 | INT-6 | Production sign-out clears the journal; B cannot read or reconcile A's expense, and A's remote document survives. |
+| REL-1..REL-6 | Replace/merge restore and rollback over post-backup edits, failed resumes, legacy rows, future-skewed revisions, retry-margin refusals, and authorization refusals preserve journal/snapshot consistency and restore fencing. |
+| REL-11 / REL-11b | Recurring receipt canonical SHA-256 identity, malformed-document quarantine, and concurrent idempotent materialization. |
 
 Authenticated REST assertions independently inspect remote counts, document IDs,
 idempotency keys, category, transaction type, amount, date, and scenario notes.

@@ -103,7 +103,7 @@ fun CategoryScreen(
                 }
                 ScreenTitle(
                     title = stringResource(R.string.screen_categories),
-                    subtitle = stringResource(R.string.category_total_count, categories.size),
+                    subtitle = stringResource(R.string.category_total_count, categories.count { it.id != "0" }),
                     modifier = Modifier.weight(1f)
                 )
                 
@@ -120,7 +120,7 @@ fun CategoryScreen(
                 ) {
                     Icon(
                         Icons.Rounded.Add,
-                        contentDescription = stringResource(R.string.category_add),
+                        contentDescription = null,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))

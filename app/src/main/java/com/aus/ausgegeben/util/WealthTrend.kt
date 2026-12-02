@@ -117,30 +117,30 @@ fun List<Expense>.computeWealthTrend(
 
     if (buckets.isEmpty()) return emptyList()
 
-    val netByBucket = when (period) {
+    val netMinorByBucket = when (period) {
         AnalyticsPeriod.ALL_TIME -> billable.groupBy { monthBucketStart(it.dateMillis) }
-            .mapValues { (_, items) -> items.netTotal() }
+            .mapValues { (_, items) -> items.netTotalMinor() }
         else -> billable.groupBy { localDayStartMillis(it.dateMillis) }
-            .mapValues { (_, items) -> items.netTotal() }
+            .mapValues { (_, items) -> items.netTotalMinor() }
     }
 
-    var cumulative = 0.0
+    var cumulativeMinor = 0L
     return buckets.map { (start, label) ->
-        val delta = netByBucket[start] ?: 0.0
-        cumulative += delta
+        val deltaMinor = netMinorByBucket[start] ?: 0L
+        cumulativeMinor += deltaMinor
         WealthTrendPoint(
             bucketStartMillis = start,
             label = label,
-            periodNet = delta,
-            cumulativeNet = cumulative
+            periodNet = CurrencyUtils.fromMinorUnits(deltaMinor),
+            cumulativeNet = CurrencyUtils.fromMinorUnits(cumulativeMinor)
         )
     }
 }
 
-private fun List<Expense>.netTotal(): Double {
-    val income = asSequence().filter { it.isIncome() }.map { it.amount }.sumMoney()
-    val expense = asSequence().filter { it.isExpense() }.map { it.amount }.sumMoney()
-    return income - expense
+private fun List<Expense>.netTotalMinor(): Long {
+    val incomeMinor = asSequence().filter { it.isIncome() }.fold(0L) { acc, e -> acc + CurrencyUtils.toMinorUnits(e.amount) }
+    val expenseMinor = asSequence().filter { it.isExpense() }.fold(0L) { acc, e -> acc + CurrencyUtils.toMinorUnits(e.amount) }
+    return incomeMinor - expenseMinor
 }
 
 private fun monthBucketStart(millis: Long): Long {

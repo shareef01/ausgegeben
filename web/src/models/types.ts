@@ -13,6 +13,7 @@ export interface Category {
   updatedAt?: number;
   migrationState?: 'migrating';
   pendingTransactionType?: TransactionType;
+  deletionState?: 'deleting';
 }
 
 export interface Expense {
@@ -28,6 +29,8 @@ export interface Expense {
   cloudId?: string;
   categoryCloudId?: string | number | null;
   receiptImagePath?: string | null;
+  /** Client-only Firestore snapshot metadata: true while this row has unacknowledged local writes. */
+  hasPendingWrites?: boolean;
 }
 
 export interface AnalyticsPeriodOption {

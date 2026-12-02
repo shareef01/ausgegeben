@@ -69,7 +69,7 @@ export interface PendingLocalCleanup {
 export interface LocalCleanupDeps {
   clearSubmissionJournal: (uid: string) => Promise<boolean>;
   clearOnboardingFlag: (uid: string) => boolean;
-  clearResidualAuthStorage: () => boolean;
+  clearResidualAuthStorage: (uid?: string) => boolean;
   disableAuthPersistence: () => boolean;
   disableStoragePreference: () => boolean;
   /** `uid`: the account being cleaned up, so other accounts' memory-only tabs are left alone. */
@@ -138,7 +138,7 @@ const defaultDeps: LocalCleanupDeps = {
   // future instrumentation can observe/replace a step without rebuilding this object.
   clearSubmissionJournal: (uid) => clearExpenseSubmissionJournal(uid),
   clearOnboardingFlag: (uid) => clearStoredOnboarding(uid),
-  clearResidualAuthStorage: () => clearResidualAuthStorage(),
+  clearResidualAuthStorage: (uid) => clearResidualAuthStorage(uid || null),
   // Returning false here means storage itself refused the write; that is not proof the
   // flag is gone, so cleanup reports it as a failed step instead of assuming success.
   disableAuthPersistence: () => setPersistentAuthEnabled(false),
@@ -215,7 +215,7 @@ async function runStep(
       if (!deps.clearOnboardingFlag(options.uid)) throw new Error('onboarding_flag_not_cleared');
       return;
     case 'auth-storage':
-      if (!deps.clearResidualAuthStorage()) throw new Error('auth_storage_not_cleared');
+      if (!deps.clearResidualAuthStorage(options.uid)) throw new Error('auth_storage_not_cleared');
       return;
     case 'auth-persistence':
       if (!deps.disableAuthPersistence()) throw new Error('auth_persistence_not_reset');

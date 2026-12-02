@@ -27,8 +27,23 @@ import com.aus.ausgegeben.util.ReplacePlanner
 import com.aus.ausgegeben.util.RestoreUtils
 import com.aus.ausgegeben.util.rememberAppHaptics
 import com.aus.ausgegeben.util.runSuspendCatching
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private fun mapReplaceErrorMessage(context: Context, error: Throwable?): String {
+    val msg = error?.message.orEmpty()
+    return when {
+        msg.contains("AUTH_ACCOUNT_CHANGED") -> context.getString(R.string.settings_restore_auth_changed)
+        msg.contains("EMAIL_NOT_VERIFIED") -> context.getString(R.string.auth_verify_required)
+        msg.contains("CONFLICT") -> context.getString(R.string.settings_restore_conflict)
+        msg.startsWith("CATEGORY_BUSY") -> context.getString(R.string.settings_restore_category_busy)
+        msg.contains("FINGERPRINT_MISMATCH") -> context.getString(R.string.settings_replace_fingerprint_mismatch)
+        else -> context.getString(R.string.settings_restore_failed)
+    }
+}
 
 /**
  * Backup export, restore (merge) and Replace on the Settings screen. Moved out of
@@ -123,7 +138,9 @@ internal fun rememberSettingsBackupState(
                 return@rememberLauncherForActivityResult
             }
             scope.launch {
-                val result = RestoreUtils.readAndValidateBackupUri(context.contentResolver, uri)
+                val result = withContext(Dispatchers.IO) {
+                    RestoreUtils.readAndValidateBackupUri(context.contentResolver, uri)
+                }
                 when (result) {
                     is RestoreUtils.ReadResult.Success -> {
                         pendingRestore = result.backup to result.summary
@@ -167,31 +184,38 @@ internal fun rememberSettingsBackupState(
                 return@rememberLauncherForActivityResult
             }
             scope.launch {
-                val result = RestoreUtils.readAndValidateBackupUri(context.contentResolver, uri)
+                val result = withContext(Dispatchers.IO) {
+                    RestoreUtils.readAndValidateBackupUri(context.contentResolver, uri)
+                }
                 when (result) {
                     is RestoreUtils.ReadResult.Success -> {
                         if (isResumeMode && unresolvedOp != null) {
-                            val fp = ReplacePlanner.computeBackupFingerprint(result.backup)
-                            val legacyFp = ReplacePlanner.computeLegacyBackupFingerprint(result.backup)
+                            val fp = withContext(Dispatchers.Default) {
+                                ReplacePlanner.computeBackupFingerprint(result.backup)
+                            }
+                            val legacyFp = withContext(Dispatchers.Default) {
+                                ReplacePlanner.computeLegacyBackupFingerprint(result.backup)
+                            }
                             if (fp != unresolvedOp!!.backupFingerprint && legacyFp != unresolvedOp!!.backupFingerprint) {
                                 isResumeMode = false
                                 haptics.light()
-                                onShowMessage("FINGERPRINT_MISMATCH: Selected backup does not match the unfinished operation")
+                                onShowMessage(context.getString(R.string.settings_replace_fingerprint_mismatch))
                                 return@launch
                             }
                             isReplacing = true
-                            val res = repository.resumeReplace(unresolvedOp!!, result.backup, uid)
-                            isReplacing = false
-                            isResumeMode = false
-                            if (res.isSuccess) {
-                                haptics.success()
-                                onShowMessage(context.getString(R.string.settings_replace_success))
+                            try {
+                                val res = repository.resumeReplace(unresolvedOp!!, result.backup, uid)
+                                if (res.isSuccess) {
+                                    haptics.success()
+                                    onShowMessage(context.getString(R.string.settings_replace_success))
+                                } else {
+                                    haptics.light()
+                                    onShowMessage(mapReplaceErrorMessage(context, res.exceptionOrNull()))
+                                }
                                 refreshUnresolvedOp(uid)
-                            } else {
-                                haptics.light()
-                                val err = res.exceptionOrNull()?.message ?: ""
-                                onShowMessage(context.getString(R.string.settings_replace_failed, err))
-                                refreshUnresolvedOp(uid)
+                            } finally {
+                                isReplacing = false
+                                isResumeMode = false
                             }
                             return@launch
                         }
@@ -199,14 +223,13 @@ internal fun rememberSettingsBackupState(
                         val planRes = repository.planReplace(result.backup)
                         if (planRes.isFailure) {
                             haptics.light()
-                            val err = planRes.exceptionOrNull()?.message ?: ""
-                            onShowMessage(context.getString(R.string.settings_replace_failed, err))
+                            onShowMessage(mapReplaceErrorMessage(context, planRes.exceptionOrNull()))
                             return@launch
                         }
                         val plan = planRes.getOrThrow()
                         if (plan.conflicts.isNotEmpty()) {
                             haptics.light()
-                            onShowMessage(plan.conflicts.joinToString("; "))
+                            onShowMessage(context.getString(R.string.settings_restore_conflict))
                             return@launch
                         }
 
@@ -262,19 +285,26 @@ internal fun LazyListScope.unfinishedReplacementBannerItem(state: SettingsBackup
                     },
                     onRollback = {
                         scope.launch {
-                            isReplacing = true
                             val uid = currentUser?.uid ?: return@launch
-                            val res = repository.rollbackReplace(unresolvedOp!!, uid)
-                            isReplacing = false
-                            if (res.isSuccess) {
-                                haptics.success()
-                                onShowMessage(context.getString(R.string.settings_replace_rollback_success))
+                            val op = unresolvedOp ?: return@launch
+                            isReplacing = true
+                            try {
+                                val res = repository.rollbackReplace(op, uid)
+                                if (res.isSuccess) {
+                                    haptics.success()
+                                    onShowMessage(context.getString(R.string.settings_replace_rollback_success))
+                                } else {
+                                    haptics.light()
+                                    onShowMessage(
+                                        context.getString(
+                                            R.string.settings_replace_rollback_failed,
+                                            mapReplaceErrorMessage(context, res.exceptionOrNull()),
+                                        ),
+                                    )
+                                }
                                 refreshUnresolvedOp(uid)
-                            } else {
-                                haptics.light()
-                                val err = res.exceptionOrNull()?.message ?: ""
-                                onShowMessage(context.getString(R.string.settings_replace_rollback_failed, err))
-                                refreshUnresolvedOp(uid)
+                            } finally {
+                                isReplacing = false
                             }
                         }
                     },
@@ -389,20 +419,16 @@ internal fun SettingsBackupDialogs(state: SettingsBackupState) {
                                         }
                                         onShowMessage(msg)
                                     }
+                                } catch (cancelled: CancellationException) {
+                                    isRestoring = false
+                                    throw cancelled
                                 } catch (e: Exception) {
                                     isRestoring = false
                                     showRestoreConfirm = false
                                     pendingRestore = null
                                     pendingRestoreUid = null
                                     haptics.light()
-                                    val msg = when {
-                                        e.message?.contains("CONFLICT") == true ->
-                                            context.getString(R.string.settings_restore_conflict)
-                                        e.message?.startsWith("CATEGORY_BUSY") == true ->
-                                            context.getString(R.string.settings_restore_category_busy)
-                                        else -> context.getString(R.string.settings_restore_failed)
-                                    }
-                                    onShowMessage(msg)
+                                    onShowMessage(mapReplaceErrorMessage(context, e))
                                 }
                             }
                         },
@@ -491,18 +517,19 @@ internal fun SettingsBackupDialogs(state: SettingsBackupState) {
                                         refreshUnresolvedOp(targetUid)
                                     } else {
                                         haptics.light()
-                                        val err = result.exceptionOrNull()?.message ?: ""
-                                        onShowMessage(context.getString(R.string.settings_replace_failed, err))
+                                        onShowMessage(mapReplaceErrorMessage(context, result.exceptionOrNull()))
                                         refreshUnresolvedOp(targetUid)
                                     }
+                                } catch (cancelled: CancellationException) {
+                                    isReplacing = false
+                                    throw cancelled
                                 } catch (e: Exception) {
                                     isReplacing = false
                                     showReplaceConfirm = false
                                     pendingReplace = null
                                     pendingReplaceUid = null
                                     haptics.light()
-                                    val err = e.message ?: ""
-                                    onShowMessage(context.getString(R.string.settings_replace_failed, err))
+                                    onShowMessage(mapReplaceErrorMessage(context, e))
                                     refreshUnresolvedOp(targetUid)
                                 }
                             }

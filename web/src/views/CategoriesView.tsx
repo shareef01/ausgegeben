@@ -50,6 +50,7 @@ export function CategoriesView({ initialType = 'expense', onClose }: { initialTy
   const [showDedupeConfirm, setShowDedupeConfirm] = useState(false);
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [saving, setSaving] = useState(false);
+  const [deletingCategory, setDeletingCategory] = useState(false);
   const [reordering, setReordering] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
@@ -176,7 +177,8 @@ export function CategoriesView({ initialType = 'expense', onClose }: { initialTy
   };
 
   const confirmDeleteCategory = async () => {
-    if (!deleteTarget) return;
+    if (!deleteTarget || deletingCategory) return;
+    setDeletingCategory(true);
     try {
       await expenseRepository.deleteCategory(deleteTarget.id);
       setDeleteTarget(null);
@@ -185,6 +187,8 @@ export function CategoriesView({ initialType = 'expense', onClose }: { initialTy
     } catch (err) {
       console.error('[CategoriesView] delete failed', err);
       showToast(categoryErrorMessage(err, 'delete', t));
+    } finally {
+      setDeletingCategory(false);
     }
   };
 
@@ -352,11 +356,14 @@ export function CategoriesView({ initialType = 'expense', onClose }: { initialTy
                    </div>
                  ) : (
                  <ul className="category-manage-list">
-                   {filtered.map((cat, index) => (
+                   {filtered.map((cat, index) => {
+                      const busy = cat.migrationState === 'migrating' || cat.deletionState === 'deleting';
+                      return (
                       <li key={cat.id} className="category-manage-row">
                           <button
                             type="button"
                             className="category-row-edit flex items-center gap-3.5 flex-1 min-w-0 text-left"
+                            disabled={busy}
                             onClick={() => startEdit(cat)}
                             aria-label={`${t('categoryEditTitle')}: ${cat.name}`}
                           >
@@ -368,7 +375,7 @@ export function CategoriesView({ initialType = 'expense', onClose }: { initialTy
                             <button
                               type="button"
                               className="icon-btn"
-                              disabled={index === 0 || reordering}
+                              disabled={index === 0 || reordering || busy}
                               onClick={() => void moveCategory(cat, true)}
                               aria-label={`${t('categoryMoveUp')}: ${cat.name}`}
                               title={t('categoryMoveUp')}
@@ -378,7 +385,7 @@ export function CategoriesView({ initialType = 'expense', onClose }: { initialTy
                             <button
                               type="button"
                               className="icon-btn"
-                              disabled={index === filtered.length - 1 || reordering}
+                              disabled={index === filtered.length - 1 || reordering || busy}
                               onClick={() => void moveCategory(cat, false)}
                               aria-label={`${t('categoryMoveDown')}: ${cat.name}`}
                               title={t('categoryMoveDown')}
@@ -388,6 +395,7 @@ export function CategoriesView({ initialType = 'expense', onClose }: { initialTy
                             <button
                               type="button"
                               className="icon-btn icon-btn--danger"
+                              disabled={busy || deletingCategory}
                               onClick={() => void deleteCategory(cat)}
                               aria-label={t('actionDelete') + ' ' + cat.name}
                             >
@@ -395,7 +403,8 @@ export function CategoriesView({ initialType = 'expense', onClose }: { initialTy
                             </button>
                           </div>
                       </li>
-                   ))}
+                      );
+                   })}
                  </ul>
                  )}
               </div>
@@ -418,8 +427,9 @@ export function CategoriesView({ initialType = 'expense', onClose }: { initialTy
         message={deleteLinkedCount > 0
           ? t('categoryDeleteLinked', { count: String(deleteLinkedCount) })
           : t('categoryDeleteMessage')}
+        confirmDisabled={deletingCategory}
         onConfirm={confirmDeleteCategory}
-        onCancel={() => { setDeleteTarget(null); setDeleteLinkedCount(0); }}
+        onCancel={() => { if (!deletingCategory) { setDeleteTarget(null); setDeleteLinkedCount(0); } }}
       />
 
       <ConfirmDialog

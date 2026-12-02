@@ -145,7 +145,10 @@ fun RecurringManagerSheet(
                             draft = RecurringTemplate(
                                 id = UUID.randomUUID().toString(),
                                 amount = 1.0,
-                                categoryId = categories.firstOrNull { it.transactionType == "expense" }?.id ?: "",
+                                categoryId = categories.firstOrNull {
+                                    it.transactionType == "expense" && it.id != "0" &&
+                                        it.migrationState == null
+                                }?.id ?: "",
                                 note = "",
                                 transactionType = "expense",
                                 frequency = "monthly",
@@ -320,7 +323,6 @@ fun RecurringManagerSheet(
                                             contentDescription = stringResource(R.string.recurring_edit),
                                             enabled = canWrite && !busy,
                                             tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(36.dp),
                                         )
                                         AppIconButton(
                                             onClick = { vm.save(row.copy(enabled = !row.enabled), row.updatedAt) },
@@ -328,7 +330,6 @@ fun RecurringManagerSheet(
                                             contentDescription = stringResource(if (row.enabled) R.string.recurring_pause else R.string.recurring_resume),
                                             enabled = canWrite && !busy,
                                             tint = statusColor,
-                                            modifier = Modifier.size(36.dp),
                                         )
                                         AppIconButton(
                                             onClick = { removing = row },
@@ -336,7 +337,6 @@ fun RecurringManagerSheet(
                                             contentDescription = stringResource(R.string.action_delete),
                                             enabled = canWrite && !busy,
                                             tint = settingsDestructiveColor(),
-                                            modifier = Modifier.size(36.dp),
                                         )
                                     }
                                 }
@@ -401,7 +401,10 @@ fun RecurringManagerSheet(
                         selected = d.transactionType,
                     ) { draft = d.copy(transactionType = it, categoryId = "") }
 
-                    val eligible = categories.filter { it.transactionType == d.transactionType && it.migrationState == null }
+                    val eligible = categories.filter {
+                        it.transactionType == d.transactionType && it.id != "0" &&
+                            it.migrationState == null
+                    }
                     Choice(
                         label = stringResource(R.string.recurring_category),
                         values = eligible.map { it.id },
@@ -417,9 +420,10 @@ fun RecurringManagerSheet(
                     )
                     OutlinedTextField(
                         value = interval,
-                        onValueChange = { interval = it },
+                        onValueChange = { interval = it; localError = false },
                         label = { Text(stringResource(R.string.recurring_every)) },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Choice(
@@ -431,7 +435,7 @@ fun RecurringManagerSheet(
 
                     OutlinedTextField(
                         value = startDate,
-                        onValueChange = { startDate = it; draft = d.copy(startDate = it) },
+                        onValueChange = { startDate = it; localError = false; draft = d.copy(startDate = it) },
                         label = { Text(stringResource(R.string.recurring_starts)) },
                         placeholder = { Text("YYYY-MM-DD") },
                         singleLine = true,
@@ -439,12 +443,20 @@ fun RecurringManagerSheet(
                     )
                     OutlinedTextField(
                         value = endDate,
-                        onValueChange = { endDate = it; draft = d.copy(endDate = it.ifBlank { null }) },
+                        onValueChange = { endDate = it; localError = false; draft = d.copy(endDate = it.ifBlank { null }) },
                         label = { Text(stringResource(R.string.recurring_ends)) },
                         placeholder = { Text("YYYY-MM-DD") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    if (localError) {
+                        Text(
+                            text = stringResource(R.string.recurring_error),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = financeExpenseTextColor(),
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        )
+                    }
                 }
             },
             confirmButton = {

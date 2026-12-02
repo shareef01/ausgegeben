@@ -19,6 +19,7 @@ jobs:
   # command) without needing any of the heavier jobs below to even start.
   workflow_validation:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -39,6 +40,7 @@ jobs:
   # and a tagged release re-runs every gate in release.yml regardless.
   changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       android: ${{ steps.decide.outputs.android }}
     steps:
@@ -66,22 +68,23 @@ jobs:
           echo "Android jobs needed: $android" >> "$GITHUB_STEP_SUMMARY"
 
   # GOV-1: review the dependency changes a PR introduces against the Advisory DB /
-  # OSV before it can merge. Only critical vulnerabilities fail the job — high and
-  # below stay visible in the summary without blocking, matching the existing
-  # npm-audit gate policy (high+ fails, moderate is surfaced).
+  # OSV before it can merge. High and critical vulnerabilities fail the job, matching
+  # the npm-audit --audit-level=high gate policy.
   dependency_review:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     if: github.event_name == 'pull_request'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
         with:
-          fail-on-severity: critical
+          fail-on-severity: high
 
   android:
     needs: changes
     if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -94,7 +97,7 @@ jobs:
       - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 21
 
       # No `with.packages` override before this fix defaulted to "tools platform-tools"
       # (see this action's action.yml at the pinned SHA) — this job never calls adb
@@ -143,17 +146,20 @@ jobs:
   android_dependency_graph:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
 
       - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 21
 
       # Resolution only configures the project; the CI-only config is enough and
       # keeps the real one out of a job holding a write token.
@@ -169,6 +175,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -177,7 +184,7 @@ jobs:
       - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 21
 
       # The runner exposes /dev/kvm but not to the runner user, and without
       # acceleration the emulator is too slow to finish.
@@ -220,6 +227,7 @@ jobs:
 
   web:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -235,6 +243,9 @@ jobs:
       # Build tools execute with repository access in CI, so they are part of the
       # supply-chain boundary even though they do not ship in the browser bundle.
       - run: npm audit --audit-level=high
+        working-directory: web
+
+      - run: npm run test:prod-env
         working-directory: web
 
       - run: npm test
@@ -263,6 +274,7 @@ jobs:
 
   telemetry:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
@@ -279,6 +291,7 @@ jobs:
 
   rules:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -359,6 +372,7 @@ jobs:
   # so it is regenerated here rather than committed.
   browser_security:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -397,19 +411,22 @@ jobs:
         if: failure()
         with:
           name: playwright-report
-          path: web/playwright-report/
+          path: |
+            web/playwright-report/
+            web/test-results/
           retention-days: 7
 
   # Legacy commit-status API stays "pending" with zero statuses when only
   # check-runs exist, so publish a combined status for compatible clients.
   status:
-    needs: [changes, android, android_recovery_integration, instrumentation, web, rules, telemetry, browser_security, workflow_validation]
+    needs: [changes, dependency_review, android, android_recovery_integration, instrumentation, web, rules, telemetry, browser_security, workflow_validation]
     if: |
       always() && (
         github.event_name != 'pull_request' ||
         github.event.pull_request.head.repo.full_name == github.repository
       )
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       statuses: write
       contents: read
@@ -417,7 +434,9 @@ jobs:
       - name: Report combined commit status
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
           CHANGES_RESULT: ${{ needs.changes.result }}
+          DEPENDENCY_REVIEW_RESULT: ${{ needs.dependency_review.result }}
           ANDROID_NEEDED: ${{ needs.changes.outputs.android }}
         run: |
           state=success
@@ -428,6 +447,10 @@ jobs:
               break
             fi
           done
+          # Dependency review is required on pull requests and skipped on pushes.
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "$DEPENDENCY_REVIEW_RESULT" != "success" ]; then
+            state=failure
+          fi
           # The Android jobs may be skipped, but only because `changes` ran cleanly and
           # said this change cannot reach the Android app. A skip for any other reason
           # (e.g. `changes` failed and its output is empty) still fails.
@@ -466,6 +489,7 @@ jobs:
             echo "| Job | Result |"
             echo "|---|---|"
             echo "| changes | $CHANGES_RESULT |"
+            echo "| dependency_review | $DEPENDENCY_REVIEW_RESULT |"
             echo "| android | ${{ needs.android.result }} |"
             echo "| android_recovery_integration | ${{ needs.android_recovery_integration.result }} |"
             echo "| instrumentation | ${{ needs.instrumentation.result }} |"

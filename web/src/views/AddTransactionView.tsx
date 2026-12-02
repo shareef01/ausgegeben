@@ -227,6 +227,8 @@ export function AddTransactionView({
             <input
               id="txn-date"
               type="date"
+              min="2000-01-01"
+              max="2099-12-31"
               className="field__input"
               value={toDateInputValue(vm.form.dateMillis)}
               disabled={vm.loadFailed}
@@ -307,6 +309,7 @@ export function AddTransactionView({
             <input
               id="txn-note"
               className="field__input"
+              maxLength={2000}
               placeholder={t('notePlaceholder')}
               value={vm.form.note}
               onChange={(e) => vm.setForm((f) => ({ ...f, note: e.target.value }))}

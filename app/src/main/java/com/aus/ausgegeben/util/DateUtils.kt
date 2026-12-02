@@ -88,7 +88,7 @@ fun formatRelativeTimestamp(context: Context, millis: Long, now: Long = System.c
     if (day == yesterday) return "${context.getString(R.string.time_yesterday)}, $timeStr"
 
     val weekAgo = now - 7 * 86_400_000L
-    if (millis >= weekAgo) {
+    if (millis in weekAgo..now) {
         return "${SimpleDateFormat("EEE", Locale.getDefault()).format(date)}, $timeStr"
     }
 

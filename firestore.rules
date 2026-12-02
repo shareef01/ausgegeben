@@ -119,11 +119,14 @@ service cloud.firestore {
       // Keep both historical representations writable, but do not let a custom
       // client pin conflict/migration metadata arbitrarily far into the future.
       // A five-minute allowance is generous enough for offline writes produced by
-      // a normally skewed device clock; old offline writes have no lower bound.
+      // a normally skewed device clock; old offline writes have no lower bound
+      // other than positive epoch millis.
       return !('updatedAt' in d)
         || (d.updatedAt is number
+          && d.updatedAt > 0
           && d.updatedAt <= request.time.toMillis() + 300000)
         || (d.updatedAt is timestamp
+          && d.updatedAt.toMillis() > 0
           && d.updatedAt.toMillis() <= request.time.toMillis() + 300000);
     }
 
@@ -177,21 +180,26 @@ service cloud.firestore {
       return isIdempotentCreationReplay() || isLegitimateExpenseUpdate();
     }
 
-    function monotonicallyIncreasingExpenseUpdatedAt() {
+    // AUS-A03: once a document carries updatedAt, updates cannot strip it via
+    // deleteField() to reset the monotonic clock. Legacy docs lacking updatedAt
+    // remain writable, and partial updates that omit updatedAt preserve the
+    // merged stored value (>=) so maintenance sweeps keep working.
+    function monotonicallyIncreasingUpdatedAt() {
       return !('updatedAt' in resource.data)
-        || !('updatedAt' in request.resource.data)
-        || (resource.data.updatedAt is number
-            && request.resource.data.updatedAt is number
-            && request.resource.data.updatedAt >= resource.data.updatedAt)
-        || (resource.data.updatedAt is timestamp
-            && request.resource.data.updatedAt is number
-            && request.resource.data.updatedAt >= resource.data.updatedAt.toMillis())
-        || (resource.data.updatedAt is number
-            && request.resource.data.updatedAt is timestamp
-            && request.resource.data.updatedAt.toMillis() >= resource.data.updatedAt)
-        || (resource.data.updatedAt is timestamp
-            && request.resource.data.updatedAt is timestamp
-            && request.resource.data.updatedAt.toMillis() >= resource.data.updatedAt.toMillis());
+        || ('updatedAt' in request.resource.data && (
+          (resource.data.updatedAt is number
+              && request.resource.data.updatedAt is number
+              && request.resource.data.updatedAt >= resource.data.updatedAt)
+          || (resource.data.updatedAt is timestamp
+              && request.resource.data.updatedAt is number
+              && request.resource.data.updatedAt >= resource.data.updatedAt.toMillis())
+          || (resource.data.updatedAt is number
+              && request.resource.data.updatedAt is timestamp
+              && request.resource.data.updatedAt.toMillis() >= resource.data.updatedAt)
+          || (resource.data.updatedAt is timestamp
+              && request.resource.data.updatedAt is timestamp
+              && request.resource.data.updatedAt.toMillis() >= resource.data.updatedAt.toMillis())
+        ));
     }
 
     // Categories came from the same legacy backend as expenses and carry the same
@@ -260,19 +268,24 @@ service cloud.firestore {
       let after = request.resource.data;
       let beforeMigrating = before.get('migrationState', '') == 'migrating';
       let afterMigrating = after.get('migrationState', '') == 'migrating';
+      let beforeDeleting = before.get('deletionState', '') == 'deleting';
+      let afterDeleting = after.get('deletionState', '') == 'deleting';
       return validCategory() && (
         // Ordinary rename/style/order/deletion-state updates cannot change type.
         (!beforeMigrating && !afterMigrating
           && after.transactionType == before.transactionType)
-        // Start a migration without changing the published type.
+        // Start a migration without changing the published type; cannot start on a deleting category.
         || (!beforeMigrating && afterMigrating
+          && !beforeDeleting && !afterDeleting
           && after.transactionType == before.transactionType)
-        // Retrying/resuming must preserve the exact staged transition.
+        // Retrying/resuming must preserve the exact staged transition and cannot enter deletion (AUS-A05).
         || (beforeMigrating && afterMigrating
+          && !afterDeleting
           && after.transactionType == before.transactionType
           && after.pendingTransactionType == before.pendingTransactionType)
-        // Finalization may publish only the previously staged target.
+        // Finalization may publish only the previously staged target and cannot enter deletion.
         || (beforeMigrating && !afterMigrating
+          && !afterDeleting
           && after.transactionType == before.pendingTransactionType)
       );
     }
@@ -378,6 +391,22 @@ service cloud.firestore {
         || math.abs(d.monthlyBudget * 100 - math.round(d.monthlyBudget * 100)) < 0.0001;
     }
 
+    function validRestoreProgress(p) {
+      return p is map
+        && p.keys().hasOnly([
+          'step', 'batchIndex', 'totalBatches', 'lastProcessedId',
+          'leaseHolder', 'leaseExpiresAt', 'fencingToken', 'lastBatchCommittedAt'
+        ])
+        && (!('step' in p) || (p.step is string && p.step.size() <= 64))
+        && (!('batchIndex' in p) || (p.batchIndex is int && p.batchIndex >= 0))
+        && (!('totalBatches' in p) || (p.totalBatches is int && p.totalBatches >= 0))
+        && (!('lastProcessedId' in p) || (p.lastProcessedId is string && p.lastProcessedId.size() <= 128))
+        && (!('leaseHolder' in p) || (p.leaseHolder is string && p.leaseHolder.size() <= 128))
+        && (!('leaseExpiresAt' in p) || (p.leaseExpiresAt is int && p.leaseExpiresAt >= 0 && p.leaseExpiresAt <= request.time.toMillis() + 300000))
+        && (!('fencingToken' in p) || (p.fencingToken is int && p.fencingToken >= 0))
+        && (!('lastBatchCommittedAt' in p) || (p.lastBatchCommittedAt is int && p.lastBatchCommittedAt > 0 && p.lastBatchCommittedAt <= request.time.toMillis() + 300000));
+    }
+
     function validRestoreOperation() {
       let d = request.resource.data;
       return d.keys().hasOnly([
@@ -394,22 +423,27 @@ service cloud.firestore {
           'PREPARING', 'SNAPSHOT_READY', 'APPLYING', 'VERIFYING',
           'COMPLETED', 'ROLLING_BACK', 'ROLLED_BACK', 'FAILED_RECOVERABLE'
         ]
-        && d.createdAt is number && d.createdAt > 0
-        && d.updatedAt is number && d.updatedAt > 0
+        && d.createdAt is number && d.createdAt > 0 && d.createdAt <= request.time.toMillis() + 300000
+        && d.updatedAt is number && d.updatedAt > 0 && d.updatedAt <= request.time.toMillis() + 300000
         && (!('initiatorPlatform' in d) || d.initiatorPlatform in ['web', 'android'])
         && (!('error' in d) || (d.error is string && d.error.size() <= 1000))
         && (!('failedFromPhase' in d) || d.failedFromPhase in [
           'PREPARING', 'SNAPSHOT_READY', 'APPLYING', 'VERIFYING',
           'COMPLETED', 'ROLLING_BACK', 'ROLLED_BACK', 'FAILED_RECOVERABLE'
         ])
-        && (!('plannedCounts' in d) || d.plannedCounts is map)
-        && (!('progress' in d) || d.progress is map)
-        && (!('snapshotMeta' in d) || d.snapshotMeta is map);
+        && (!('plannedCounts' in d) || (d.plannedCounts is map && d.plannedCounts.keys().hasOnly([
+          'backupExpenseCount', 'backupCategoryCount', 'expensesToUpsertCount',
+          'expensesToDeleteCount', 'categoriesToUpsertCount', 'categoriesPreservedCount'
+        ])))
+        && (!('progress' in d) || validRestoreProgress(d.progress))
+        && (!('snapshotMeta' in d) || (d.snapshotMeta is map && d.snapshotMeta.keys().hasOnly([
+          'chunkCount', 'totalExpenses', 'totalCategories', 'receiptChunkCount', 'totalReceipts'
+        ])));
     }
 
     function validRestoreLeaseUpdate() {
       // NOTE: Firestore rules allow at most 10 `let` bindings per function — this
-      // function deliberately uses 9, and the two phase-set checks are inlined in
+      // function deliberately uses 9, and the phase-set checks are inlined in
       // the return expression to stay under the limit. Do not add bindings here.
       let beforeProgress = resource.data.get('progress', {});
       let afterProgress = request.resource.data.get('progress', {});
@@ -421,25 +455,67 @@ service cloud.firestore {
       let afterExpiresAt = afterProgress.get('leaseExpiresAt', 0);
       // fenced = bounded expiry + (same-holder renewal of a live lease | takeover
       // of an expired/holderless lease).
-      // CLOCK SKEW: leaseExpiresAt is a CLIENT-generated ms epoch compared here
-      // against the server clock (request.time). The +300000 bound covers the
-      // clients' 60s lease duration plus up to 240s of client clock skew. Do not
-      // shrink it below the lease duration (slow devices could no longer renew)
-      // and do not remove it (a holder could pin a far-future expiry and block
-      // every legitimate takeover).
       let fenced = afterExpiresAt is int
         && afterExpiresAt <= request.time.toMillis() + 300000
         && (
           (afterHolder == beforeHolder && afterToken == beforeToken && beforeExpiresAt >= request.time.toMillis())
           || (afterToken > beforeToken && (beforeExpiresAt < request.time.toMillis() || beforeHolder == ''))
         );
-      // In-flight -> in-flight always needs the fence. Terminal transitions need
-      // it too while a lease is active, so a holder that lost a takeover cannot
-      // mark the operation COMPLETED/ROLLED_BACK underneath the new lease holder.
-      return !(resource.data.phase in ['SNAPSHOT_READY', 'APPLYING', 'ROLLING_BACK', 'VERIFYING'])
-        || (request.resource.data.phase in ['APPLYING', 'ROLLING_BACK', 'VERIFYING', 'FAILED_RECOVERABLE'] && fenced)
-        || (!(request.resource.data.phase in ['APPLYING', 'ROLLING_BACK', 'VERIFYING', 'FAILED_RECOVERABLE'])
+      // Protect PREPARING once a lease holder has claimed it, plus all active phases.
+      // Every non-terminal transition requires the fence; terminal transitions require
+      // it too while a lease is active.
+      return (resource.data.phase == 'PREPARING' && beforeHolder == '' && afterHolder == '')
+        || !(resource.data.phase in ['PREPARING', 'SNAPSHOT_READY', 'APPLYING', 'ROLLING_BACK', 'VERIFYING'])
+        || (request.resource.data.phase in ['PREPARING', 'SNAPSHOT_READY', 'APPLYING', 'ROLLING_BACK', 'VERIFYING', 'FAILED_RECOVERABLE'] && fenced)
+        || (!(request.resource.data.phase in ['PREPARING', 'SNAPSHOT_READY', 'APPLYING', 'ROLLING_BACK', 'VERIFYING', 'FAILED_RECOVERABLE'])
           && (fenced || beforeExpiresAt < request.time.toMillis() || beforeHolder == ''));
+    }
+
+    function activeRestoreLease(userId) {
+      let opPath = /databases/$(database)/documents/users/$(userId)/meta/restoreOperation;
+      return exists(opPath)
+        && get(opPath).data.phase in ['APPLYING', 'ROLLING_BACK', 'VERIFYING']
+        && get(opPath).data.get('progress', {}).get('leaseHolder', '') != ''
+        && get(opPath).data.get('progress', {}).get('leaseExpiresAt', 0) >= request.time.toMillis();
+    }
+
+    function mutatedWithActiveRestoreFence(userId) {
+      let opPath = /databases/$(database)/documents/users/$(userId)/meta/restoreOperation;
+      // Calling getAfter() directly (without existsAfter()) saves 1 doc access per batch
+      // and fails closed if a batch tries to delete meta/restoreOperation alongside a write.
+      return getAfter(opPath).data.updatedAt > get(opPath).data.updatedAt
+        || getAfter(opPath).data.phase != get(opPath).data.phase;
+    }
+
+    // AUS-A01: While a live restore/rollback lease is active, ordinary mutations from
+    // other tabs, devices, offline queues, or background catch-up are refused unless
+    // they atomically advance meta/restoreOperation under validRestoreLeaseUpdate().
+    function allowWriteDuringRestore(userId) {
+      return !activeRestoreLease(userId) || mutatedWithActiveRestoreFence(userId);
+    }
+
+    function restoreRollingBackFenced(userId) {
+      let opPath = /databases/$(database)/documents/users/$(userId)/meta/restoreOperation;
+      return activeRestoreLease(userId)
+        && get(opPath).data.phase == 'ROLLING_BACK'
+        && mutatedWithActiveRestoreFence(userId);
+    }
+
+    function restoreOperationCanDelete() {
+      let progress = resource.data.get('progress', {});
+      let holder = progress.get('leaseHolder', '');
+      let expiresAt = progress.get('leaseExpiresAt', 0);
+      return resource.data.phase in ['COMPLETED', 'ROLLED_BACK']
+        || holder == ''
+        || expiresAt < request.time.toMillis();
+    }
+
+    function restoreSnapshotCanDelete(userId) {
+      let opPath = /databases/$(database)/documents/users/$(userId)/meta/restoreOperation;
+      return !exists(opPath)
+        || get(opPath).data.phase in ['COMPLETED', 'ROLLED_BACK', 'PREPARING']
+        || get(opPath).data.get('progress', {}).get('leaseHolder', '') == ''
+        || get(opPath).data.get('progress', {}).get('leaseExpiresAt', 0) < request.time.toMillis();
     }
 
     function validSnapshotDoc() {
@@ -452,18 +528,18 @@ service cloud.firestore {
         && d.keys().hasAll(['operationId', 'ownerUid', 'createdAt'])
         && d.operationId is string && d.operationId.size() > 0 && d.operationId.size() <= 64
         && d.ownerUid == request.auth.uid
-        && d.createdAt is number && d.createdAt > 0
-        && (!('chunkIndex' in d) || (d.chunkIndex is int && d.chunkIndex >= 0))
-        && (!('chunkCount' in d) || (d.chunkCount is int && d.chunkCount >= 0))
-        && (!('receiptChunkCount' in d) || (d.receiptChunkCount is int && d.receiptChunkCount >= 0))
-        && (!('totalExpenses' in d) || (d.totalExpenses is int && d.totalExpenses >= 0))
-        && (!('totalCategories' in d) || (d.totalCategories is int && d.totalCategories >= 0))
-        && (!('totalReceipts' in d) || (d.totalReceipts is int && d.totalReceipts >= 0))
-        && (!('expenses' in d) || d.expenses is list)
-        && (!('categories' in d) || d.categories is list)
-        && (!('categoryBudgets' in d) || d.categoryBudgets is list)
-        && (!('recurringTemplates' in d) || d.recurringTemplates is list)
-        && (!('recurringReceipts' in d) || d.recurringReceipts is list)
+        && d.createdAt is number && d.createdAt > 0 && d.createdAt <= request.time.toMillis() + 300000
+        && (!('chunkIndex' in d) || (d.chunkIndex is int && d.chunkIndex >= 0 && d.chunkIndex < 100))
+        && (!('chunkCount' in d) || (d.chunkCount is int && d.chunkCount >= 0 && d.chunkCount <= 100))
+        && (!('receiptChunkCount' in d) || (d.receiptChunkCount is int && d.receiptChunkCount >= 0 && d.receiptChunkCount <= 100))
+        && (!('totalExpenses' in d) || (d.totalExpenses is int && d.totalExpenses >= 0 && d.totalExpenses <= 30000))
+        && (!('totalCategories' in d) || (d.totalCategories is int && d.totalCategories >= 0 && d.totalCategories <= 500))
+        && (!('totalReceipts' in d) || (d.totalReceipts is int && d.totalReceipts >= 0 && d.totalReceipts <= 30000))
+        && (!('expenses' in d) || (d.expenses is list && d.expenses.size() <= 300))
+        && (!('categories' in d) || (d.categories is list && d.categories.size() <= 500))
+        && (!('categoryBudgets' in d) || (d.categoryBudgets is list && d.categoryBudgets.size() <= 500))
+        && (!('recurringTemplates' in d) || (d.recurringTemplates is list && d.recurringTemplates.size() <= 500))
+        && (!('recurringReceipts' in d) || (d.recurringReceipts is list && d.recurringReceipts.size() <= 300))
         && (!('preferences' in d) || d.preferences is map);
     }
 
@@ -540,6 +616,7 @@ service cloud.firestore {
         allow read: if isOwner(userId);
         allow create, update: if isOwner(userId) && isEmailVerified()
           && accountAcceptsWrites(userId)
+          && allowWriteDuringRestore(userId)
           && request.resource.data.keys().hasOnly(['monthlyLimit', 'warningThresholdPercent', 'updatedAt'])
           && request.resource.data.keys().hasAll(['monthlyLimit', 'warningThresholdPercent', 'updatedAt'])
           && request.resource.data.monthlyLimit is number
@@ -554,23 +631,28 @@ service cloud.firestore {
           && getAfter(/databases/$(database)/documents/users/$(userId)/categories/$(categoryId)).data.transactionType == 'expense'
           && getAfter(/databases/$(database)/documents/users/$(userId)/categories/$(categoryId)).data.get('deletionState', '') != 'deleting'
           && getAfter(/databases/$(database)/documents/users/$(userId)/categories/$(categoryId)).data.get('migrationState', '') != 'migrating';
-        allow delete: if canDeleteOwned(userId);
+        allow delete: if canDeleteOwned(userId)
+          && (accountDeletionPending(userId) || allowWriteDuringRestore(userId));
       }
       match /recurringTransactions/{id} {
         allow read: if isOwner(userId);
         allow create: if isOwner(userId) && isEmailVerified() && accountAcceptsWrites(userId)
+          && allowWriteDuringRestore(userId)
           && recurringId(id) && validRecurring(request.resource.data) && recurringCategoryEligible(userId, request.resource.data)
           && recurringCountDelta(userId, request.resource.data.categoryId, id, 1);
         allow update: if isOwner(userId) && isEmailVerified() && accountAcceptsWrites(userId)
+          && allowWriteDuringRestore(userId)
           && recurringId(id) && validRecurring(request.resource.data) && recurringCategoryEligible(userId, request.resource.data)
           && request.resource.data.createdAt == resource.data.createdAt && request.resource.data.timeZone == resource.data.timeZone
           && request.resource.data.updatedAt > resource.data.updatedAt
           && (request.resource.data.categoryId == resource.data.categoryId || (recurringCountDelta(userId,resource.data.categoryId,id,-1) && recurringCountDelta(userId,request.resource.data.categoryId,id,1)));
-        allow delete: if canDeleteOwned(userId) && (accountDeletionPending(userId) || recurringCountDelta(userId,resource.data.categoryId,id,-1));
+        allow delete: if canDeleteOwned(userId)
+          && (accountDeletionPending(userId) || (allowWriteDuringRestore(userId) && recurringCountDelta(userId,resource.data.categoryId,id,-1)));
       }
       match /recurringOccurrences/{occurrenceId} {
         allow read: if isOwner(userId);
         allow create: if isOwner(userId) && isEmailVerified() && accountAcceptsWrites(userId)
+          && allowWriteDuringRestore(userId)
           && request.resource.data.keys().hasOnly(['templateId','scheduledDate','expenseId','createdAt'])
           && request.resource.data.keys().hasAll(['templateId','scheduledDate','expenseId','createdAt'])
           && recurringId(request.resource.data.templateId) && recurringDate(request.resource.data.scheduledDate)
@@ -578,19 +660,23 @@ service cloud.firestore {
           && request.resource.data.expenseId is string && request.resource.data.expenseId.matches('^[0-9a-f]{64}$')
           && request.resource.data.createdAt is int && request.resource.data.createdAt > 0 && request.resource.data.createdAt <= request.time.toMillis() + 300000;
         allow update: if false;
-        allow delete: if isOwner(userId) && accountDeletionPending(userId);
+        allow delete: if isOwner(userId)
+          && (accountDeletionPending(userId) || (isEmailVerified() && restoreRollingBackFenced(userId)));
       }
 
       match /categories/{categoryId} {
         allow read: if isOwner(userId);
         allow create: if isOwner(userId)
           && accountAcceptsWrites(userId)
+          && allowWriteDuringRestore(userId)
           && isEmailVerified()
           && validCategoryCreate();
         allow update: if isOwner(userId)
           && accountAcceptsWrites(userId)
+          && allowWriteDuringRestore(userId)
           && isEmailVerified()
           && validCategoryUpdate()
+          && monotonicallyIncreasingUpdatedAt()
           && (request.resource.data.transactionType == 'expense'
             || !existsAfter(/databases/$(database)/documents/users/$(userId)/categoryBudgets/$(categoryId)))
           && categoryRecurringCounter(userId, categoryId)
@@ -598,7 +684,9 @@ service cloud.firestore {
         // Deletes require verification, except during account wipe after
         // meta/accountDeletion.pendingDeletion is set.
         allow delete: if canDeleteOwned(userId)
-          && (accountDeletionPending(userId) || (resource.data.deletionState == 'deleting'
+          && (accountDeletionPending(userId) || (allowWriteDuringRestore(userId)
+            && resource.data.deletionState == 'deleting'
+            && resource.data.get('migrationState', '') != 'migrating'
             && resource.data.get('recurringTemplateCount',0) == 0
             && !existsAfter(/databases/$(database)/documents/users/$(userId)/categoryBudgets/$(categoryId))));
       }
@@ -607,6 +695,7 @@ service cloud.firestore {
         allow read: if isOwner(userId);
         allow create: if isOwner(userId)
           && accountAcceptsWrites(userId)
+          && allowWriteDuringRestore(userId)
           && isEmailVerified()
           && validExpense()
           && exists(/databases/$(database)/documents/users/$(userId)/categories/$(request.resource.data.categoryId))
@@ -614,14 +703,16 @@ service cloud.firestore {
           && expenseCategoryTypeMatches(userId);
         allow update: if isOwner(userId)
           && accountAcceptsWrites(userId)
+          && allowWriteDuringRestore(userId)
           && isEmailVerified()
           && validExpense()
           && validExpenseMutation()
-          && monotonicallyIncreasingExpenseUpdatedAt()
+          && monotonicallyIncreasingUpdatedAt()
           && exists(/databases/$(database)/documents/users/$(userId)/categories/$(request.resource.data.categoryId))
           && expenseCategoryAcceptsReferences(userId)
           && expenseCategoryTypeMatches(userId);
-        allow delete: if canDeleteOwned(userId);
+        allow delete: if canDeleteOwned(userId)
+          && (accountDeletionPending(userId) || allowWriteDuringRestore(userId));
       }
 
       // Prefs require verification like other mutations — blocks unverified
@@ -630,6 +721,7 @@ service cloud.firestore {
         allow read: if isOwner(userId);
         allow create: if isOwner(userId)
           && accountAcceptsWrites(userId)
+          && allowWriteDuringRestore(userId)
           && isEmailVerified()
           && docId == 'preferences'
           && validPreferences()
@@ -639,13 +731,16 @@ service cloud.firestore {
         // so a losing local candidate immediately adopts the committed winner.
         allow update: if isOwner(userId)
           && accountAcceptsWrites(userId)
+          && allowWriteDuringRestore(userId)
           && isEmailVerified()
           && docId == 'preferences'
           && validPreferences()
           && (budgetIsCentGranular(request.resource.data)
             || request.resource.data.get('monthlyBudget', null) == resource.data.get('monthlyBudget', null))
           && request.resource.data.updatedAt > resource.data.updatedAt;
-        allow delete: if canDeleteOwned(userId) && docId == 'preferences';
+        allow delete: if canDeleteOwned(userId)
+          && docId == 'preferences'
+          && (accountDeletionPending(userId) || allowWriteDuringRestore(userId));
       }
 
       match /meta/{docId} {
@@ -653,14 +748,17 @@ service cloud.firestore {
         allow create: if isOwner(userId)
           && docId == 'dedupe'
           && accountAcceptsWrites(userId)
+          && allowWriteDuringRestore(userId)
           && isEmailVerified()
           && validDedupeMarker();
         allow update: if isOwner(userId)
           && docId == 'dedupe'
           && accountAcceptsWrites(userId)
+          && allowWriteDuringRestore(userId)
           && isEmailVerified()
           && validDedupeMarker();
-        allow delete: if docId == 'dedupe' && canDeleteOwned(userId);
+        allow delete: if docId == 'dedupe' && canDeleteOwned(userId)
+          && (accountDeletionPending(userId) || allowWriteDuringRestore(userId));
         // May be armed or retried only immediately after reauthentication. There is
         // deliberately no client delete permission: the tombstone is permanent.
         allow create, update: if isOwner(userId)
@@ -671,7 +769,8 @@ service cloud.firestore {
           && docId == 'restoreOperation'
           && accountAcceptsWrites(userId)
           && isEmailVerified()
-          && validRestoreOperation();
+          && validRestoreOperation()
+          && request.resource.data.phase == 'PREPARING';
         allow update: if isOwner(userId)
           && docId == 'restoreOperation'
           && accountAcceptsWrites(userId)
@@ -681,7 +780,8 @@ service cloud.firestore {
           && validRestoreLeaseUpdate()
           && (resource.data.phase in ['COMPLETED', 'ROLLED_BACK']
               || request.resource.data.operationId == resource.data.operationId);
-        allow delete: if docId == 'restoreOperation' && canDeleteOwned(userId);
+        allow delete: if docId == 'restoreOperation' && canDeleteOwned(userId)
+          && (accountDeletionPending(userId) || restoreOperationCanDelete());
       }
 
       match /restoreSnapshot/{chunkId} {
@@ -692,7 +792,8 @@ service cloud.firestore {
           && validSnapshotChunkId(chunkId)
           && validSnapshotDoc()
           && snapshotBelongsToPreparingRestore(userId);
-        allow delete: if canDeleteOwned(userId);
+        allow delete: if canDeleteOwned(userId)
+          && (accountDeletionPending(userId) || restoreSnapshotCanDelete(userId));
       }
     }
   }

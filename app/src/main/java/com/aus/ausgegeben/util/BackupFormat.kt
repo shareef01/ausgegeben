@@ -196,6 +196,16 @@ object BackupFormat {
     /**
      * Validates an exported backup JSON string against schemaVersion 1 rules.
      */
+    private val RESERVED_DOC_ID_REGEX = Regex("^__.*__$")
+
+    private fun isValidFirestoreDocId(id: String, maxLen: Int): Boolean =
+        id.isNotBlank() &&
+            id.length <= maxLen &&
+            !id.contains('/') &&
+            id != "." &&
+            id != ".." &&
+            !RESERVED_DOC_ID_REGEX.matches(id)
+
     fun validateBackupJson(jsonString: String): ValidationResult {
         val errors = mutableListOf<String>()
         val root = try {
@@ -292,7 +302,7 @@ object BackupFormat {
                     continue
                 }
                 val id = cat.optString("id")
-                if (id.isBlank() || id.length >= 64 || id.contains('/')) {
+                if (!isValidFirestoreDocId(id, 63)) {
                     errors.add("Category at index $i has missing or invalid id")
                 } else if (!categoryIds.add(id)) {
                     errors.add("Duplicate category id: \"$id\"")
@@ -349,7 +359,7 @@ object BackupFormat {
                     continue
                 }
                 val id = exp.optString("id")
-                if (id.isBlank() || id.length > 64 || id.contains('/')) {
+                if (!isValidFirestoreDocId(id, 64)) {
                     errors.add("Expense at index $i has missing or invalid id")
                 } else if (!expenseIds.add(id)) {
                     errors.add("Duplicate expense id: \"$id\"")
@@ -359,14 +369,14 @@ object BackupFormat {
                 if (!amount.isFinite() || amount <= 0.0 || amount >= 1_000_000_000.0) {
                     errors.add("Expense at index $i has invalid amount: must be positive < 1,000,000,000")
                 } else if (!isCentGranular(amount)) {
-                    errors.add("Expense at index $i has sub-cent precision: $amount")
+                    errors.add("Expense at index $i has sub-cent precision")
                 }
                 val dateMillis = (exp.opt("dateMillis") as? Number)?.toDouble() ?: -1.0
                 if (!dateMillis.isFinite() || dateMillis < 946684800000.0 || dateMillis >= 4102444800000.0) {
                     errors.add("Expense at index $i has invalid dateMillis: must be between 2000-01-01 and 2100-01-01 UTC")
                 }
                 val catId = exp.optString("categoryId")
-                if (catId.isBlank() || catId.length >= 64 || catId.contains('/')) {
+                if (!isValidFirestoreDocId(catId, 63)) {
                     errors.add("Expense at index $i has missing or invalid categoryId")
                 } else if (catId !in categoryIds) {
                     // Exporters always include the categories their expenses use (the rules

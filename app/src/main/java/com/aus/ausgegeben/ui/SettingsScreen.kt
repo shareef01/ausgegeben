@@ -553,38 +553,42 @@ fun SettingsScreen(
             onConfirm = {
                 deletingAccount = true
                 deleteAccountError = null
-                scope.launch {
-                    when (val outcome = deletionCoordinator.deleteAccount(deletePassword)) {
-                        DeleteAccountOutcome.WrongPassword -> {
-                            deletingAccount = false
-                            deleteAccountError =
-                                context.getString(R.string.auth_error_invalid_credentials)
-                        }
-                        DeleteAccountOutcome.Success -> {
-                            deletingAccount = false
-                            showDeleteAccountConfirm = false
-                            deletePassword = ""
-                            onShowMessage(context.getString(R.string.settings_delete_account_ok))
-                        }
-                        is DeleteAccountOutcome.Closed -> {
-                            deletingAccount = false
-                            showDeleteAccountConfirm = false
-                            deletePassword = ""
-                            val msg = when (outcome.toast) {
-                                AccountDeletionToast.TOO_MANY ->
-                                    R.string.settings_delete_account_too_many_attempts
-                                AccountDeletionToast.INCOMPLETE ->
-                                    R.string.settings_delete_account_incomplete
-                                AccountDeletionToast.NEEDS_REAUTH ->
-                                    R.string.settings_delete_account_needs_reauth
-                                AccountDeletionToast.LOCAL_DATA_REMAINS ->
-                                    R.string.settings_local_cleanup_failed
-                                else -> R.string.settings_delete_account_failed
+                val passwordToConfirm = deletePassword
+                authViewModel.launchAccountDeletion(
+                    run = { deletionCoordinator.deleteAccount(passwordToConfirm) },
+                    onOutcome = { outcome ->
+                        when (outcome) {
+                            DeleteAccountOutcome.WrongPassword -> {
+                                deletingAccount = false
+                                deleteAccountError =
+                                    context.getString(R.string.auth_error_invalid_credentials)
                             }
-                            onShowMessage(context.getString(msg))
+                            DeleteAccountOutcome.Success -> {
+                                deletingAccount = false
+                                showDeleteAccountConfirm = false
+                                deletePassword = ""
+                                onShowMessage(context.getString(R.string.settings_delete_account_ok))
+                            }
+                            is DeleteAccountOutcome.Closed -> {
+                                deletingAccount = false
+                                showDeleteAccountConfirm = false
+                                deletePassword = ""
+                                val msg = when (outcome.toast) {
+                                    AccountDeletionToast.TOO_MANY ->
+                                        R.string.settings_delete_account_too_many_attempts
+                                    AccountDeletionToast.INCOMPLETE ->
+                                        R.string.settings_delete_account_incomplete
+                                    AccountDeletionToast.NEEDS_REAUTH ->
+                                        R.string.settings_delete_account_needs_reauth
+                                    AccountDeletionToast.LOCAL_DATA_REMAINS ->
+                                        R.string.settings_local_cleanup_failed
+                                    else -> R.string.settings_delete_account_failed
+                                }
+                                onShowMessage(context.getString(msg))
+                            }
                         }
-                    }
-                }
+                    },
+                )
             },
             title = {
                 Text(

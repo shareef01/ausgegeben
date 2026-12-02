@@ -1,13 +1,14 @@
 import { categoryBudgetRepository } from '@/services/categoryBudgets';
 import { recurringRepository } from '@/services/recurringRepository';
 import { assertReceiptIdentities } from '@/services/recurringBackupSection';
-import { collection, doc, getDocFromServer, getDocs, setDoc, writeBatch } from 'firebase/firestore';
+import { collection, deleteField, doc, getDocFromServer, getDocsFromServer, setDoc, writeBatch } from 'firebase/firestore';
 import { getFirebaseFirestore } from '@/services/firebase';
 import { useAuthStore } from '@/services/authStore';
 import { chunkByBudgetCheck, chunkByCategory } from '@/utils/restoreBatches';
 import { commitRestoredExpenses } from '@/services/restoreExpenseBatch';
 import { usePreferencesStore } from '@/services/preferencesStore';
 import { sanitizeSyncedPreferences } from '@/services/preferencesSync';
+import { beginCriticalOperation } from '@/services/staleBuild';
 import {
   CATEGORIES_COLLECTION,
   PREFERENCES_DOC,
@@ -118,138 +119,144 @@ export async function restoreBackup(
     throw new Error('FIRESTORE_UNAVAILABLE');
   }
 
-  // Refuse mismatched recurring receipts before anything is written.
-  if (backup.schemaVersion === 3 && backup.recurring) {
-    await assertReceiptIdentities(backup.recurring.receipts);
-  }
-
-  // Pre-flight check (AUD-005): the preferences write is the LAST step, and the rules require
-  // its revision to exceed whatever is already stored while staying inside their five-minute
-  // future window. Compute it from the stored document now, so a window in which nothing can
-  // be written refuses the restore before a single category or expense lands.
-  const storedPrefsSnap = await getDocFromServer(
-    doc(db, 'users', expectedUid, SETTINGS_COLLECTION, PREFERENCES_DOC),
-  );
-  const storedRevision = storedPrefsSnap.exists()
-    ? (storedPrefsSnap.data()?.updatedAt as number | undefined) ?? null
-    : null;
-  const newTimestamp = writablePreferencesRevision(backup.preferences.preferencesUpdatedAt, storedRevision);
-  if (newTimestamp === null) {
-    throw new Error('PREFERENCES_REVISION_UNWRITABLE');
-  }
-
-  // Pre-flight check: query existing categories to detect conflicting transactionType
-  const catColRef = collection(db, 'users', expectedUid, CATEGORIES_COLLECTION);
-  const existingCatsSnap = await getDocs(catColRef);
-  const existingCatsById = new Map<string, Record<string, unknown>>(
-    existingCatsSnap.docs.map((d) => [d.id, d.data() as Record<string, unknown>]),
-  );
-
-  for (const c of backup.categories) {
-    const existing = existingCatsById.get(c.id);
-    if (existing && existing.transactionType && existing.transactionType !== c.transactionType) {
-      throw new Error(`CATEGORY_TYPE_CONFLICT: ${c.id}`);
+  const releaseCritical = beginCriticalOperation();
+  try {
+    // Refuse mismatched recurring receipts before anything is written.
+    if (backup.schemaVersion === 3 && backup.recurring) {
+      await assertReceiptIdentities(backup.recurring.receipts);
     }
-    // The merge leaves these markers in place, and the rules refuse new expenses for a
-    // category being deleted and budgets for one being migrated. Without this check the
-    // restore failed only after every category (and earlier expense batches) had been
-    // written. Refuse before the first write instead; the operation finishes on its own.
-    if (existing && (existing.deletionState === 'deleting' || existing.migrationState === 'migrating')) {
-      throw new Error(`CATEGORY_BUSY: ${c.id}`);
-    }
-  }
 
-  // 1. Write categories in chunks of RESTORE_BATCH_CHUNK_SIZE, budgeted by document access:
-  // a non-expense category costs the rules one `existsAfter(categoryBudgets/{id})` call per
-  // batch, and the batch may only make 20 in total (AUD-001).
-  for (const chunk of chunkByBudgetCheck(
-    backup.categories,
-    RESTORE_BATCH_CHUNK_SIZE,
-    undefined,
-    (c) => c.transactionType !== 'expense',
-  )) {
-    const batch = writeBatch(db);
-    for (const c of chunk) {
-      const ref = doc(db, 'users', expectedUid, CATEGORIES_COLLECTION, c.id);
-      batch.set(
-        ref,
-        {
-          name: c.name.trim().slice(0, 80),
-          iconName: c.iconName.slice(0, 63),
-          colorInt: c.colorInt | 0,
-          transactionType: c.transactionType,
-          sortOrder: Math.max(0, Math.trunc(c.sortOrder)),
-          updatedAt: restoredCategoryRevision(c.updatedAt),
-          id: c.id,
-        },
-        { merge: true },
+    // Pre-flight check (AUD-005): the preferences write is the LAST step, and the rules require
+    // its revision to exceed whatever is already stored while staying inside their five-minute
+    // future window. Compute it from the stored document now, so a window in which nothing can
+    // be written refuses the restore before a single category or expense lands.
+    const storedPrefsSnap = await getDocFromServer(
+      doc(db, 'users', expectedUid, SETTINGS_COLLECTION, PREFERENCES_DOC),
+    );
+    const storedRevision = storedPrefsSnap.exists()
+      ? (storedPrefsSnap.data()?.updatedAt as number | undefined) ?? null
+      : null;
+    const newTimestamp = writablePreferencesRevision(backup.preferences.preferencesUpdatedAt, storedRevision);
+    if (newTimestamp === null) {
+      throw new Error('PREFERENCES_REVISION_UNWRITABLE');
+    }
+
+    // Pre-flight check: query existing categories from server to detect conflicting transactionType or busy state
+    const catColRef = collection(db, 'users', expectedUid, CATEGORIES_COLLECTION);
+    const existingCatsSnap = await getDocsFromServer(catColRef);
+    const existingCatsById = new Map<string, Record<string, unknown>>(
+      existingCatsSnap.docs.map((d) => [d.id, d.data() as Record<string, unknown>]),
+    );
+
+    for (const c of backup.categories) {
+      const existing = existingCatsById.get(c.id);
+      if (existing && existing.transactionType && existing.transactionType !== c.transactionType) {
+        throw new Error(`CATEGORY_TYPE_CONFLICT: ${c.id}`);
+      }
+      // The merge leaves these markers in place, and the rules refuse new expenses for a
+      // category being deleted and budgets for one being migrated. Without this check the
+      // restore failed only after every category (and earlier expense batches) had been
+      // written. Refuse before the first write instead; the operation finishes on its own.
+      if (existing && (existing.deletionState === 'deleting' || existing.migrationState === 'migrating')) {
+        throw new Error(`CATEGORY_BUSY: ${c.id}`);
+      }
+    }
+
+    // 1. Write categories in chunks of RESTORE_BATCH_CHUNK_SIZE, budgeted by document access:
+    // a non-expense category costs the rules one `existsAfter(categoryBudgets/{id})` call per
+    // batch, and the batch may only make 20 in total (AUD-001).
+    for (const chunk of chunkByBudgetCheck(
+      backup.categories,
+      RESTORE_BATCH_CHUNK_SIZE,
+      undefined,
+      (c) => c.transactionType !== 'expense',
+    )) {
+      const batch = writeBatch(db);
+      for (const c of chunk) {
+        const ref = doc(db, 'users', expectedUid, CATEGORIES_COLLECTION, c.id);
+        batch.set(
+          ref,
+          {
+            name: c.name.trim().slice(0, 80),
+            iconName: c.iconName.slice(0, 63),
+            colorInt: c.colorInt | 0,
+            transactionType: c.transactionType,
+            sortOrder: Math.max(0, Math.trunc(c.sortOrder)),
+            updatedAt: restoredCategoryRevision(c.updatedAt),
+            id: c.id,
+          },
+          { merge: true },
+        );
+      }
+      await batch.commit();
+    }
+
+    await faultHooks?.afterCategories?.();
+
+    // 2. Write expenses in chunks the rules' per-batch read limit accepts. A restore is a new
+    // write, so `commitRestoredExpenses` re-stamps `updatedAt` — and reconciles the one row it
+    // cannot predict, whose stored revision sits ahead of this device's clock (AUD-006).
+    for (const chunk of chunkByCategory(backup.expenses, RESTORE_BATCH_CHUNK_SIZE)) {
+      await commitRestoredExpenses(
+        db,
+        expectedUid,
+        chunk.map((e) => ({
+          id: e.id,
+          payload: {
+            amount: Math.round(e.amount * 100) / 100,
+            dateMillis: Math.trunc(e.dateMillis),
+            categoryId: e.categoryId,
+            note: (e.note ?? '').slice(0, 2000),
+            transactionType: e.transactionType,
+            id: e.id,
+            deleted: deleteField(),
+          },
+        })),
       );
     }
-    await batch.commit();
-  }
 
-  await faultHooks?.afterCategories?.();
-
-  // 2. Write expenses in chunks the rules' per-batch read limit accepts. A restore is a new
-  // write, so `commitRestoredExpenses` re-stamps `updatedAt` — and reconciles the one row it
-  // cannot predict, whose stored revision sits ahead of this device's clock (AUD-006).
-  for (const chunk of chunkByCategory(backup.expenses, RESTORE_BATCH_CHUNK_SIZE)) {
-    await commitRestoredExpenses(
-      db,
-      expectedUid,
-      chunk.map((e) => ({
-        id: e.id,
-        payload: {
-          amount: Math.round(e.amount * 100) / 100,
-          dateMillis: Math.trunc(e.dateMillis),
-          categoryId: e.categoryId,
-          note: (e.note ?? '').slice(0, 2000),
-          transactionType: e.transactionType,
-          id: e.id,
-        },
-      })),
-    );
-  }
-
-  for (const budget of backup.categoryBudgets ?? []) {
-    await categoryBudgetRepository.restore(expectedUid, budget, budget.categoryId);
-  }
-
-  if (backup.schemaVersion === 3 && backup.recurring) {
-    for (const template of backup.recurring.templates) {
-      await recurringRepository.restoreTemplate(expectedUid, template, template.id);
+    for (const budget of backup.categoryBudgets ?? []) {
+      await categoryBudgetRepository.restore(expectedUid, budget, budget.categoryId);
     }
-    await recurringRepository.restoreReceipts(expectedUid, backup.recurring.receipts);
+
+    if (backup.schemaVersion === 3 && backup.recurring) {
+      for (const template of backup.recurring.templates) {
+        await recurringRepository.restoreTemplate(expectedUid, template, template.id);
+      }
+      await recurringRepository.restoreReceipts(expectedUid, backup.recurring.receipts);
+    }
+
+    // 3. Restore preferences — `newTimestamp` was computed and validated in the pre-flight.
+    const currentPrefs = usePreferencesStore.getState();
+    const synced: SyncedPreferences = sanitizeSyncedPreferences({
+      currency: backup.preferences.currency,
+      locale: backup.preferences.locale ?? currentPrefs.locale,
+      themeMode: (backup.preferences.themeMode as ThemeMode) ?? currentPrefs.themeMode,
+      onboardingComplete: true,
+      dailyReminder: currentPrefs.dailyReminder,
+      reminderHour: currentPrefs.reminderHour,
+      reminderMinute: currentPrefs.reminderMinute,
+      analyticsPeriod: currentPrefs.analyticsPeriod,
+      monthlyBudget: backup.preferences.monthlyBudget,
+      updatedAt: newTimestamp,
+    });
+
+    const prefRef = doc(db, 'users', expectedUid, SETTINGS_COLLECTION, PREFERENCES_DOC);
+    await faultHooks?.beforePreferences?.();
+    await setDoc(prefRef, synced, { merge: true });
+    usePreferencesStore.getState().applySyncedPreferences(synced);
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('ausgegeben:data-changed'));
+    }
+
+    return {
+      success: true,
+      expensesRestored: backup.expenses.length,
+      categoriesRestored: backup.categories.length,
+      preferencesRestored: true,
+    };
+  } finally {
+    releaseCritical();
   }
-
-  // 3. Restore preferences — `newTimestamp` was computed and validated in the pre-flight.
-  const currentPrefs = usePreferencesStore.getState();
-  const synced: SyncedPreferences = sanitizeSyncedPreferences({
-    currency: backup.preferences.currency,
-    locale: backup.preferences.locale ?? currentPrefs.locale,
-    themeMode: (backup.preferences.themeMode as ThemeMode) ?? currentPrefs.themeMode,
-    onboardingComplete: true,
-    dailyReminder: currentPrefs.dailyReminder,
-    reminderHour: currentPrefs.reminderHour,
-    reminderMinute: currentPrefs.reminderMinute,
-    analyticsPeriod: currentPrefs.analyticsPeriod,
-    monthlyBudget: backup.preferences.monthlyBudget,
-    updatedAt: newTimestamp,
-  });
-
-  const prefRef = doc(db, 'users', expectedUid, SETTINGS_COLLECTION, PREFERENCES_DOC);
-  await faultHooks?.beforePreferences?.();
-  await setDoc(prefRef, synced, { merge: true });
-  usePreferencesStore.getState().applySyncedPreferences(synced);
-
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('ausgegeben:data-changed'));
-  }
-
-  return {
-    success: true,
-    expensesRestored: backup.expenses.length,
-    categoriesRestored: backup.categories.length,
-    preferencesRestored: true,
-  };
 }

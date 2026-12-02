@@ -53,6 +53,8 @@ import com.aus.ausgegeben.ui.theme.AppSpacing
 import com.aus.ausgegeben.ui.theme.ChartStrokeWidth
 import com.aus.ausgegeben.ui.theme.appDividerColor
 import com.aus.ausgegeben.ui.theme.chartColorAt
+import com.aus.ausgegeben.ui.theme.rememberReduceMotion
+import com.aus.ausgegeben.util.sumMoney
 import com.aus.ausgegeben.ui.theme.financeExpenseColor
 import com.aus.ausgegeben.ui.theme.financeExpenseTextColor
 import com.aus.ausgegeben.ui.theme.financeIncomeColor
@@ -76,11 +78,16 @@ fun IncomeExpenseOverviewChart(
 
     val expenseRatio = (expenseTotal / combined).toFloat()
     val incomeRatio = (incomeTotal / combined).toFloat()
-    val net = incomeTotal - expenseTotal
+    val net = CurrencyUtils.fromMinorUnits(CurrencyUtils.toMinorUnits(incomeTotal) - CurrencyUtils.toMinorUnits(expenseTotal))
+    val reduceMotion = rememberReduceMotion()
     val animationKey = expenseTotal to incomeTotal
-    val progress = remember { Animatable(0f) }
+    val progress = remember { Animatable(if (reduceMotion) 1f else 0f) }
 
-    LaunchedEffect(animationKey) {
+    LaunchedEffect(animationKey, reduceMotion) {
+        if (reduceMotion) {
+            progress.snapTo(1f)
+            return@LaunchedEffect
+        }
         progress.snapTo(0f)
         progress.animateTo(1f, AppChartRevealSpring)
     }
@@ -300,13 +307,18 @@ fun DonutChart(
     compact: Boolean = false,
     currencyCode: String = "EUR",
 ) {
-    val total = data.values.sum()
+    val total = data.values.sumMoney()
     val sorted = data.entries.sortedByDescending { it.value }
     val trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.18f)
+    val reduceMotion = rememberReduceMotion()
     val animationKey = remember(data) { data.entries.sortedBy { it.key }.hashCode() }
-    val progress = remember { Animatable(0f) }
+    val progress = remember { Animatable(if (reduceMotion) 1f else 0f) }
 
-    LaunchedEffect(animationKey) {
+    LaunchedEffect(animationKey, reduceMotion) {
+        if (reduceMotion) {
+            progress.snapTo(1f)
+            return@LaunchedEffect
+        }
         progress.snapTo(0f)
         progress.animateTo(1f, AppChartRevealSpring)
     }
@@ -516,10 +528,15 @@ fun CashFlowChart(
     val incomeColor = financeIncomeColor()
     val expenseColor = financeExpenseColor()
     val trackColor = appDividerColor().copy(alpha = 0.28f)
+    val reduceMotion = rememberReduceMotion()
     val animationKey = remember(trend) { trend.hashCode() }
-    val progress = remember { Animatable(0f) }
+    val progress = remember { Animatable(if (reduceMotion) 1f else 0f) }
 
-    LaunchedEffect(animationKey) {
+    LaunchedEffect(animationKey, reduceMotion) {
+        if (reduceMotion) {
+            progress.snapTo(1f)
+            return@LaunchedEffect
+        }
         progress.snapTo(0f)
         progress.animateTo(1f, AppChartRevealSpring)
     }

@@ -3,6 +3,6 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 case "$(uname -s)" in
-  MINGW*|MSYS*|CYGWIN*) exec python scripts/firestore_recovery_runner.py "$@" ;;
-  *) exec python3 scripts/firestore_recovery_runner.py "$@" ;;
+  MINGW*|MSYS*|CYGWIN*) exec python -B scripts/firestore_recovery_runner.py "$@" ;;
+  *) exec python3 -B scripts/firestore_recovery_runner.py "$@" ;;
 esac

@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import android.util.Log
+import com.aus.ausgegeben.BuildConfig
 import com.aus.ausgegeben.R
 import com.aus.ausgegeben.data.auth.AuthActions
 import com.aus.ausgegeben.data.auth.PendingWritesOnSignOutException
@@ -170,11 +171,50 @@ class AuthViewModel @Inject constructor(
         }
     }
 
+    fun clearCredentials(includeEmail: Boolean = false) {
+        _uiState.update {
+            it.copy(
+                email = if (includeEmail) "" else it.email,
+                password = "",
+                confirmPassword = "",
+                passwordVisible = false,
+            )
+        }
+    }
+
+    /**
+     * Runs an account-deletion operation inside [viewModelScope] so that when Firebase Auth
+     * deletes the user and unmounts SettingsScreen, the coroutine survives long enough to
+     * finish local erasure and deliver the outcome callback.
+     */
+    fun launchAccountDeletion(
+        run: suspend () -> DeleteAccountOutcome,
+        onOutcome: (DeleteAccountOutcome) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val outcome = run()
+            if (outcome is DeleteAccountOutcome.Success ||
+                (outcome is DeleteAccountOutcome.Closed && outcome.toast == AccountDeletionToast.LOCAL_DATA_REMAINS)
+            ) {
+                clearCredentials(includeEmail = true)
+            }
+            onOutcome(outcome)
+        }
+    }
+
     fun signOut(onFailure: (String) -> Unit = {}, onComplete: () -> Unit = {}) {
         viewModelScope.launch {
             try {
                 authRepository.signOut()
-                _uiState.update { it.copy(errorMessage = null) }
+                _uiState.update {
+                    it.copy(
+                        email = "",
+                        password = "",
+                        confirmPassword = "",
+                        passwordVisible = false,
+                        errorMessage = null,
+                    )
+                }
                 onComplete()
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -198,7 +238,15 @@ class AuthViewModel @Inject constructor(
     private fun handleAuthResult(result: Result<Unit>, onSuccess: () -> Unit) {
         result.fold(
             onSuccess = {
-                _uiState.update { it.copy(isLoading = false, loadingMessage = null) }
+                _uiState.update {
+                    it.copy(
+                        password = "",
+                        confirmPassword = "",
+                        passwordVisible = false,
+                        isLoading = false,
+                        loadingMessage = null,
+                    )
+                }
                 onSuccess()
             },
             onFailure = { error ->
@@ -214,7 +262,11 @@ class AuthViewModel @Inject constructor(
     }
 
     private fun mapAuthError(error: Throwable): String {
-        Log.w(TAG, "Auth failed: ${error.javaClass.simpleName}: ${error.message}", error)
+        if (BuildConfig.DEBUG) {
+            Log.w(TAG, "Auth failed: ${error.javaClass.simpleName}: ${error.message}", error)
+        } else {
+            Log.w(TAG, "Auth failed: ${error.javaClass.simpleName}")
+        }
         return when {
             error is TimeoutCancellationException -> appString(R.string.auth_error_timeout)
             error is FirebaseNetworkException -> appString(R.string.auth_error_timeout)

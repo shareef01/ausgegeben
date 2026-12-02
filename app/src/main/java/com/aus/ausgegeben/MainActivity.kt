@@ -47,9 +47,11 @@ class MainActivity : AppCompatActivity() {
     @Inject lateinit var authRepository: AuthRepository
     @Inject lateinit var preferencesCloudSync: PreferencesCloudSync
     @Inject lateinit var repository: AppRepository
+    private var openAddFromNotificationState by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        consumeOpenAddIntent(intent)
         enableEdgeToEdge()
         setContent {
             val syncScope = rememberCoroutineScope()
@@ -75,10 +77,8 @@ class MainActivity : AppCompatActivity() {
                     preferenceManager = preferenceManager,
                     authRepository = authRepository,
                     preferencesCloudSync = preferencesCloudSync,
-                    openAddFromNotification = intent?.getBooleanExtra(
-                        NotificationHelper.EXTRA_OPEN_ADD,
-                        false
-                    ) == true
+                    openAddFromNotification = openAddFromNotificationState,
+                    onOpenAddConsumed = { openAddFromNotificationState = false },
                 )
             }
         }
@@ -87,6 +87,14 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        consumeOpenAddIntent(intent)
+    }
+
+    private fun consumeOpenAddIntent(intent: android.content.Intent?) {
+        if (intent?.getBooleanExtra(NotificationHelper.EXTRA_OPEN_ADD, false) == true) {
+            openAddFromNotificationState = true
+            intent.removeExtra(NotificationHelper.EXTRA_OPEN_ADD)
+        }
     }
 }
 
@@ -97,7 +105,8 @@ fun MainApp(
     preferenceManager: PreferenceManager,
     authRepository: AuthRepository,
     preferencesCloudSync: PreferencesCloudSync,
-    openAddFromNotification: Boolean = false
+    openAddFromNotification: Boolean = false,
+    onOpenAddConsumed: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val activity = LocalActivity.current as? AppCompatActivity ?: return
@@ -107,13 +116,12 @@ fun MainApp(
     val reminderHour by preferenceManager.reminderHourFlow.collectAsStateWithLifecycle(initialValue = 19)
     val reminderMinute by preferenceManager.reminderMinuteFlow.collectAsStateWithLifecycle(initialValue = 0)
     val onboardingComplete by preferenceManager.onboardingCompleteFlow.collectAsStateWithLifecycle(initialValue = false)
-    val isOnline by ConnectivityObserver.observe(context).collectAsStateWithLifecycle(initialValue = true)
+    val isOnline by remember(context) { ConnectivityObserver.observe(context) }.collectAsStateWithLifecycle(initialValue = true)
     val prefsSyncError by preferencesCloudSync.syncError.collectAsStateWithLifecycle(initialValue = null)
     val preferencesReady by preferencesCloudSync.preferencesReady.collectAsStateWithLifecycle(initialValue = false)
     val listenerError by repository.listenerError.collectAsStateWithLifecycle(initialValue = null)
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    var pendingOpenAdd by remember { mutableStateOf(openAddFromNotification) }
     var showAuthFromSettings by remember { mutableStateOf(false) }
     var verifyDismissed by remember { mutableStateOf(false) }
     var verifyBusy by remember { mutableStateOf(false) }
@@ -126,14 +134,20 @@ fun MainApp(
     val verifyEmailSentMessage = stringResource(R.string.auth_verify_email_sent)
     val authErrorGenericMessage = stringResource(R.string.auth_error_generic)
 
-    val notificationPermission = rememberPermissionState(Manifest.permission.POST_NOTIFICATIONS)
+    val notificationPermission = rememberPermissionState(
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.POST_NOTIFICATIONS
+        } else {
+            ""
+        },
+    )
 
     // ── ViewModels ──────────────────────────────────────────────
     val addViewModel: AddExpenseViewModel = hiltViewModel(activity)
-    val categoryViewModel: CategoryViewModel = hiltViewModel(activity)
     // Per-account ViewModels live in a store that is cleared when the account changes
     // (AUD-007), not in the Activity's store where each earlier account's stayed alive.
     val accountOwner = rememberAccountViewModelStoreOwner(activity, currentUser?.uid)
+    val categoryViewModel: CategoryViewModel = hiltViewModel(accountOwner)
     val expenseViewModel: ExpenseViewModel = hiltViewModel(accountOwner)
     val insightsViewModel: InsightsViewModel = hiltViewModel(accountOwner)
     val authViewModel: AuthViewModel = hiltViewModel(activity)
@@ -192,13 +206,6 @@ fun MainApp(
         }
     }
 
-    LaunchedEffect(activity.intent) {
-        if (activity.intent?.getBooleanExtra(NotificationHelper.EXTRA_OPEN_ADD, false) == true) {
-            pendingOpenAdd = true
-            activity.intent?.removeExtra(NotificationHelper.EXTRA_OPEN_ADD)
-        }
-    }
-
     val deletedMessage = stringResource(R.string.snackbar_transaction_deleted)
     val undoLabel = stringResource(R.string.snackbar_undo)
     val duplicatedMessage = stringResource(R.string.snackbar_transaction_duplicated)
@@ -225,10 +232,10 @@ fun MainApp(
         }
     }
 
-    LaunchedEffect(pendingOpenAdd) {
-        if (pendingOpenAdd) {
+    LaunchedEffect(openAddFromNotification, onboardingComplete, currentUser?.uid) {
+        if (openAddFromNotification && onboardingComplete && currentUser != null) {
             overlay.openAddFlow()
-            pendingOpenAdd = false
+            onOpenAddConsumed()
         }
     }
 

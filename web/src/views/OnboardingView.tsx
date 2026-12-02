@@ -22,7 +22,7 @@ export function OnboardingView({ onComplete }: OnboardingViewProps) {
   const SlideIcon = SLIDE_ICONS[step] ?? IconRecord;
 
   return (
-    <div className="app-shell auth-page onboarding-page p-4">
+    <main className="app-shell auth-page onboarding-page p-4">
       <div className="auth-page__card onboarding-card monolith-container py-12">
         {!isLast && (
           <button
@@ -79,6 +79,6 @@ export function OnboardingView({ onComplete }: OnboardingViewProps) {
           </button>
         </div>
       </div>
-    </div>
+    </main>
   );
 }

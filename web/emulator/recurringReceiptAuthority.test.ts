@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Step 2 - receipt authority in materialize() (web).
  *
  * A receipt that passes `validOccurrenceReceipt` proves the occurrence was generated, so an

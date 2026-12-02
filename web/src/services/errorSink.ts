@@ -50,6 +50,7 @@ const STACK_LIMIT = 4_000;
  */
 function redact(value: unknown, limit: number): string {
   return String(value ?? '')
+    .replace(/[\u2028\u2029]/g, ' ')
     .replace(/Bearer\s+[A-Za-z0-9._~+\/-]+=*/gi, 'Bearer [REDACTED]')
     // The final segment (signature) is optional: an unsigned/`alg:none` JWT has an
     // empty third segment, which `+` (one-or-more) previously failed to match. No
@@ -58,6 +59,8 @@ function redact(value: unknown, limit: number): string {
     // before is already non-word, and there is nothing after at end-of-string), so it
     // silently failed to match a trailing-dot JWT even with `*`.
     .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g, '[JWT REDACTED]')
+    .replace(/\bAIza[0-9A-Za-z_-]{30,}\b/g, '[APIKEY REDACTED]')
+    .replace(/\busers\/[A-Za-z0-9_-]{6,}(?=\/|$|\s)/g, 'users/[UID REDACTED]')
     .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '[EMAIL REDACTED]')
     // Consume to the next field separator (or end of string), not just to the next
     // space — `password: correct horse battery staple` previously redacted only
@@ -112,10 +115,10 @@ export function buildPayload(report: AppErrorReport): ErrorSinkPayload {
 }
 
 /** Authenticated delivery. sendBeacon cannot attach App Check, so keepalive fetch is used. */
-async function post(url: string, payload: ErrorSinkPayload): Promise<void> {
+async function post(url: string, payload: ErrorSinkPayload): Promise<boolean> {
   try {
     const token = await getBackendAppCheckToken();
-    if (!token) return;
+    if (!token) return false;
     await fetch(url, {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -125,8 +128,10 @@ async function post(url: string, payload: ErrorSinkPayload): Promise<void> {
         'X-Firebase-AppCheck': token,
       },
     });
+    return true;
   } catch {
     // Never let delivery problems surface as new errors.
+    return false;
   }
 }
 
@@ -141,7 +146,14 @@ export function createEndpointSink(url: string): (report: AppErrorReport) => voi
     if (seen.has(fingerprint)) return;
     seen.add(fingerprint);
     sent += 1;
-    void post(url, payload);
+    void post(url, payload).then((delivered) => {
+      // Do not permanently burn the deduplication slot or session cap when App Check
+      // transiently returned no token before initialization finished.
+      if (!delivered) {
+        seen.delete(fingerprint);
+        sent = Math.max(0, sent - 1);
+      }
+    });
   };
 }
 

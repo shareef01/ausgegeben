@@ -317,20 +317,23 @@ fun computeSpendingInsights(
 fun computeDayTotals(
     expenses: List<Expense>,
 ): Map<Long, Pair<Double, Double>> {
-    val dayTotals = mutableMapOf<Long, Pair<Double, Double>>()
+    val dayTotalsMinor = mutableMapOf<Long, Pair<Long, Long>>()
 
     for (expense in expenses) {
         if (expense.isTransfer()) continue
         val dayStart = localDayStartMillis(expense.dateMillis)
-        val current = dayTotals.getOrDefault(dayStart, 0.0 to 0.0)
+        val current = dayTotalsMinor.getOrDefault(dayStart, 0L to 0L)
+        val minor = CurrencyUtils.toMinorUnits(expense.amount)
 
         val next = if (expense.isIncome()) {
-            (current.first + expense.amount) to current.second
+            (current.first + minor) to current.second
         } else {
-            current.first to (current.second + expense.amount)
+            current.first to (current.second + minor)
         }
-        dayTotals[dayStart] = next
+        dayTotalsMinor[dayStart] = next
     }
 
-    return dayTotals
+    return dayTotalsMinor.mapValues { (_, totals) ->
+        CurrencyUtils.fromMinorUnits(totals.first) to CurrencyUtils.fromMinorUnits(totals.second)
+    }
 }

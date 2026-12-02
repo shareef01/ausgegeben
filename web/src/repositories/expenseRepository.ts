@@ -195,12 +195,14 @@ async function ensureUncategorizedCategory(userId: string): Promise<void> {
 async function expenseDocsForCategory(
   userId: string,
   categoryId: string,
+  fromServer = true,
 ): Promise<QueryDocumentSnapshot[]> {
-  const byString = await getDocs(query(expCol(userId), where('categoryId', '==', categoryId)));
+  const read = fromServer ? getDocsFromServer : getDocs;
+  const byString = await read(query(expCol(userId), where('categoryId', '==', categoryId)));
   const asNumber = Number(categoryId);
   const byNumber =
     Number.isFinite(asNumber) && String(asNumber) === categoryId
-      ? await getDocs(query(expCol(userId), where('categoryId', '==', asNumber)))
+      ? await read(query(expCol(userId), where('categoryId', '==', asNumber)))
       : null;
   const seen = new Set<string>();
   const out: QueryDocumentSnapshot[] = [];
@@ -267,7 +269,8 @@ async function reassignExpenses(
 
 /** Resume Android-originated category type migrations on either client. */
 async function resumeCategoryTypeMigrations(userId: string): Promise<void> {
-  const categories = await getDocs(catCol(userId));
+  const categories = await getDocsFromServer(catCol(userId));
+  let firstError: unknown = null;
   for (const category of categories.docs) {
     const data = category.data();
     const target = data.pendingTransactionType;
@@ -276,47 +279,64 @@ async function resumeCategoryTypeMigrations(userId: string): Promise<void> {
         target === data.transactionType) {
       continue;
     }
-    const linked = await expenseDocsForCategory(userId, category.id);
-    let unfixable = 0;
-    for (let i = 0; i < linked.length; i += REASSIGN_CHUNK_SIZE) {
-      const chunk = linked.slice(i, i + REASSIGN_CHUNK_SIZE);
-      const batch = writeBatch(fs()!);
-      chunk.forEach((expense) => batch.update(expense.ref, { transactionType: target, idempotencyKey: deleteField() }));
-      try {
-        await batch.commit();
-      } catch (error) {
-        if (!isPermissionDenied(error)) throw error;
-        for (const expense of chunk) {
-          try {
-            await updateDoc(expense.ref, { transactionType: target, idempotencyKey: deleteField() });
-          } catch (itemError) {
-            if (!isPermissionDenied(itemError)) throw itemError;
-            unfixable += 1;
+    try {
+      const linked = await expenseDocsForCategory(userId, category.id, true);
+      let unfixable = 0;
+      for (let i = 0; i < linked.length; i += REASSIGN_CHUNK_SIZE) {
+        const chunk = linked.slice(i, i + REASSIGN_CHUNK_SIZE);
+        const batch = writeBatch(fs()!);
+        // Coerce categoryId to canonical string id so legacy numeric-categoryId rows
+        // satisfy validExpense() (AUS-A11) instead of wedging the migration forever.
+        chunk.forEach((expense) =>
+          batch.update(expense.ref, { categoryId: category.id, transactionType: target, idempotencyKey: deleteField() }),
+        );
+        try {
+          await batch.commit();
+        } catch (error) {
+          if (!isPermissionDenied(error)) throw error;
+          for (const expense of chunk) {
+            try {
+              await updateDoc(expense.ref, { categoryId: category.id, transactionType: target, idempotencyKey: deleteField() });
+            } catch (itemError) {
+              if (!isPermissionDenied(itemError)) throw itemError;
+              unfixable += 1;
+            }
           }
         }
       }
-    }
-    if (unfixable > 0) {
-      throw new Error(`CATEGORY_TYPE_MIGRATION_BLOCKED:${category.id}:${unfixable}`);
-    }
-    await runTransaction(fs()!, async (transaction) => {
-      const latest = (await transaction.get(category.ref)).data();
-      if (!latest) throw new Error(`CATEGORY_NOT_FOUND:${category.id}`);
-      if (latest.migrationState === 'migrating' &&
-          latest.pendingTransactionType === target &&
-          latest.transactionType === data.transactionType) {
-        if (target !== 'expense') transaction.delete(doc(fs()!, 'users', userId, CATEGORY_BUDGETS_COLLECTION, category.id));
-        transaction.update(category.ref, {
-          transactionType: target,
-          migrationState: deleteField(),
-          pendingTransactionType: deleteField(),
-          updatedAt: now(),
-        });
-      } else if (latest.migrationState === 'migrating' || latest.transactionType !== target) {
-        throw new Error(`CATEGORY_TYPE_MIGRATION_CONFLICT:${category.id}`);
+      if (unfixable > 0) {
+        throw new Error(`CATEGORY_TYPE_MIGRATION_BLOCKED:${category.id}:${unfixable}`);
       }
-    });
+      // Authoritative server re-verification (AUS-A05): confirm no remaining linked row
+      // still holds the old transactionType before publishing the migrated category type.
+      const remaining = await expenseDocsForCategory(userId, category.id, true);
+      const stillOldType = remaining.filter((d) => d.data().transactionType !== target);
+      if (stillOldType.length > 0) {
+        throw new Error(`CATEGORY_TYPE_MIGRATION_INCOMPLETE:${category.id}:${stillOldType.length}`);
+      }
+      await runTransaction(fs()!, async (transaction) => {
+        const latest = (await transaction.get(category.ref)).data();
+        if (!latest) throw new Error(`CATEGORY_NOT_FOUND:${category.id}`);
+        if (latest.migrationState === 'migrating' &&
+            latest.pendingTransactionType === target &&
+            latest.transactionType === data.transactionType) {
+          if (target !== 'expense') transaction.delete(doc(fs()!, 'users', userId, CATEGORY_BUDGETS_COLLECTION, category.id));
+          transaction.update(category.ref, {
+            transactionType: target,
+            migrationState: deleteField(),
+            pendingTransactionType: deleteField(),
+            updatedAt: now(),
+          });
+        } else if (latest.migrationState === 'migrating' || latest.transactionType !== target) {
+          throw new Error(`CATEGORY_TYPE_MIGRATION_CONFLICT:${category.id}`);
+        }
+      });
+    } catch (error) {
+      // Do not let one blocked category starve healthy migrating categories behind it.
+      if (!firstError) firstError = error;
+    }
   }
+  if (firstError) throw firstError;
 }
 
 function isPermissionDenied(error: unknown): boolean {
@@ -478,7 +498,17 @@ export const expenseRepository = {
     const constraints = start == null || end == null ? [] : [where('dateMillis', '>=', start), where('dateMillis', '<', end)];
     return onSnapshot(query(expCol(userId), ...constraints, orderBy('dateMillis', 'desc')),
       { includeMetadataChanges: true },
-      snap => cb(snap.docs.map(d => ({ ...d.data(), id: d.id } as Expense)).filter(e => e.deleted !== true), false, snap.metadata.fromCache),
+      snap => cb(
+        snap.docs
+          .map(d => ({
+            ...d.data(),
+            id: d.id,
+            ...(d.metadata.hasPendingWrites ? { hasPendingWrites: true } : {}),
+          } as Expense))
+          .filter(e => e.deleted !== true),
+        false,
+        snap.metadata.fromCache,
+      ),
       () => cb([], true, true));
   },
 
@@ -584,12 +614,28 @@ export const expenseRepository = {
     if (!userId || !fs()) return false;
     try {
       // Offline, a server read only waits out the SDK's connection timeout before
-      // falling back to the cache anyway. The rules still refuse writes during a restore.
+      // falling back to the cache anyway. The rules independently enforce fencing
+      // on APPLYING / ROLLING_BACK / VERIFYING at the server trust boundary.
       const ref = metaDoc(userId, RESTORE_OPERATION_DOC);
       const snap = isKnownOffline() ? await getDocFromCache(ref) : await getDoc(ref);
       if (!snap.exists()) return false;
-      const phase = snap.data()?.phase;
-      return phase === 'APPLYING' || phase === 'ROLLING_BACK';
+      const data = snap.data();
+      const phase = data?.phase;
+      if (
+        phase !== 'PREPARING' &&
+        phase !== 'SNAPSHOT_READY' &&
+        phase !== 'APPLYING' &&
+        phase !== 'VERIFYING' &&
+        phase !== 'ROLLING_BACK'
+      ) {
+        return false;
+      }
+      const expiresAt = data?.progress?.leaseExpiresAt;
+      // Treat expired leases as no longer actively blocking ordinary writes.
+      if (typeof expiresAt === 'number' && expiresAt > 0 && expiresAt < Date.now()) {
+        return false;
+      }
+      return true;
     } catch {
       return false;
     }
@@ -1096,9 +1142,10 @@ export const expenseRepository = {
         throw new Error(`${name}_deletion_verification_failed`);
       }
     }
-    for (const ref of docRefs) {
+    for (const d of DELETABLE_USER_DOCS) {
+      const ref = doc(fs()!, 'users', userId, d.collection, d.id);
       if ((await getDocFromServer(ref)).exists()) {
-        throw new Error(`${ref.path}_deletion_verification_failed`);
+        throw new Error(`${d.collection}/${d.id}_deletion_verification_failed`);
       }
     }
     emitDataChanged();

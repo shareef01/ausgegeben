@@ -41,6 +41,56 @@
       "collectionGroup": "expenses",
       "fieldPath": "note",
       "indexes": []
+    },
+    {
+      "collectionGroup": "recurringTransactions",
+      "fieldPath": "note",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "restoreSnapshot",
+      "fieldPath": "expenses",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "restoreSnapshot",
+      "fieldPath": "categories",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "restoreSnapshot",
+      "fieldPath": "categoryBudgets",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "restoreSnapshot",
+      "fieldPath": "recurringTemplates",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "restoreSnapshot",
+      "fieldPath": "recurringReceipts",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "restoreSnapshot",
+      "fieldPath": "preferences",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "meta",
+      "fieldPath": "plannedCounts",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "meta",
+      "fieldPath": "progress",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "meta",
+      "fieldPath": "snapshotMeta",
+      "indexes": []
     }
   ]
 }

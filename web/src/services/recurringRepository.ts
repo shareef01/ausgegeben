@@ -1,7 +1,8 @@
 import { collection, doc, getDocFromServer, getDocsFromServer, limit, onSnapshot, query, runTransaction, writeBatch, type Firestore } from 'firebase/firestore';
 import { getFirebaseFirestore } from '@/services/firebase';
 import { useAuthStore } from '@/services/authStore';
-import { RECURRING_COLLECTION, OCCURRENCES_COLLECTION } from '@/repositories/firestorePaths';
+import { META_COLLECTION, OCCURRENCES_COLLECTION, RECURRING_COLLECTION, RESTORE_OPERATION_DOC } from '@/repositories/firestorePaths';
+import { restoreFenceUpdatePayload, type RestoreFence } from '@/services/restoreOperation';
 import { expenseDocumentId } from '@/utils/idempotency';
 import { expenseWritePayload } from '@/utils/firestorePayloads';
 import { assertReceiptIdentities, type OccurrenceReceipt } from './recurringBackupSection';
@@ -345,13 +346,17 @@ return {
   getRecurringIssues(uid: string): RecurringIssue[] {
     return [...(lastIssuesByOwner.get(uid) ?? [])];
   },
+  clearIssuesForOwner(uid: string): void {
+    if (!uid) return;
+    lastIssuesByOwner.delete(uid);
+  },
   async getAllReceipts(uid: string): Promise<OccurrenceReceipt[]> {
     owned(uid);
     const snap = await getDocsFromServer(collection(db(), 'users', uid, OCCURRENCES_COLLECTION));
     owned(uid);
     return snap.docs.map(d => ({ ...d.data(), id: d.id } as OccurrenceReceipt));
   },
-  async restoreReceipts(uid: string, receipts: OccurrenceReceipt[]) {
+  async restoreReceipts(uid: string, receipts: OccurrenceReceipt[], fence?: RestoreFence) {
     owned(uid);
     if (!receipts.length) return;
     const current = await this.getAllReceipts(uid);
@@ -361,6 +366,7 @@ return {
     // the whole set before the first batch. Receipts already stored (e.g. a rollback
     // re-offering legacy rows) are skipped above and never re-checked.
     await assertReceiptIdentities(toWrite);
+    const maxCreatedAt = Date.now() + 240_000;
     for (let i = 0; i < toWrite.length; i += 400) {
       const chunk = toWrite.slice(i, i + 400);
       const batch = writeBatch(db());
@@ -369,13 +375,30 @@ return {
           templateId: r.templateId,
           scheduledDate: r.scheduledDate,
           expenseId: r.expenseId,
-          createdAt: r.createdAt,
+          createdAt: Math.min(r.createdAt, maxCreatedAt),
         });
+      }
+      if (fence) {
+        batch.update(doc(db(), 'users', uid, META_COLLECTION, RESTORE_OPERATION_DOC), restoreFenceUpdatePayload(fence));
       }
       await batch.commit();
     }
   },
-  async restoreTemplate(uid: string, template: RecurringTemplate | null, templateId: string) {
+  async deleteExtraReceipts(uid: string, keepIds: ReadonlySet<string>, fence: RestoreFence) {
+    owned(uid);
+    const current = await this.getAllReceipts(uid);
+    const toDelete = current.filter(r => !keepIds.has(r.id));
+    for (let i = 0; i < toDelete.length; i += 400) {
+      const chunk = toDelete.slice(i, i + 400);
+      const batch = writeBatch(db());
+      for (const r of chunk) {
+        batch.delete(doc(db(), 'users', uid, OCCURRENCES_COLLECTION, r.id));
+      }
+      batch.update(doc(db(), 'users', uid, META_COLLECTION, RESTORE_OPERATION_DOC), restoreFenceUpdatePayload(fence));
+      await batch.commit();
+    }
+  },
+  async restoreTemplate(uid: string, template: RecurringTemplate | null, templateId: string, fence?: RestoreFence) {
     owned(uid);
     const target = ref(uid, templateId);
     await getDocFromServer(target);
@@ -393,6 +416,9 @@ return {
             recurringMutationId: templateId,
           });
           tx.delete(target);
+          if (fence) {
+            tx.update(doc(db(), 'users', uid, META_COLLECTION, RESTORE_OPERATION_DOC), restoreFenceUpdatePayload(fence));
+          }
         }
         return;
       }
@@ -415,8 +441,10 @@ return {
           recurringMutationId: template.id,
         });
       }
-      const nextCreatedAt = previous ? previous.createdAt : template.createdAt;
-      const nextUpdatedAt = Math.max(template.updatedAt, (previous?.updatedAt ?? 0) + 1, Date.now());
+      const now = Date.now();
+      const clampedTemplateUpdatedAt = Math.min(template.updatedAt, now + 240_000);
+      const nextCreatedAt = previous ? previous.createdAt : Math.min(template.createdAt, now + 240_000);
+      const nextUpdatedAt = Math.max(clampedTemplateUpdatedAt, nextCreatedAt, (previous?.updatedAt ?? 0) + 1, now);
       const { id, ...payload } = {
         ...template,
         createdAt: nextCreatedAt,
@@ -424,6 +452,9 @@ return {
       };
       void id;
       tx.set(target, payload);
+      if (fence) {
+        tx.update(doc(db(), 'users', uid, META_COLLECTION, RESTORE_OPERATION_DOC), restoreFenceUpdatePayload(fence));
+      }
     });
   },
 };

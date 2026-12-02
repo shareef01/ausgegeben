@@ -3,8 +3,11 @@ package com.aus.ausgegeben.ui
 import com.aus.ausgegeben.data.AccountActions
 import com.aus.ausgegeben.data.auth.AccountDeletionAuth
 import com.aus.ausgegeben.data.auth.AuthRepository
-import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -221,5 +224,29 @@ class AccountDeletionCoordinatorTest {
         val coordinator = AccountDeletionCoordinator(account, auth)
         coordinator.deleteAccount("ok")
         assertEquals(0, account.localStateCleared)
+    }
+
+    /**
+     * Deleting the Firebase Auth user transitions authState -> null and can immediately
+     * unmount SettingsScreen, cancelling the launching coroutine. Local erasure MUST still
+     * execute (NonCancellable) so cached financial data and prefs are never left on disk.
+     */
+    @Test
+    fun deleteAccount_parentCancelledAfterAuthDelete_stillClearsLocalState() = runTest {
+        val account = FakeAccount()
+        val auth = object : AccountDeletionAuth {
+            override suspend fun reauthenticate(password: String): Result<Unit> = Result.success(Unit)
+            override suspend fun deleteAccount(): Result<Unit> {
+                // Simulate SettingsScreen unmounting and cancelling its scope the instant
+                // Firebase Auth completes deletion.
+                currentCoroutineContext().cancel()
+                return Result.success(Unit)
+            }
+        }
+        val coordinator = AccountDeletionCoordinator(account, auth)
+        val job = launch { coordinator.deleteAccount("ok") }
+        job.join()
+        assertEquals(1, account.localStateCleared)
+        assertFalse(coordinator.state.value.deleting)
     }
 }

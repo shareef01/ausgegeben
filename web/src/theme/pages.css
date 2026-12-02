@@ -2346,6 +2346,18 @@
   overflow-wrap: anywhere;
 }
 
+.transaction-row__pending {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  color: var(--color-warning);
+  background: var(--color-surface-variant);
+  vertical-align: middle;
+}
+
 .transaction-row__sub {
   font-size: 0.8125rem;
   color: var(--color-on-surface-variant);

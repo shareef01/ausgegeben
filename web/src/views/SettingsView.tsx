@@ -40,6 +40,7 @@ import { useCssProps } from '@/utils/cssVars';
 import { applyErrorReportingPreference } from '@/services/errorSink';
 import { readErrorReportingEnabled, writeErrorReportingEnabled } from '@/services/errorReportPreference';
 import { isPersistentStorageEnabled, setPersistentStorageEnabled } from '@/services/firebase';
+import { hasQueuedWrites } from '@/services/queuedWrites';
 import { handleRadioGroupKeyDown, radioTabIndex } from '@/utils/radioGroupKeys';
 
 const ERROR_REPORTING_AVAILABLE = Boolean(import.meta.env.VITE_ERROR_REPORT_URL?.trim());
@@ -261,8 +262,7 @@ export function SettingsView({ onManageCategories, isOnline = true, pendingChang
                   value={budgetInput}
                   onChange={(e) => {
                     const input = e.target.value;
-                    const separators = (input.match(/[.,]/g) ?? []).length;
-                    if (input === '' || (/^[\d.,]*$/.test(input) && separators <= 1)) {
+                    if (input === '' || /^[\d.,]*$/.test(input)) {
                       setBudgetInput(input);
                     }
                   }}
@@ -343,6 +343,10 @@ export function SettingsView({ onManageCategories, isOnline = true, pendingChang
                 aria-label={t('settingsTrustedDevice')}
                 onChange={(event) => {
                   const enabled = event.target.checked;
+                  if (hasQueuedWrites()) {
+                    useToastStore.getState().show(t('settingsTrustedDevicePendingWrites'));
+                    return;
+                  }
                   void setPersistentStorageEnabled(enabled)
                     .then(() => {
                       setPersistentStorage(enabled);
@@ -434,7 +438,7 @@ export function SettingsView({ onManageCategories, isOnline = true, pendingChang
       <ConfirmDialog
         open={showSignOutConfirm}
         title={t('settingsSignOut')}
-        message={t('settingsSignOutConfirm')}
+        message={pendingChanges ? `${t('settingsSignOutConfirm')} ${t('settingsSignOutPendingWarning')}` : t('settingsSignOutConfirm')}
         confirmLabel={t('settingsSignOut')}
         cancelLabel={t('actionCancel')}
         onConfirm={() => {
@@ -486,6 +490,8 @@ export function SettingsView({ onManageCategories, isOnline = true, pendingChang
                 autoComplete="current-password"
                 value={deletePassword}
                 disabled={deletingAccount}
+                aria-invalid={Boolean(deleteAccountError) || undefined}
+                aria-describedby={deleteAccountError ? 'delete-account-error' : undefined}
                 onChange={(e) => {
                   setDeletePassword(e.target.value);
                   setDeleteAccountError(null);
@@ -493,7 +499,7 @@ export function SettingsView({ onManageCategories, isOnline = true, pendingChang
               />
             </label>
             {deleteAccountError ? (
-              <p className="confirm-dialog__error" role="alert">{deleteAccountError}</p>
+              <p id="delete-account-error" className="confirm-dialog__error" role="alert">{deleteAccountError}</p>
             ) : null}
           </>
         }
@@ -532,6 +538,7 @@ export function SettingsView({ onManageCategories, isOnline = true, pendingChang
             .finally(() => setDeletingAccount(false));
         }}
         onCancel={() => {
+          if (deletingAccount) return;
           setShowDeleteAccountConfirm(false);
           setDeletePassword('');
           setDeleteAccountError(null);

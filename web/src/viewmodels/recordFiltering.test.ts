@@ -371,6 +371,10 @@ describe('search and strict amount contract', () => {
     expect(parseRecordAmount('12.50')).toBe(12.5);
     expect(parseRecordAmount('0')).toBe(0);
     expect(parseRecordAmount('1000000000000000000000000')).toBeNull();
+    expect(parseRecordAmount('1,234.56', 'en')).toBe(1234.56);
+    expect(parseRecordAmount('1.234,56', 'de')).toBe(1234.56);
+    expect(parseRecordAmount('1,234', 'en')).toBe(1234);
+    expect(parseRecordAmount('12.')).toBeNull();
   });
   it('matches trimmed case insensitive substrings of note/category only', () => {
     const params = { expenses: sampleExpenses, typeFilter: 'all' as const, categories };

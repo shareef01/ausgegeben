@@ -1,5 +1,6 @@
 import {
   Fragment,
+  memo,
   useCallback,
   useEffect,
   useId,
@@ -43,7 +44,7 @@ const VIEWPORT_MARGIN = 8;
  * action depends on a hidden gesture. Activation uses `click`, which the browser already
  * withholds after a scroll, so flicking through the list cannot open a transaction.
  */
-export function ActionRow({ children, onEdit, onDuplicate, onDelete, rowLabel }: ActionRowProps) {
+export const ActionRow = memo(function ActionRow({ children, onEdit, onDuplicate, onDelete, rowLabel }: ActionRowProps) {
   const { t } = useTranslation();
   // 'keyboard' puts focus on the first item; a touch or mouse open focuses the menu itself,
   // so no item shows a focus ring the user did not ask for.
@@ -171,7 +172,7 @@ export function ActionRow({ children, onEdit, onDuplicate, onDelete, rowLabel }:
       ) : null}
     </div>
   );
-}
+});
 
 interface MenuItem {
   key: string;

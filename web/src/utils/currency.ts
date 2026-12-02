@@ -176,6 +176,36 @@ export function sanitizeAmountInput(raw: string, locale: Locale = getLocale()): 
   const allowed = raw.replace(/[^\d,.]/g, '');
   if (!allowed) return '';
   const sep = inputDecimalSeparator(locale);
+  const grouping = sep === ',' ? '.' : ',';
+  const lastDot = allowed.lastIndexOf('.');
+  const lastComma = allowed.lastIndexOf(',');
+
+  // Both separators present: treat the later one as decimal if the prefix is well-grouped
+  // (e.g., "1,234.56" in EN or "1.234,56" in DE) so pasted formatted amounts are never
+  // truncated by 1,000x.
+  if (lastDot !== -1 && lastComma !== -1) {
+    const dec = lastDot > lastComma ? '.' : ',';
+    const decIdx = allowed.indexOf(dec);
+    if (decIdx === allowed.lastIndexOf(dec)) {
+      const other = dec === '.' ? ',' : '.';
+      const intCandidate = allowed.slice(0, decIdx);
+      const wellGrouped = other === '.' ? /^\d{1,3}(?:\.\d{3})+$/ : /^\d{1,3}(?:,\d{3})+$/;
+      if (wellGrouped.test(intCandidate)) {
+        const intPart = intCandidate.split(other).join('').replace(/^0+(?=\d)/, '').slice(0, 9);
+        const decPart = allowed.slice(decIdx + 1).replace(/[,.]/g, '').slice(0, 2);
+        return `${intPart || '0'}${sep}${decPart}`;
+      }
+    }
+  } else if (lastDot !== -1 || lastComma !== -1) {
+    const onlySep = lastDot !== -1 ? '.' : ',';
+    const wellGrouped = onlySep === '.' ? /^\d{1,3}(?:\.\d{3})+$/ : /^\d{1,3}(?:,\d{3})+$/;
+    const repeated = allowed.indexOf(onlySep) !== Math.max(lastDot, lastComma);
+    if (wellGrouped.test(allowed) && (repeated || onlySep === grouping)) {
+      const cleaned = allowed.split(onlySep).join('').replace(/^0+(?=\d)/, '');
+      return cleaned.slice(0, 9);
+    }
+  }
+
   const firstSepIdx = allowed.search(/[,.]/);
   if (firstSepIdx === -1) {
     const cleaned = allowed.replace(/^0+(?=\d)/, '');

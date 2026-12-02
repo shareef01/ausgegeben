@@ -5,9 +5,9 @@ import { recurringRepository } from '@/services/recurringRepository';
 import { assertReceiptIdentities, type RecurringBackupSection } from '@/services/recurringBackupSection';
 import {
   collection,
+  deleteField,
   doc,
   getDocFromServer,
-  getDocs,
   getDocsFromServer,
   runTransaction,
   writeBatch,
@@ -18,6 +18,7 @@ import { useAuthStore } from '@/services/authStore';
 import { chunkByBudgetCheck, chunkByCategory } from '@/utils/restoreBatches';
 import { usePreferencesStore } from '@/services/preferencesStore';
 import { sanitizeSyncedPreferences } from '@/services/preferencesSync';
+import { beginCriticalOperation } from '@/services/staleBuild';
 import {
   CATEGORIES_COLLECTION,
   CATEGORY_BUDGETS_COLLECTION,
@@ -41,8 +42,10 @@ import {
   acquireRecoveryLease,
   deleteRestoreOperation,
   getRestoreOperation,
+  restoreFenceUpdatePayload,
   setRestoreOperation,
   verifyAndRenewRecoveryLease,
+  type RestoreFence,
 } from '@/services/restoreOperation';
 
 async function finishRestore(
@@ -311,11 +314,14 @@ export function planReplace(params: {
   const currentCatMap = new Map<string, Category>(currentCategories.map((c) => [c.id, c]));
   const backupCatMap = new Map<string, BackupCategory>(backup.categories.map((c) => [c.id, c]));
 
-  // Check category type compatibility
+  // Check category type compatibility and active migration/deletion state
   for (const c of backup.categories) {
     const existing = currentCatMap.get(c.id);
     if (existing && existing.transactionType !== c.transactionType) {
-      conflicts.push(`CATEGORY_TYPE_CONFLICT: ${c.name} (${existing.transactionType} vs ${c.transactionType})`);
+      conflicts.push(`CATEGORY_TYPE_CONFLICT: ${c.id} (${existing.transactionType} vs ${c.transactionType})`);
+    }
+    if (existing && (existing.migrationState === 'migrating' || existing.deletionState === 'deleting')) {
+      conflicts.push(`CATEGORY_BUSY: ${c.id}`);
     }
   }
 
@@ -427,6 +433,7 @@ export async function executeReplace(
     throw new Error('RESTORE_OPERATION_ALREADY_IN_PROGRESS');
   }
   activeOperationsByUid.add(expectedUid);
+  const releaseCritical = beginCriticalOperation();
 
   const currentTabId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `tab_${Date.now()}_${Math.random()}`;
   let currentPhase: RestorePhase = 'PREPARING';
@@ -434,6 +441,20 @@ export async function executeReplace(
   let fencingToken = 1;
   let snapshotMeta: SnapshotMeta | undefined = undefined;
   let initialCreatedAt = Date.now();
+  let preparingWritten = false;
+  let lastOpUpdatedAt = 0;
+  const nextOpUpdatedAt = () => {
+    const candidate = Math.max(Date.now(), lastOpUpdatedAt + 1);
+    lastOpUpdatedAt = candidate;
+    return candidate;
+  };
+  const makeFence = (step: string, batchIndex?: number): RestoreFence => ({
+    holderId: currentTabId,
+    fencingToken,
+    nextUpdatedAt: nextOpUpdatedAt,
+    step,
+    batchIndex,
+  });
 
   try {
     // 2. Atomic lease acquisition & durable state check via Firestore transaction
@@ -446,6 +467,7 @@ export async function executeReplace(
     fencingToken = lease.fencingToken;
     operationId = lease.operationId;
     const existingOp = lease.existingOp;
+    lastOpUpdatedAt = existingOp?.updatedAt ?? 0;
     initialCreatedAt = isResume && existingOp ? existingOp.createdAt : Date.now();
 
     if (!isResume && existingOp && (existingOp.phase === 'COMPLETED' || existingOp.phase === 'ROLLED_BACK')) {
@@ -487,6 +509,14 @@ export async function executeReplace(
           transactionType: (data.transactionType as TransactionType) || 'expense',
           sortOrder: Number(data.sortOrder) || 0,
           updatedAt: Number(data.updatedAt) || undefined,
+          migrationState: data.migrationState === 'migrating' ? 'migrating' : undefined,
+          pendingTransactionType:
+            data.pendingTransactionType === 'expense' ||
+            data.pendingTransactionType === 'income' ||
+            data.pendingTransactionType === 'transfer'
+              ? data.pendingTransactionType
+              : undefined,
+          deletionState: data.deletionState === 'deleting' ? 'deleting' : undefined,
         };
       });
 
@@ -521,7 +551,7 @@ export async function executeReplace(
       backupFingerprint: fingerprint,
       phase: 'PREPARING',
       createdAt: isResume && existingOp ? existingOp.createdAt : Date.now(),
-      updatedAt: Date.now(),
+      updatedAt: nextOpUpdatedAt(),
       plannedCounts: plan.counts,
       initiatorPlatform: 'web',
       // Carry the existing snapshot through the PREPARING rewrite: setRestoreOperation
@@ -535,14 +565,30 @@ export async function executeReplace(
       },
     };
     await setRestoreOperation(expectedUid, initialOp);
+    preparingWritten = true;
 
-    // 6. Create Safety Snapshot (only if not already created on prior run)
+    // 6. Create Safety Snapshot (only if not already created on prior run).
+    // Filter out inert legacy rows that lack valid restorable fields (AUS-A11):
+    // they stay in plan.expenseIdsToDelete, but storing amount=0/dateMillis=0/blank
+    // categoryId in the safety snapshot would crash rollback with SNAPSHOT_INVALID
+    // or PERMISSION_DENIED.
+    const restorableExpenses = currentExpenses.filter(
+      (e) =>
+        Number.isFinite(e.amount) &&
+        e.amount > 0 &&
+        e.amount < 1_000_000_000 &&
+        Number.isFinite(e.dateMillis) &&
+        e.dateMillis >= 946684800000 &&
+        e.dateMillis < 4102444800000 &&
+        e.categoryId.trim().length > 0 &&
+        e.categoryId.length < 64,
+    );
     snapshotMeta = isResume && existingOp?.snapshotMeta ? existingOp.snapshotMeta : undefined;
     if (!snapshotMeta) {
       snapshotMeta = await createSafetySnapshot(
         expectedUid,
         operationId,
-        currentExpenses,
+        restorableExpenses,
         currentCategories,
         currentPrefs,
         await categoryBudgetRepository.getAll(expectedUid),
@@ -560,7 +606,7 @@ export async function executeReplace(
     await setRestoreOperation(expectedUid, {
       ...initialOp,
       phase: 'SNAPSHOT_READY',
-      updatedAt: Date.now(),
+      updatedAt: nextOpUpdatedAt(),
       snapshotMeta,
       progress: {
         leaseHolder: currentTabId,
@@ -574,7 +620,7 @@ export async function executeReplace(
     await setRestoreOperation(expectedUid, {
       ...initialOp,
       phase: 'APPLYING',
-      updatedAt: Date.now(),
+      updatedAt: nextOpUpdatedAt(),
       snapshotMeta,
       progress: {
         leaseHolder: currentTabId,
@@ -613,15 +659,10 @@ export async function executeReplace(
           { merge: true },
         );
       }
-      batch.update(doc(db, 'users', expectedUid, META_COLLECTION, RESTORE_OPERATION_DOC), {
-        updatedAt: Date.now(),
-        'progress.fencingToken': fencingToken,
-        'progress.leaseHolder': currentTabId,
-        'progress.leaseExpiresAt': Date.now() + RECOVERY_LEASE_DURATION_MS,
-        'progress.lastBatchCommittedAt': Date.now(),
-        'progress.batchIndex': categoryBatchIndex,
-        'progress.step': 'categories',
-      });
+      batch.update(
+        doc(db, 'users', expectedUid, META_COLLECTION, RESTORE_OPERATION_DOC),
+        restoreFenceUpdatePayload(makeFence('categories', categoryBatchIndex)),
+      );
       await batch.commit();
       categoryBatchIndex++;
 
@@ -649,19 +690,15 @@ export async function executeReplace(
             note: e.note.slice(0, 2000),
             transactionType: e.transactionType,
             id: e.id,
+            deleted: deleteField(),
           },
         })),
         {
           patchBatch: (batch) =>
-            batch.update(doc(db, 'users', expectedUid, META_COLLECTION, RESTORE_OPERATION_DOC), {
-              updatedAt: Date.now(),
-              'progress.fencingToken': fencingToken,
-              'progress.leaseHolder': currentTabId,
-              'progress.leaseExpiresAt': Date.now() + RECOVERY_LEASE_DURATION_MS,
-              'progress.lastBatchCommittedAt': Date.now(),
-              'progress.batchIndex': batchIndex,
-              'progress.step': 'expenses_upsert',
-            }),
+            batch.update(
+              doc(db, 'users', expectedUid, META_COLLECTION, RESTORE_OPERATION_DOC),
+              restoreFenceUpdatePayload(makeFence('expenses_upsert', batchIndex)),
+            ),
         },
       );
       expenseUpsertBatchIndex++;
@@ -681,15 +718,10 @@ export async function executeReplace(
         const ref = doc(db, 'users', expectedUid, EXPENSES_COLLECTION, id);
         batch.delete(ref);
       }
-      batch.update(doc(db, 'users', expectedUid, META_COLLECTION, RESTORE_OPERATION_DOC), {
-        updatedAt: Date.now(),
-        'progress.fencingToken': fencingToken,
-        'progress.leaseHolder': currentTabId,
-        'progress.leaseExpiresAt': Date.now() + RECOVERY_LEASE_DURATION_MS,
-        'progress.lastBatchCommittedAt': Date.now(),
-        'progress.batchIndex': expenseDeleteBatchIndex,
-        'progress.step': 'expenses_delete',
-      });
+      batch.update(
+        doc(db, 'users', expectedUid, META_COLLECTION, RESTORE_OPERATION_DOC),
+        restoreFenceUpdatePayload(makeFence('expenses_delete', expenseDeleteBatchIndex)),
+      );
       await batch.commit();
       expenseDeleteBatchIndex++;
 
@@ -698,8 +730,12 @@ export async function executeReplace(
       }
     }
 
-    if (backup.schemaVersion >= 2) await replaceBudgetCollection(expectedUid, backup.categoryBudgets ?? []);
-    if (backup.schemaVersion === 3 && backup.recurring) await replaceRecurringCollection(expectedUid, backup.recurring);
+    if (backup.schemaVersion >= 2) {
+      await replaceBudgetCollection(expectedUid, backup.categoryBudgets ?? [], makeFence('budgets'));
+    }
+    if (backup.schemaVersion === 3 && backup.recurring) {
+      await replaceRecurringCollection(expectedUid, backup.recurring, makeFence('recurring'));
+    }
 
     // 12. Apply preferences
     await verifyAndRenewRecoveryLease(db, expectedUid, currentTabId, fencingToken);
@@ -711,7 +747,7 @@ export async function executeReplace(
     await setRestoreOperation(expectedUid, {
       ...initialOp,
       phase: 'VERIFYING',
-      updatedAt: Date.now(),
+      updatedAt: nextOpUpdatedAt(),
       snapshotMeta,
       progress: {
         leaseHolder: currentTabId,
@@ -764,7 +800,7 @@ export async function executeReplace(
     const committedPreferences = await finishRestore(db, expectedUid, {
       ...compBase,
       phase: 'COMPLETED',
-      updatedAt: Date.now(),
+      updatedAt: nextOpUpdatedAt(),
       snapshotMeta,
       // Terminal writes keep the lease progress: the rules fence terminal transitions
       // while a lease is active, and a stripped progress map would both fail the fence
@@ -791,10 +827,10 @@ export async function executeReplace(
     };
   } catch (err: unknown) {
     const errorMsg = err instanceof Error ? err.message : String(err);
-    // Once a snapshot exists (created this run, or carried over by a resume) a failure
-    // still in PREPARING must be journaled too: otherwise the operation sits in
-    // PREPARING behind this dead holder's lease and the next resume is refused.
-    if (currentPhase !== 'COMPLETED' && (currentPhase !== 'PREPARING' || snapshotMeta)) {
+    // Once PREPARING has been written (or a snapshot exists), any failure before COMPLETED
+    // must journal FAILED_RECOVERABLE with leaseExpiresAt: 0 so the 60s lease is released
+    // immediately instead of stranding retries (N-04).
+    if (currentPhase !== 'COMPLETED' && (preparingWritten || currentPhase !== 'PREPARING' || snapshotMeta)) {
       // Mark as FAILED_RECOVERABLE
       try {
         await setRestoreOperation(expectedUid, {
@@ -804,7 +840,7 @@ export async function executeReplace(
           backupFingerprint: await computeBackupFingerprint(backup),
           phase: 'FAILED_RECOVERABLE',
           createdAt: initialCreatedAt,
-          updatedAt: Date.now(),
+          updatedAt: nextOpUpdatedAt(),
           ...(snapshotMeta ? { snapshotMeta } : {}),
           error: errorMsg.slice(0, 500),
           failedFromPhase: currentPhase,
@@ -821,6 +857,7 @@ export async function executeReplace(
     }
     throw err;
   } finally {
+    releaseCritical();
     activeOperationsByUid.delete(expectedUid);
   }
 }
@@ -873,14 +910,27 @@ export async function rollbackReplace(
   }
   const { fencingToken } = await acquireRecoveryLease(db, expectedUid, currentTabId, true);
   activeOperationsByUid.add(expectedUid);
+  const releaseCritical = beginCriticalOperation();
   let rollbackCommitted = false;
+  let lastOpUpdatedAt = operation.updatedAt ?? 0;
+  const nextOpUpdatedAt = () => {
+    const candidate = Math.max(Date.now(), lastOpUpdatedAt + 1);
+    lastOpUpdatedAt = candidate;
+    return candidate;
+  };
+  const makeFence = (step: string): RestoreFence => ({
+    holderId: currentTabId,
+    fencingToken,
+    nextUpdatedAt: nextOpUpdatedAt,
+    step,
+  });
 
   try {
     // 1. Mark journal: ROLLING_BACK
     await setRestoreOperation(expectedUid, {
       ...operation,
       phase: 'ROLLING_BACK',
-      updatedAt: Date.now(),
+      updatedAt: nextOpUpdatedAt(),
       progress: {
         leaseHolder: currentTabId,
         leaseExpiresAt: Date.now() + RECOVERY_LEASE_DURATION_MS,
@@ -917,14 +967,10 @@ export async function rollbackReplace(
           id: c.id,
         }, { merge: true });
       }
-      batch.update(doc(db, 'users', expectedUid, META_COLLECTION, RESTORE_OPERATION_DOC), {
-        updatedAt: Date.now(),
-        'progress.fencingToken': fencingToken,
-        'progress.leaseHolder': currentTabId,
-        'progress.leaseExpiresAt': Date.now() + RECOVERY_LEASE_DURATION_MS,
-        'progress.lastBatchCommittedAt': Date.now(),
-        'progress.step': 'rollback_categories',
-      });
+      batch.update(
+        doc(db, 'users', expectedUid, META_COLLECTION, RESTORE_OPERATION_DOC),
+        restoreFenceUpdatePayload(makeFence('rollback_categories')),
+      );
       await batch.commit();
     }
 
@@ -935,16 +981,21 @@ export async function rollbackReplace(
     // (decrementing those counters), which unblocks 2b. Snapshot templates reference
     // snapshot categories, restored in step 2.
     if (snapshot.recurringTemplates) {
-      await replaceRecurringCollection(expectedUid, {
-        templates: snapshot.recurringTemplates,
-        receipts: snapshot.recurringReceipts ?? [],
-      });
+      await replaceRecurringCollection(
+        expectedUid,
+        {
+          templates: snapshot.recurringTemplates,
+          receipts: snapshot.recurringReceipts ?? [],
+        },
+        makeFence('rollback_recurring'),
+        true,
+      );
     }
 
     // 2b. Delete extra categories that were NOT in the snapshot
     await verifyAndRenewRecoveryLease(db, expectedUid, currentTabId, fencingToken);
     const snapshotCategoryIds = new Set(snapshot.categories.map((c) => c.id));
-    const currentCatSnap = await getDocs(collection(db, 'users', expectedUid, CATEGORIES_COLLECTION));
+    const currentCatSnap = await getDocsFromServer(collection(db, 'users', expectedUid, CATEGORIES_COLLECTION));
     const extraCategoryIds = currentCatSnap.docs
       .filter((d) => !snapshotCategoryIds.has(d.id))
       .map((d) => d.id);
@@ -967,14 +1018,10 @@ export async function rollbackReplace(
           { merge: true },
         );
       }
-      batch.update(doc(db, 'users', expectedUid, META_COLLECTION, RESTORE_OPERATION_DOC), {
-        updatedAt: Date.now(),
-        'progress.fencingToken': fencingToken,
-        'progress.leaseHolder': currentTabId,
-        'progress.leaseExpiresAt': Date.now() + RECOVERY_LEASE_DURATION_MS,
-        'progress.lastBatchCommittedAt': Date.now(),
-        'progress.step': 'rollback_stage_category_deletions',
-      });
+      batch.update(
+        doc(db, 'users', expectedUid, META_COLLECTION, RESTORE_OPERATION_DOC),
+        restoreFenceUpdatePayload(makeFence('rollback_stage_category_deletions')),
+      );
       await batch.commit();
     }
 
@@ -992,14 +1039,10 @@ export async function rollbackReplace(
         batch.delete(doc(db, 'users', expectedUid, CATEGORY_BUDGETS_COLLECTION, id));
         batch.delete(doc(db, 'users', expectedUid, CATEGORIES_COLLECTION, id));
       }
-      batch.update(doc(db, 'users', expectedUid, META_COLLECTION, RESTORE_OPERATION_DOC), {
-        updatedAt: Date.now(),
-        'progress.fencingToken': fencingToken,
-        'progress.leaseHolder': currentTabId,
-        'progress.leaseExpiresAt': Date.now() + RECOVERY_LEASE_DURATION_MS,
-        'progress.lastBatchCommittedAt': Date.now(),
-        'progress.step': 'rollback_delete_categories',
-      });
+      batch.update(
+        doc(db, 'users', expectedUid, META_COLLECTION, RESTORE_OPERATION_DOC),
+        restoreFenceUpdatePayload(makeFence('rollback_delete_categories')),
+      );
       await batch.commit();
     }
 
@@ -1037,21 +1080,17 @@ export async function rollbackReplace(
         {
           merge: false,
           patchBatch: (batch) =>
-            batch.update(doc(db, 'users', expectedUid, META_COLLECTION, RESTORE_OPERATION_DOC), {
-              updatedAt: Date.now(),
-              'progress.fencingToken': fencingToken,
-              'progress.leaseHolder': currentTabId,
-              'progress.leaseExpiresAt': Date.now() + RECOVERY_LEASE_DURATION_MS,
-              'progress.lastBatchCommittedAt': Date.now(),
-              'progress.step': 'rollback_expenses',
-            }),
+            batch.update(
+              doc(db, 'users', expectedUid, META_COLLECTION, RESTORE_OPERATION_DOC),
+              restoreFenceUpdatePayload(makeFence('rollback_expenses')),
+            ),
         },
       );
     }
 
-    // 4. Query current expenses and delete any that were NOT in the snapshot
+    // 4. Query current expenses from server and delete any that were NOT in the snapshot
     await verifyAndRenewRecoveryLease(db, expectedUid, currentTabId, fencingToken);
-    const currentExpSnap = await getDocs(collection(db, 'users', expectedUid, EXPENSES_COLLECTION));
+    const currentExpSnap = await getDocsFromServer(collection(db, 'users', expectedUid, EXPENSES_COLLECTION));
     const extraExpenseIds = currentExpSnap.docs
       .filter((d) => !snapshotExpenseIds.has(d.id))
       .map((d) => d.id);
@@ -1063,18 +1102,16 @@ export async function rollbackReplace(
         const ref = doc(db, 'users', expectedUid, EXPENSES_COLLECTION, id);
         batch.delete(ref);
       }
-      batch.update(doc(db, 'users', expectedUid, META_COLLECTION, RESTORE_OPERATION_DOC), {
-        updatedAt: Date.now(),
-        'progress.fencingToken': fencingToken,
-        'progress.leaseHolder': currentTabId,
-        'progress.leaseExpiresAt': Date.now() + RECOVERY_LEASE_DURATION_MS,
-        'progress.lastBatchCommittedAt': Date.now(),
-        'progress.step': 'rollback_delete_expenses',
-      });
+      batch.update(
+        doc(db, 'users', expectedUid, META_COLLECTION, RESTORE_OPERATION_DOC),
+        restoreFenceUpdatePayload(makeFence('rollback_delete_expenses')),
+      );
       await batch.commit();
     }
 
-    if (snapshot.categoryBudgets) await replaceBudgetCollection(expectedUid, snapshot.categoryBudgets);
+    if (snapshot.categoryBudgets) {
+      await replaceBudgetCollection(expectedUid, snapshot.categoryBudgets, makeFence('rollback_budgets'));
+    }
 
     // Restore the preference document and advance the journal atomically.
     const { progress: _rollProg, ...rollBase } = operation;
@@ -1082,7 +1119,7 @@ export async function rollbackReplace(
     const restoredPrefs = await finishRestore(db, expectedUid, {
       ...rollBase,
       phase: 'ROLLED_BACK',
-      updatedAt: Date.now(),
+      updatedAt: nextOpUpdatedAt(),
       // Keep the lease progress on the terminal write: the rules fence terminal
       // transitions while a lease is active (see executeReplace).
       progress: {
@@ -1104,20 +1141,25 @@ export async function rollbackReplace(
   } catch (err: unknown) {
     if (rollbackCommitted) throw err;
     const errorMsg = err instanceof Error ? err.message : String(err);
-    await setRestoreOperation(expectedUid, {
-      ...operation,
-      phase: 'FAILED_RECOVERABLE',
-      updatedAt: Date.now(),
-      error: `Rollback failed: ${errorMsg}`.slice(0, 500),
-      failedFromPhase: 'ROLLING_BACK',
-      progress: {
-        leaseHolder: currentTabId,
-        leaseExpiresAt: 0,
-        fencingToken,
-      },
-    });
+    try {
+      await setRestoreOperation(expectedUid, {
+        ...operation,
+        phase: 'FAILED_RECOVERABLE',
+        updatedAt: nextOpUpdatedAt(),
+        error: `Rollback failed: ${errorMsg}`.slice(0, 500),
+        failedFromPhase: 'ROLLING_BACK',
+        progress: {
+          leaseHolder: currentTabId,
+          leaseExpiresAt: 0,
+          fencingToken,
+        },
+      });
+    } catch (err2) {
+      console.error('Failed to record FAILED_RECOVERABLE phase during rollback:', err2);
+    }
     throw err;
   } finally {
+    releaseCritical();
     activeOperationsByUid.delete(expectedUid);
   }
 }
@@ -1130,25 +1172,37 @@ export async function dismissCompletedOperation(userId: string): Promise<void> {
   await deleteSafetySnapshot(userId);
 }
 
-async function replaceBudgetCollection(uid: string, budgets: CategoryBudget[]) {
+async function replaceBudgetCollection(uid: string, budgets: CategoryBudget[], fence: RestoreFence) {
   const current = await categoryBudgetRepository.getAll(uid);
   const desired = new Set(budgets.map(b => b.categoryId));
   for (const budget of current) if (!desired.has(budget.categoryId)) {
-    await categoryBudgetRepository.restore(uid, null, budget.categoryId);
+    await categoryBudgetRepository.restore(uid, null, budget.categoryId, fence);
   }
   for (const budget of budgets) {
-    await categoryBudgetRepository.restore(uid, budget, budget.categoryId);
+    await categoryBudgetRepository.restore(uid, budget, budget.categoryId, fence);
   }
 }
 
-async function replaceRecurringCollection(uid: string, section: RecurringBackupSection) {
+async function replaceRecurringCollection(
+  uid: string,
+  section: RecurringBackupSection,
+  fence: RestoreFence,
+  deleteExtraReceipts = false,
+) {
   const current = await recurringRepository.getAll(uid);
   const desired = new Set(section.templates.map(t => t.id));
   for (const t of current) if (!desired.has(t.id)) {
-    await recurringRepository.restoreTemplate(uid, null, t.id);
+    await recurringRepository.restoreTemplate(uid, null, t.id, fence);
   }
   for (const t of section.templates) {
-    await recurringRepository.restoreTemplate(uid, t, t.id);
+    await recurringRepository.restoreTemplate(uid, t, t.id, fence);
   }
-  await recurringRepository.restoreReceipts(uid, section.receipts);
+  await recurringRepository.restoreReceipts(uid, section.receipts, fence);
+  if (deleteExtraReceipts) {
+    await recurringRepository.deleteExtraReceipts(
+      uid,
+      new Set(section.receipts.map((r) => r.id)),
+      fence,
+    );
+  }
 }

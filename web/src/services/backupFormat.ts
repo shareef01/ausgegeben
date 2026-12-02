@@ -238,6 +238,18 @@ export function createBackup(params: {
   return backup;
 }
 
+function isValidFirestoreDocId(value: unknown, maxLen: number): value is string {
+  return (
+    typeof value === 'string' &&
+    value.trim().length > 0 &&
+    value.length <= maxLen &&
+    !value.includes('/') &&
+    value !== '.' &&
+    value !== '..' &&
+    !/^__.*__$/.test(value)
+  );
+}
+
 /**
  * Validates untrusted imported JSON before any Firestore operations are initiated.
  * Rejects invalid format, schema mismatch, unauthorized top-level fields, non-finite amounts,
@@ -335,7 +347,7 @@ export function validateBackup(data: unknown): ValidationResult {
         return;
       }
       const c = cat as Record<string, unknown>;
-      if (typeof c.id !== 'string' || c.id.trim().length === 0 || c.id.length >= 64 || c.id.includes('/')) {
+      if (!isValidFirestoreDocId(c.id, 63)) {
         errors.push(`Category at index ${index} has missing or invalid id`);
       } else {
         if (categoryIds.has(c.id)) {
@@ -395,7 +407,7 @@ export function validateBackup(data: unknown): ValidationResult {
         return;
       }
       const e = exp as Record<string, unknown>;
-      if (typeof e.id !== 'string' || e.id.trim().length === 0 || e.id.length > 64 || e.id.includes('/')) {
+      if (!isValidFirestoreDocId(e.id, 64)) {
         errors.push(`Expense at index ${index} has missing or invalid id`);
       } else {
         if (expenseIds.has(e.id)) {
@@ -415,7 +427,7 @@ export function validateBackup(data: unknown): ValidationResult {
         // Enforce cent precision (max 2 decimal places)
         const inCents = e.amount * 100;
         if (Math.abs(inCents - Math.round(inCents)) > 1e-4) {
-          errors.push(`Expense at index ${index} has sub-cent precision: ${e.amount}`);
+          errors.push(`Expense at index ${index} has sub-cent precision`);
         }
       }
 

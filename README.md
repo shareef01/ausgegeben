@@ -66,7 +66,7 @@ I built Ausgegeben because I wanted a fast, private, and distraction-free tool t
 | **Android Client** | Kotlin, Jetpack Compose, Material 3, Hilt, WorkManager, DataStore | Modern declarative UI, single-activity architecture, offline persistence, and signed release builds. |
 | **Web Client** | React 19, TypeScript, Vite, Zustand | Responsive PWA from phone to wide desktop, custom accessible UI components, and fast cold-start performance. |
 | **Backend & Sync** | Firebase Authentication, Cloud Firestore | Serverless Spark architecture; isolated per-user document trees secured by fine-grained Firestore security rules. |
-| **Shared Contracts** | Cross-platform JSON test fixtures | Shared mathematical parity suites (`testdata/money-parity.json`) verify identical rounding and validation logic across Kotlin and TypeScript. |
+| **Shared Contracts** | Cross-platform JSON test fixtures | Shared mathematical parity suites (`testdata/money-parity.json`, `testdata/financial-parity.json`, `testdata/budget-spend-parity.json`) verify identical parsing, rounding, aggregation, and budget progress across Kotlin and TypeScript. |
 | **CI / CD** | GitHub Actions | Automated linting, unit tests, CSS token validation, Android compilation, and release packaging pinned by commit SHAs. Web-only and docs-only pull requests skip the Android build and emulator tests; every tagged release re-runs all of them. |
 
 ---
@@ -91,13 +91,14 @@ I built Ausgegeben because I wanted a fast, private, and distraction-free tool t
 │  users/{uid}/recurringOccurrences                            │
 │  users/{uid}/settings/preferences                            │
 │  users/{uid}/restoreSnapshot                                 │
+│  users/{uid}/meta/* (dedupe, restoreOperation, accountDeletion) │
 └──────────────────────────────────────────────────────────────┘
 ```
 
 1. **User Data Isolation:** Every authenticated user writes exclusively within `users/{uid}/*`. Firestore security rules reject any read or write attempted outside the caller's verified UID.
-2. **Local Cache First:** Both clients can queue offline saves through the Firestore cache. Web Record shows when changes are waiting to sync. Keep a memory-only browser tab open until they sync.
-3. **Idempotent Recurring Engine:** Recurring transaction instances are keyed by canonical hash receipts (`uuid_yyyy-mm-dd`). Even if network sync stutters or multiple tabs run simultaneously, an occurrence is materialized at most once.
-4. **Disaster Recovery:** A full JSON export includes expenses, categories, recurring templates, and preferences. During a restore, the client creates a reversible pre-restore safety snapshot before applying new records in budgeted batches.
+2. **Local Cache First:** Both clients can queue offline saves through the Firestore cache. Web Record marks rows with pending writes until the server acknowledges them, and PWA updates prompt before reloading so active restores, sign-out, account deletion, or unsaved drafts are never interrupted. Keep a memory-only browser tab open until pending writes sync.
+3. **Idempotent Recurring Engine:** Recurring transaction instances are keyed by deterministic SHA-256 receipts derived from `templateId + "\n" + scheduledDate`. Even if network sync stutters or multiple tabs run simultaneously, an occurrence is materialized at most once.
+4. **Disaster Recovery:** A full JSON export (schema v3) includes expenses, categories, category budgets, recurring templates/receipts, and preferences. During a replace restore, the client acquires a fenced `meta/restoreOperation` lease and creates a reversible pre-restore safety snapshot before applying records in budgeted batches.
 
 ---
 

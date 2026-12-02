@@ -97,9 +97,15 @@ class AppRepository @Inject constructor(
                 u: String,
                 budgets: List<com.aus.ausgegeben.data.entity.CategoryBudget>,
                 replace: Boolean,
-            ) = this@AppRepository.applyBudgetCollection(u, budgets, replace)
-            override suspend fun applyRecurringCollection(u: String, section: RecurringBackupSection, replace: Boolean) =
-                this@AppRepository.applyRecurringCollection(u, section, replace)
+                fenceUpdate: (() -> Map<String, Any>)?,
+            ) = this@AppRepository.applyBudgetCollection(u, budgets, replace, fenceUpdate)
+            override suspend fun applyRecurringCollection(
+                u: String,
+                section: RecurringBackupSection,
+                replace: Boolean,
+                fenceUpdate: (() -> Map<String, Any>)?,
+                deleteExtraReceipts: Boolean,
+            ) = this@AppRepository.applyRecurringCollection(u, section, replace, fenceUpdate, deleteExtraReceipts)
         },
         preferenceManager,
     )
@@ -259,9 +265,24 @@ class AppRepository @Inject constructor(
      * A failure is returned separately from cloud/Auth deletion so the UI can truthfully
      * report that the account is gone while local financial cache removal is unconfirmed.
      */
-    override suspend fun clearAccountLocalState(): Result<Unit> = runSuspendCatching {
-        preferenceManager.clearAccountLocalState()
-        firestoreClient.clearOfflineCache()
+    override suspend fun clearAccountLocalState(): Result<Unit> {
+        var firstFailure: Throwable? = null
+        val previousUid = uid()
+        runSuspendCatching {
+            com.aus.ausgegeben.notification.ReminderScheduler.cancel(appContext)
+        }.onFailure { if (firstFailure == null) firstFailure = it }
+        if (previousUid != null) {
+            runSuspendCatching {
+                recurringRepository.clearIssuesForOwner(previousUid)
+            }.onFailure { if (firstFailure == null) firstFailure = it }
+        }
+        runSuspendCatching {
+            preferenceManager.clearAccountLocalState()
+        }.onFailure { if (firstFailure == null) firstFailure = it }
+        runSuspendCatching {
+            firestoreClient.clearOfflineCache()
+        }.onFailure { if (firstFailure == null) firstFailure = it }
+        return firstFailure?.let { Result.failure(it) } ?: Result.success(Unit)
     }
 
     suspend fun ensureSeeded() {
@@ -550,8 +571,10 @@ class AppRepository @Inject constructor(
         // Serialize competing devices. A stale client may join the same migration,
         // but it cannot replace it with a different target or stage from an old type.
         firestore.runTransaction { transaction ->
-            val latest = categoryFromDoc(transaction.get(ref))
+            val snap = transaction.get(ref)
+            val latest = categoryFromDoc(snap)
                 ?: throw IllegalStateException("CATEGORY_NOT_FOUND")
+            check((snap.getLong("recurringTemplateCount") ?: 0L) == 0L) { "CATEGORY_HAS_RECURRING" }
             val latestTarget = latest.pendingTransactionType
                 .takeIf { latest.migrationState == CATEGORY_MIGRATION_STATE }
             when {
@@ -570,6 +593,14 @@ class AppRepository @Inject constructor(
         }
 
         updateExpenseTypesForCategory(desired.id, targetType).getOrThrow()
+
+        // Authoritative server re-verification (AUS-A05): confirm no linked row still
+        // holds the old transactionType before publishing the migrated category type.
+        val remainingOldType = expenseDocsForCategory(u, desired.id)
+            .count { it.getString("transactionType") != targetType }
+        if (remainingOldType > 0) {
+            throw IllegalStateException("CATEGORY_TYPE_MIGRATION_INCOMPLETE:$remainingOldType")
+        }
 
         val finalized = categoryPayload(
             desired.copy(
@@ -649,21 +680,32 @@ class AppRepository @Inject constructor(
 
     // ── Expenses ──
 
-    private suspend fun applyBudgetCollection(u: String, budgets: List<com.aus.ausgegeben.data.entity.CategoryBudget>, replace: Boolean) {
+    private suspend fun applyBudgetCollection(
+        u: String,
+        budgets: List<com.aus.ausgegeben.data.entity.CategoryBudget>,
+        replace: Boolean,
+        fenceUpdate: (() -> Map<String, Any>)? = null,
+    ) {
         check(uid() == u) { "AUTH_ACCOUNT_CHANGED" }
         if (replace) {
             val ids = budgets.map { it.categoryId }.toSet()
             for (budget in getCategoryBudgets(u).filter { it.categoryId !in ids }) {
                 check(uid() == u) { "AUTH_ACCOUNT_CHANGED" }
-                commitCategoryBudget(u, budget.categoryId, null, null, checkRevision = false)
+                commitCategoryBudget(u, budget.categoryId, null, null, checkRevision = false, fenceUpdate = fenceUpdate)
             }
         }
         for (budget in budgets) {
-            commitCategoryBudget(u, budget.categoryId, budget, null, checkRevision = false)
+            commitCategoryBudget(u, budget.categoryId, budget, null, checkRevision = false, fenceUpdate = fenceUpdate)
         }
     }
 
-    private suspend fun applyRecurringCollection(u: String, section: RecurringBackupSection, replace: Boolean) {
+    private suspend fun applyRecurringCollection(
+        u: String,
+        section: RecurringBackupSection,
+        replace: Boolean,
+        fenceUpdate: (() -> Map<String, Any>)? = null,
+        deleteExtraReceipts: Boolean = false,
+    ) {
         check(uid() == u) { "AUTH_ACCOUNT_CHANGED" }
         if (replace) {
             val current = recurringRepository.getAll(u)
@@ -671,15 +713,22 @@ class AppRepository @Inject constructor(
             for (t in current) {
                 if (t.id !in desired) {
                     check(uid() == u) { "AUTH_ACCOUNT_CHANGED" }
-                    recurringRepository.restoreTemplate(u, null, t.id)
+                    recurringRepository.restoreTemplate(u, null, t.id, fenceUpdate)
                 }
             }
         }
         for (t in section.templates) {
             check(uid() == u) { "AUTH_ACCOUNT_CHANGED" }
-            recurringRepository.restoreTemplate(u, t, t.id)
+            recurringRepository.restoreTemplate(u, t, t.id, fenceUpdate)
         }
-        recurringRepository.restoreReceipts(u, section.receipts)
+        recurringRepository.restoreReceipts(u, section.receipts, fenceUpdate)
+        if (deleteExtraReceipts && fenceUpdate != null) {
+            recurringRepository.deleteExtraReceipts(
+                u,
+                section.receipts.map { it.id }.toSet(),
+                fenceUpdate,
+            )
+        }
     }
 
     /**
@@ -761,6 +810,7 @@ class AppRepository @Inject constructor(
     private suspend fun commitCategoryBudget(
         u: String, categoryId: String,
         budget: com.aus.ausgegeben.data.entity.CategoryBudget?, expectedAt: Long?, checkRevision: Boolean,
+        fenceUpdate: (() -> Map<String, Any>)? = null,
     ) {
         check(uid() == u) { "AUTH_ACCOUNT_CHANGED" }
         require(budget == null || (budget.valid() && budget.categoryId == categoryId)) { "INVALID_BUDGET" }
@@ -773,6 +823,7 @@ class AppRepository @Inject constructor(
             if (checkRevision) check(revision == expectedAt) { "BUDGET_CONFLICT" }
             if (budget == null) tx.delete(ref)
             else tx.set(ref, budget.copy(updatedAt = maxOf(System.currentTimeMillis(), (revision ?: 0) + 1)).payload())
+            fenceUpdate?.let { tx.update(restoreOpDoc(u), it()) }
             Unit
         }.await()
     }
@@ -844,8 +895,18 @@ class AppRepository @Inject constructor(
             val snap = restoreOpDoc(u).get().await()
             if (!snap.exists()) return false
             val phaseStr = snap.getString("phase") ?: return false
-            phaseStr == ReplacePlanner.RestorePhase.APPLYING.name ||
+            val active = phaseStr == ReplacePlanner.RestorePhase.PREPARING.name ||
+                phaseStr == ReplacePlanner.RestorePhase.SNAPSHOT_READY.name ||
+                phaseStr == ReplacePlanner.RestorePhase.APPLYING.name ||
+                phaseStr == ReplacePlanner.RestorePhase.VERIFYING.name ||
                 phaseStr == ReplacePlanner.RestorePhase.ROLLING_BACK.name
+            if (!active) return false
+            val progress = snap.get("progress") as? Map<*, *>
+            val expiresAt = (progress?.get("leaseExpiresAt") as? Number)?.toLong() ?: 0L
+            if (expiresAt > 0L && expiresAt < System.currentTimeMillis()) return false
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (_: Exception) {
             false
         }
@@ -893,13 +954,17 @@ class AppRepository @Inject constructor(
                         id
                     }
                 }.await()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (txEx: Exception) {
-                // If transaction fails (e.g. offline / network unavailable), fall back to setDoc check-and-set
-                val existingDoc = try { ref.get().await() } catch (_: Exception) { null }
+                val fsCode = (txEx as? FirebaseFirestoreException)?.code
+                val transient = fsCode == FirebaseFirestoreException.Code.UNAVAILABLE ||
+                    fsCode == FirebaseFirestoreException.Code.DEADLINE_EXCEEDED
+                if (!transient) throw txEx
+                // If transaction fails due to offline/transient connectivity, fall back to setDoc check-and-set
+                val existingDoc = try { ref.get().await() } catch (c: CancellationException) { throw c } catch (_: Exception) { null }
                 if (existingDoc == null || !existingDoc.exists()) {
-                    // Known unreachable: the acknowledgement cannot arrive, so don't wait for it.
-                    val unreachable = (txEx as? FirebaseFirestoreException)?.code ==
-                        FirebaseFirestoreException.Code.UNAVAILABLE
+                    val unreachable = fsCode == FirebaseFirestoreException.Code.UNAVAILABLE
                     submitExpenseWrite(u) { ref.set(payload) }
                         .awaitOrQueue(if (unreachable) 0L else QUEUED_WRITE_GRACE_MS)
                 }
@@ -1214,10 +1279,12 @@ class AppRepository @Inject constructor(
             val u = uid() ?: throw IllegalStateException("Not signed in")
             val docs = expenseDocsForCategory(u, categoryId)
             var unfixable = 0
-            val now = System.currentTimeMillis()
+            // Coerce legacy numeric categoryId to canonical string id (AUS-A11) and omit
+            // updatedAt (web parity) so rows with slightly skewed future timestamps are
+            // preserved under monotonicallyIncreasingUpdatedAt().
             val updateMap = mapOf(
+                "categoryId" to categoryId,
                 "transactionType" to transactionType,
-                "updatedAt" to now,
                 "idempotencyKey" to FieldValue.delete(),
             )
             docs.chunked(450).forEach { chunk ->
@@ -1239,7 +1306,7 @@ class AppRepository @Inject constructor(
                     // legacy rows documented in docs/maintenance.md can never
                     // pass validation on merge. Retry one document at a time so
                     // the healthy rows still land.
-                    Log.w(TAG, "batch type change rejected — retrying one at a time", e)
+                    Log.w(TAG, "batch type change rejected — retrying one at a time")
                     chunk.forEach { doc ->
                         try {
                             doc.reference.update(updateMap).await()
@@ -1248,7 +1315,9 @@ class AppRepository @Inject constructor(
                         } catch (docError: Exception) {
                             if (!docError.isPermissionDenied()) throw docError
                             unfixable++
-                            Log.w(TAG, "could not update type on ${doc.id}", docError)
+                            if (com.aus.ausgegeben.BuildConfig.DEBUG) {
+                                Log.w(TAG, "could not update type on ${doc.id}", docError)
+                            }
                         }
                     }
                 }
@@ -1276,11 +1345,15 @@ class AppRepository @Inject constructor(
      * Firestore equality is type-sensitive. Older Android builds stored categoryId as a number;
      * UUID migration stores strings. Match both so delete/dedupe never miss legacy rows.
      */
-    private suspend fun expenseDocsForCategory(u: String, categoryId: String): List<DocumentSnapshot> = coroutineScope {
-        val byStringDeferred = async { expCol(u).whereEqualTo("categoryId", categoryId).get().await().documents }
+    private suspend fun expenseDocsForCategory(
+        u: String,
+        categoryId: String,
+        source: Source = Source.SERVER,
+    ): List<DocumentSnapshot> = coroutineScope {
+        val byStringDeferred = async { expCol(u).whereEqualTo("categoryId", categoryId).get(source).await().documents }
         val byNumberDeferred = async {
             categoryId.toLongOrNull()?.let { n ->
-                expCol(u).whereEqualTo("categoryId", n).get().await().documents
+                expCol(u).whereEqualTo("categoryId", n).get(source).await().documents
             }.orEmpty()
         }
         (byStringDeferred.await() + byNumberDeferred.await()).distinctBy { it.id }
@@ -1306,10 +1379,10 @@ class AppRepository @Inject constructor(
         toCategoryId: String,
     ): Int {
         var unfixable = 0
-        val now = System.currentTimeMillis()
+        // Omit updatedAt (web parity) so rows with slightly skewed future timestamps
+        // preserve their stored updatedAt under monotonicallyIncreasingUpdatedAt().
         val updateMap = mapOf(
             "categoryId" to toCategoryId,
-            "updatedAt" to now,
             "idempotencyKey" to FieldValue.delete(),
         )
         docs.chunked(450).forEach { chunk ->
@@ -1383,17 +1456,19 @@ class AppRepository @Inject constructor(
     private suspend fun reopenCategoryAfterFailedDelete(
         source: com.google.firebase.firestore.DocumentReference,
     ) {
-        try {
-            source.update(
-                mapOf(
-                    "deletionState" to FieldValue.delete(),
-                    "updatedAt" to System.currentTimeMillis(),
-                ),
-            ).await()
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (cleanupError: Exception) {
-            Log.w(TAG, "category deletion barrier remains; retry will resume", cleanupError)
+        // Run inside NonCancellable so coroutine cancellation (e.g. navigation or sign-out
+        // mid-delete) does not leave the category permanently stuck in deletionState="deleting".
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            try {
+                source.update(
+                    mapOf(
+                        "deletionState" to FieldValue.delete(),
+                        "updatedAt" to System.currentTimeMillis(),
+                    ),
+                ).await()
+            } catch (cleanupError: Exception) {
+                Log.w(TAG, "category deletion barrier remains; retry will resume", cleanupError)
+            }
         }
     }
 

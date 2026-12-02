@@ -23,14 +23,15 @@ object RestoreBatches {
     const val MAX_DOCUMENT_ACCESS = 20
 
     /**
-     * Headroom kept for the shared `meta/accountDeletion` read and for future rule
-     * additions: 16 per-row checks + 1 shared read = 17 of the 20 available.
+     * Headroom kept for the shared reads (`meta/accountDeletion` + `meta/restoreOperation`
+     * exists/get/getAfter = 4 calls during an active restore) plus 2 calls of safety margin:
+     * 14 per-row checks + 4 shared reads = 18 of the 20 available.
      */
-    const val RESERVED_ACCESS = 4
+    const val RESERVED_ACCESS = 6
     const val MAX_BUDGET_CHECKS = MAX_DOCUMENT_ACCESS - RESERVED_ACCESS
 
-    /** Distinct categories an expense batch may span: 2 calls each, so eight (17 of 20). */
-    const val MAX_CATEGORIES = 8
+    /** Distinct categories an expense batch may span: 2 calls each, so seven (14 + 4 = 18 of 20). */
+    const val MAX_CATEGORIES = 7
 
     /** Splits [rows] into batches of at most [maxRows] rows and [maxCategories] distinct categories. */
     fun <T> chunkByCategory(

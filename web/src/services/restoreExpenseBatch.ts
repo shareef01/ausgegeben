@@ -1,5 +1,6 @@
 import {
   collection,
+  deleteField,
   doc,
   documentId,
   getDocsFromServer,
@@ -149,6 +150,43 @@ export async function readStoredExpenseRevisions(
  * rather than loop; one that lands at or below it is overwritten, because this is an upsert with
  * last-writer-wins semantics, not a compare-and-swap.
  */
+async function readStoredExpenses(
+  db: Firestore,
+  userId: string,
+  ids: readonly string[],
+): Promise<Map<string, Record<string, unknown>>> {
+  const docs = new Map<string, Record<string, unknown>>();
+  for (let i = 0; i < ids.length; i += RESTORE_REVISION_QUERY_LIMIT) {
+    const page = ids.slice(i, i + RESTORE_REVISION_QUERY_LIMIT);
+    const snap = await getDocsFromServer(
+      query(
+        collection(db, 'users', userId, EXPENSES_COLLECTION),
+        where(documentId(), 'in', page as string[]),
+      ),
+    );
+    for (const stored of snap.docs) {
+      docs.set(stored.id, stored.data());
+    }
+  }
+  return docs;
+}
+
+function keyedExpenseDiffers(
+  stored: Record<string, unknown>,
+  payload: Record<string, unknown>,
+): boolean {
+  if (typeof stored.idempotencyKey !== 'string') return false;
+  const storedAmount = typeof stored.amount === 'number' ? stored.amount : NaN;
+  const nextAmount = typeof payload.amount === 'number' ? payload.amount : NaN;
+  return (
+    Math.abs(storedAmount - nextAmount) >= 0.0001 ||
+    stored.dateMillis !== payload.dateMillis ||
+    stored.categoryId !== payload.categoryId ||
+    stored.transactionType !== payload.transactionType ||
+    stored.note !== payload.note
+  );
+}
+
 export async function commitRestoredExpenses(
   db: Firestore,
   userId: string,
@@ -158,12 +196,19 @@ export async function commitRestoredExpenses(
   const merge = options.merge ?? true;
   const now = Date.now();
 
-  const commit = async (revisions: ReadonlyMap<string, number>): Promise<void> => {
+  const commit = async (
+    revisions: ReadonlyMap<string, number>,
+    clearIdempotencyKey: ReadonlySet<string>,
+  ): Promise<void> => {
     const batch = writeBatch(db);
     for (const entry of entries) {
       batch.set(
         doc(db, 'users', userId, EXPENSES_COLLECTION, entry.id),
-        { ...entry.payload, updatedAt: revisions.get(entry.id) ?? now },
+        {
+          ...entry.payload,
+          ...(clearIdempotencyKey.has(entry.id) ? { idempotencyKey: deleteField() } : {}),
+          updatedAt: revisions.get(entry.id) ?? now,
+        },
         { merge },
       );
     }
@@ -172,15 +217,26 @@ export async function commitRestoredExpenses(
   };
 
   try {
-    await commit(new Map());
+    await commit(new Map(), new Set());
     return;
   } catch (error) {
     if (!isPermissionDenied(error)) throw error;
-    const stored = await readStoredExpenseRevisions(
+    const storedDocs = await readStoredExpenses(
       db,
       userId,
       entries.map((entry) => entry.id),
     );
+    const stored = new Map<string, number>();
+    const clearIdempotencyKey = new Set<string>();
+    for (const entry of entries) {
+      const data = storedDocs.get(entry.id);
+      if (!data) continue;
+      const revision = storedExpenseRevision(data.updatedAt);
+      if (revision !== null) stored.set(entry.id, revision);
+      if (merge && keyedExpenseDiffers(data, entry.payload)) {
+        clearIdempotencyKey.add(entry.id);
+      }
+    }
     const bumped = new Map<string, number>();
     const limit = now + RESTORE_REVISION_MAX_LEAD_MS - RESTORE_REVISION_LEAD_MARGIN_MS;
     for (const entry of entries) {
@@ -193,10 +249,10 @@ export async function commitRestoredExpenses(
     // Refused for a reason the revision bump cannot address (a category staged for deletion, an
     // account-deletion tombstone, a migration in flight): surface the original error rather
     // than a second, identical one.
-    if (bumped.size === 0) throw error;
+    if (bumped.size === 0 && clearIdempotencyKey.size === 0) throw error;
     await options.faultHooks?.beforeRetry?.(stored);
     try {
-      await commit(bumped);
+      await commit(bumped, clearIdempotencyKey);
     } catch (retryError) {
       // A retry the rules still refuse is the same failure the caller already had; keep the
       // original error (it names the first refusal) and only surface a different cause.

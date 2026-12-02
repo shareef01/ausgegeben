@@ -13,6 +13,7 @@ import {
   SUPPORTED_CURRENCIES,
 } from '@/utils/currency';
 import { expenseWritePayload } from '@/utils/firestorePayloads';
+import { fromMinorUnits, toMinorUnits } from '@/utils/money';
 
 describe('currency', () => {
   it('currencySymbol returns expected symbols', () => {
@@ -30,6 +31,24 @@ describe('currency', () => {
     expect(sanitizeAmountInput('12,,34,,56', 'de')).toBe('12,34');
     expect(sanitizeAmountInput('1234567890123.456', 'en')).toBe('123456789.45');
     expect(sanitizeAmountInput('0005.50', 'en')).toBe('5.50');
+  });
+
+  it('sanitizeAmountInput preserves thousands-grouped amounts instead of truncating 1000x (AUS-A06)', () => {
+    expect(sanitizeAmountInput('1,234.56', 'en')).toBe('1234.56');
+    expect(sanitizeAmountInput('1.234,56', 'de')).toBe('1234,56');
+    expect(sanitizeAmountInput('1,234', 'en')).toBe('1234');
+    expect(sanitizeAmountInput('1.234', 'de')).toBe('1234');
+    expect(sanitizeAmountInput('1,000', 'en')).toBe('1000');
+    expect(sanitizeAmountInput('1.234.567,89', 'de')).toBe('1234567,89');
+    expect(sanitizeAmountInput('1,234,567.89', 'en')).toBe('1234567.89');
+  });
+
+  it('money helpers normalize non-finite inputs and -0 safely', () => {
+    expect(toMinorUnits(Number.NaN)).toBe(0);
+    expect(toMinorUnits(Number.POSITIVE_INFINITY)).toBe(0);
+    expect(Object.is(toMinorUnits(-0), 0)).toBe(true);
+    expect(fromMinorUnits(Number.NaN)).toBe(0);
+    expect(Object.is(fromMinorUnits(-0), 0)).toBe(true);
   });
 
   it('colorIntToHex strips alpha channel', () => {

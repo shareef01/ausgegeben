@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import worker, { readBodyCapped, resetJwksCacheForTests, summarize, verifyAppCheckToken, withinRateLimit } from './index.js';
+import worker, {
+  isValidReportPayload,
+  readBodyCapped,
+  resetJwksCacheForTests,
+  resetRateLimitersForTests,
+  summarize,
+  verifyAppCheckToken,
+  withinPreAuthRateLimit,
+  withinRateLimit,
+} from './index.js';
 
 test('receiver redacts a multi-word secret in full, not just its first token (fixed)', () => {
   const entry = summarize({ error: { message: 'password: correct horse battery staple' } });
@@ -278,6 +287,8 @@ test('withinRateLimit: two independent caches (simulating two colos) each admit 
       if (await withinRateLimit(reportRequest('9.9.9.9'), NO_BINDING_ENV, undefined)) acceptedColoA++;
     }
   });
+  // A second colo runs in a separate isolate with its own in-memory counter map.
+  resetRateLimitersForTests();
   await withFakeCache(makeFakeCache(), async () => {
     for (let i = 0; i < RATE_LIMIT; i++) {
       // eslint-disable-next-line no-await-in-loop -- intentionally sequential
@@ -286,6 +297,56 @@ test('withinRateLimit: two independent caches (simulating two colos) each admit 
   });
   assert.equal(acceptedColoA, RATE_LIMIT);
   assert.equal(acceptedColoB, RATE_LIMIT); // same IP, independent colo, independent allowance
+});
+
+test('withinRateLimit: enforces RATE_LIMIT on *.workers.dev even when caches.default is a silent no-op (AUS-A13)', async () => {
+  const noopCache = {
+    match: async () => undefined,
+    put: async () => undefined,
+  };
+  await withFakeCache(noopCache, async () => {
+    let accepted = 0;
+    for (let i = 0; i < 30; i++) {
+      // eslint-disable-next-line no-await-in-loop -- intentionally sequential
+      if (await withinRateLimit(reportRequest('203.0.113.10'), NO_BINDING_ENV, undefined)) accepted++;
+    }
+    assert.equal(accepted, 20);
+  });
+});
+
+test('withinPreAuthRateLimit: caps unauthenticated forged-token floods before RSA verification (AUS-A13)', async () => {
+  await withFakeCache(makeFakeCache(), async () => {
+    let accepted = 0;
+    for (let i = 0; i < 80; i++) {
+      if (withinPreAuthRateLimit(reportRequest('198.51.100.7'))) accepted++;
+    }
+    assert.equal(accepted, 60);
+  });
+});
+
+test('receiver redacts Firestore user paths, Google API keys, URL query strings, and Unicode line separators (AUS-A13)', () => {
+  const entry = summarize({
+    source: 'manual',
+    url: '/settings?oobCode=secret123#access_token=abc',
+    error: {
+      message: 'Failed on users/uid_secret_12345/expenses/e1 with key AIzaSyB1234567890abcdefghijklmnopqrs\u2028forged line',
+    },
+  });
+  assert.equal(entry.url, '/settings');
+  assert.doesNotMatch(entry.message, /uid_secret_12345/);
+  assert.doesNotMatch(entry.message, /AIzaSyB1234567890/);
+  assert.doesNotMatch(entry.message, /[\u2028\u2029]/);
+  assert.match(entry.message, /users\/\[UID REDACTED\]/);
+  assert.match(entry.message, /\[APIKEY REDACTED\]/);
+});
+
+test('isValidReportPayload rejects primitives, arrays, invalid sources, and missing error objects (AUS-A13)', () => {
+  assert.equal(isValidReportPayload(null), false);
+  assert.equal(isValidReportPayload([]), false);
+  assert.equal(isValidReportPayload('text'), false);
+  assert.equal(isValidReportPayload({ source: 'evil', error: { message: 'x' } }), false);
+  assert.equal(isValidReportPayload({ source: 'manual', error: 'not-an-object' }), false);
+  assert.equal(isValidReportPayload({ source: 'manual', error: { message: 'ok' } }), true);
 });
 
 test('withinRateLimit: concurrent requests for one IP can exceed RATE_LIMIT under realistic cache latency', async () => {

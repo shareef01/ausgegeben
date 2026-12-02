@@ -4,6 +4,9 @@
   "version": "2.1.25",
   "author": "shareef01 (https://github.com/shareef01)",
   "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
@@ -22,8 +25,8 @@
     "prebuild": "npm run icons",
     "validate:prod-env": "node scripts/validate-prod-env.mjs",
     "validate:prod-bundle": "node scripts/validate-prod-env.mjs --bundle",
-    "deploy": "npm run validate:prod-env && npm run build && npm run validate:prod-bundle && npx firebase deploy --only hosting:aus01,firestore:rules,firestore:indexes --config ../firebase.json && npm run smoke",
-    "deploy:hosting": "npm run validate:prod-env && npm run build && npm run validate:prod-bundle && npx firebase deploy --only hosting:aus01 --config ../firebase.json",
+    "deploy": "npm run deploy:rules && npm run deploy:hosting",
+    "deploy:hosting": "npm run validate:prod-env && npm run build && npm run validate:prod-bundle && npx firebase deploy --only hosting:aus01 --config ../firebase.json && npm run smoke",
     "deploy:rules": "npx firebase deploy --only firestore:rules,firestore:indexes --config ../firebase.json",
     "smoke": "node scripts/smoke.mjs"
   },
@@ -45,7 +48,6 @@
     "eslint-plugin-react-hooks": "7.1.1",
     "fake-indexeddb": "^6.2.6",
     "firebase-tools": "^15.32.1",
-    "playwright": "^1.61.1",
     "sharp": "^0.35.5",
     "typescript": "~6.0.3",
     "typescript-eslint": "8.72.1",
@@ -55,16 +57,19 @@
   },
   "overrides": {
     "@grpc/grpc-js": "1.14.5",
-    "basic-ftp": "^6.2.2",
     "brace-expansion": "5.0.12",
-    "braces": "^3.0.3",
     "chokidar": "^4.0.3",
     "compression": "^1.8.2",
-    "glob": "14.0.3",
-    "minimatch": "11.0.1",
+    "cross-spawn": "^7.1.2",
+    "glob": "^14.0.7",
+    "minimatch": "^11.0.10",
     "proxy-addr": "^2.0.8",
     "qs": "6.16.2",
     "source-map-js": "^1.2.2",
-    "uuid": "11.1.1"
+    "tar": "^8.0.4",
+    "terser": "^5.51.4",
+    "uuid": "11.1.1",
+    "websocket-driver": "^0.8.3",
+    "ws": "^8.23.1"
   }
 }

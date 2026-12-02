@@ -1,4 +1,4 @@
-﻿import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { recurringWarningTemplates } from '@/components/RecurringIssuesWarning';
 
 const issue = { templateId: 't1' };

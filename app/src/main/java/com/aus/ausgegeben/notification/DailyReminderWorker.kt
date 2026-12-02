@@ -72,12 +72,13 @@ class DailyReminderWorker @AssistedInject constructor(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (e: Exception) {
-            Log.w(TAG, "daily reminder failed", e)
-            Result.retry()
+            Log.w(TAG, "daily reminder failed (attempt $runAttemptCount)", e)
+            if (runAttemptCount >= MAX_RETRY_ATTEMPTS) Result.failure() else Result.retry()
         }
     }
 
     companion object {
         private const val TAG = "DailyReminderWorker"
+        private const val MAX_RETRY_ATTEMPTS = 3
     }
 }

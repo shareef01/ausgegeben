@@ -86,11 +86,29 @@ class AuthViewModelTest {
         var success = false
         viewModel.onEmailChange("a@b.com")
         viewModel.onPasswordChange("password1")
+        viewModel.onTogglePasswordVisibility()
         viewModel.submit { success = true }
         advanceUntilIdle()
         assertTrue(fakeAuth.signInCalled)
         assertTrue(success)
         assertNull(viewModel.uiState.value.errorMessage)
+        assertEquals("", viewModel.uiState.value.password)
+        assertEquals("", viewModel.uiState.value.confirmPassword)
+        assertFalse(viewModel.uiState.value.passwordVisible)
+    }
+
+    @Test
+    fun signOut_clearsCredentialsAndEmail() = runTest(dispatcher) {
+        viewModel.onEmailChange("a@b.com")
+        viewModel.onPasswordChange("secret123")
+        viewModel.onConfirmPasswordChange("secret123")
+        viewModel.onTogglePasswordVisibility()
+        viewModel.signOut()
+        advanceUntilIdle()
+        assertEquals("", viewModel.uiState.value.email)
+        assertEquals("", viewModel.uiState.value.password)
+        assertEquals("", viewModel.uiState.value.confirmPassword)
+        assertFalse(viewModel.uiState.value.passwordVisible)
     }
 
     @Test

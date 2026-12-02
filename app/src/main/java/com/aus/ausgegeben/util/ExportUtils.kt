@@ -94,7 +94,9 @@ object ExportUtils {
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 withContext(Dispatchers.Main) {
-                    context.startActivity(Intent.createChooser(intent, "Export CSV"))
+                    context.startActivity(
+                        Intent.createChooser(intent, context.getString(R.string.settings_export_csv))
+                    )
                 }
                 Result(success = true, truncated = truncated)
             } catch (cancelled: CancellationException) {

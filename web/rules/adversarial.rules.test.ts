@@ -1,5 +1,5 @@
 import { assertFails, assertSucceeds, initializeTestEnvironment, type RulesTestEnvironment } from '@firebase/rules-unit-testing';
-import { doc, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
+import { deleteDoc, deleteField, doc, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -113,5 +113,158 @@ describe('concurrent expense edits (documented limitation, not a guarantee)', ()
     const stamp = Date.now();
     await assertSucceeds(setDoc(doc(owner(), path), { ...base, updatedAt: stamp }));
     await assertFails(setDoc(doc(owner(), path), { ...base, amount: 99, updatedAt: stamp - 60_000 }));
+  });
+
+  it('refuses stripping updatedAt via deleteField or setDoc to bypass revision monotonicity (AUS-A03)', async () => {
+    const path = `users/${UID}/expenses/e3`;
+    const base = { amount: 10, dateMillis: Date.UTC(2026, 0, 1), categoryId: 'food', note: '', transactionType: 'expense' };
+    const stamp = Date.now();
+    await assertSucceeds(setDoc(doc(owner(), path), { ...base, updatedAt: stamp }));
+    await assertFails(updateDoc(doc(owner(), path), { amount: 1, updatedAt: deleteField() }));
+    await assertFails(setDoc(doc(owner(), path), { ...base, amount: 1 }));
+    // Partial updates that do not touch updatedAt preserve the merged timestamp and succeed.
+    await assertSucceeds(updateDoc(doc(owner(), path), { note: 'partial ok' }));
+  });
+
+  it('enforces monotonic updatedAt on categories too (AUS-A03)', async () => {
+    const path = `users/${UID}/categories/food`;
+    const stamp = Date.now();
+    await assertSucceeds(updateDoc(doc(owner(), path), { name: 'Food v2', updatedAt: stamp }));
+    await assertFails(updateDoc(doc(owner(), path), { name: 'Stale Food', updatedAt: stamp - 5_000 }));
+    await assertFails(updateDoc(doc(owner(), path), { name: 'Stripped Food', updatedAt: deleteField() }));
+  });
+});
+
+describe('restore concurrency fencing at the Firestore boundary (AUS-A01, N-02, N-05)', () => {
+  const opPath = `users/${UID}/meta/restoreOperation`;
+  const seedActiveOp = async (phase: string, overrides: Record<string, unknown> = {}) => {
+    const now = Date.now();
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), opPath), {
+        operationId: 'op-active',
+        ownerUid: UID,
+        mode: 'replace',
+        backupFingerprint: 'fp-1',
+        phase,
+        createdAt: now - 5_000,
+        updatedAt: now - 1_000,
+        progress: {
+          leaseHolder: 'holder-A',
+          leaseExpiresAt: now + 60_000,
+          fencingToken: 2,
+          step: 'expenses_upsert',
+        },
+        ...overrides,
+      });
+    });
+    return now;
+  };
+
+  it('blocks ordinary financial mutations while an active APPLYING lease is held', async () => {
+    const now = await seedActiveOp('APPLYING');
+    const db = owner();
+    await assertFails(setDoc(doc(db, `users/${UID}/expenses/concurrent-1`), {
+      amount: 15, dateMillis: Date.UTC(2026, 0, 2), categoryId: 'food', note: 'race', transactionType: 'expense', updatedAt: now,
+    }));
+    await assertFails(updateDoc(doc(db, `users/${UID}/categories/food`), { name: 'Raced', updatedAt: now }));
+    await assertFails(setDoc(doc(db, `users/${UID}/categoryBudgets/food`), {
+      monthlyLimit: 100, warningThresholdPercent: 80, updatedAt: now,
+    }));
+    await assertFails(setDoc(doc(db, receiptPath()), receipt({ createdAt: now })));
+    // Deleting the active restoreOperation or its snapshot from a stale tab is also refused.
+    await assertFails(deleteDoc(doc(db, opPath)));
+  });
+
+  it('allows fenced restore batches that atomically advance meta/restoreOperation', async () => {
+    const now = await seedActiveOp('APPLYING');
+    const db = owner();
+    const batch = writeBatch(db);
+    batch.set(doc(db, `users/${UID}/expenses/restored-1`), {
+      amount: 25, dateMillis: Date.UTC(2026, 0, 2), categoryId: 'food', note: 'from restore', transactionType: 'expense', updatedAt: now,
+    });
+    batch.update(doc(db, opPath), {
+      updatedAt: now,
+      'progress.leaseHolder': 'holder-A',
+      'progress.fencingToken': 2,
+      'progress.leaseExpiresAt': now + 60_000,
+    });
+    await assertSucceeds(batch.commit());
+  });
+
+  it('allows deleting recurring occurrence receipts only inside a fenced ROLLING_BACK batch (N-02)', async () => {
+    const db = owner();
+    await assertSucceeds(setDoc(doc(db, receiptPath()), receipt()));
+    const now = await seedActiveOp('ROLLING_BACK');
+    // Unfenced delete still fails.
+    await assertFails(deleteDoc(doc(db, receiptPath())));
+    // Fenced rollback batch succeeds.
+    const batch = writeBatch(db);
+    batch.delete(doc(db, receiptPath()));
+    batch.update(doc(db, opPath), {
+      updatedAt: now,
+      'progress.leaseHolder': 'holder-A',
+      'progress.fencingToken': 2,
+      'progress.leaseExpiresAt': now + 60_000,
+    });
+    await assertSucceeds(batch.commit());
+  });
+
+  it('rejects creating restoreOperation directly in APPLYING or with unbounded progress maps (N-05)', async () => {
+    const now = Date.now();
+    const db = owner();
+    await assertFails(setDoc(doc(db, opPath), {
+      operationId: 'op-bad', ownerUid: UID, mode: 'replace', backupFingerprint: 'fp',
+      phase: 'APPLYING', createdAt: now, updatedAt: now,
+    }));
+    await assertFails(setDoc(doc(db, opPath), {
+      operationId: 'op-bad2', ownerUid: UID, mode: 'replace', backupFingerprint: 'fp',
+      phase: 'PREPARING', createdAt: now, updatedAt: now,
+      progress: { evilKey: 'x'.repeat(500) },
+    }));
+  });
+});
+
+describe('category migration vs deletion isolation (AUS-A05)', () => {
+  it('blocks setting deletionState=deleting or deleting a category while migrationState=migrating', async () => {
+    const db = owner();
+    const catRef = doc(db, `users/${UID}/categories/food`);
+    await assertSucceeds(updateDoc(catRef, {
+      migrationState: 'migrating',
+      pendingTransactionType: 'income',
+      updatedAt: Date.now(),
+    }));
+    await assertFails(updateDoc(catRef, { deletionState: 'deleting', updatedAt: Date.now() + 1 }));
+    await assertFails(deleteDoc(catRef));
+  });
+});
+
+describe('snapshot bounds and account deletion skew (AUS-A02, AUS-A04)', () => {
+  it('rejects snapshot chunks exceeding 300 expenses (AUS-A02)', async () => {
+    const now = Date.now();
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), `users/${UID}/meta/restoreOperation`), {
+        operationId: 'op-snap', ownerUid: UID, mode: 'replace', backupFingerprint: 'fp',
+        phase: 'PREPARING', createdAt: now, updatedAt: now,
+      });
+    });
+    const oversized = Array.from({ length: 301 }, (_, i) => ({ id: `e${i}` }));
+    await assertFails(setDoc(doc(owner(), `users/${UID}/restoreSnapshot/chunk_0`), {
+      operationId: 'op-snap', ownerUid: UID, createdAt: now, chunkIndex: 0, expenses: oversized,
+    }));
+  });
+
+  it('enforces the tight +60s future skew bound on account deletion marker (GO-3 / AUS-A04)', async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const db = testEnv.authenticatedContext(UID, { email_verified: true, auth_time: nowSec }).firestore();
+    await assertFails(setDoc(doc(db, `users/${UID}/meta/accountDeletion`), {
+      pendingDeletion: true,
+      state: 'deleting',
+      startedAt: Date.now() + 120_000,
+    }));
+    await assertSucceeds(setDoc(doc(db, `users/${UID}/meta/accountDeletion`), {
+      pendingDeletion: true,
+      state: 'deleting',
+      startedAt: Date.now() + 30_000,
+    }));
   });
 });

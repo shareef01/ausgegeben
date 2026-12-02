@@ -195,7 +195,10 @@ object ReplacePlanner {
         for (c in backup.categories) {
             val existing = currentCatMap[c.id]
             if (existing != null && existing.transactionType != c.transactionType) {
-                conflicts.add("CATEGORY_TYPE_CONFLICT: ${c.name} (${existing.transactionType} vs ${c.transactionType})")
+                conflicts.add("CATEGORY_TYPE_CONFLICT: ${c.id} (${existing.transactionType} vs ${c.transactionType})")
+            }
+            if (existing != null && existing.migrationState == "migrating") {
+                conflicts.add("CATEGORY_BUSY: ${c.id}")
             }
         }
 

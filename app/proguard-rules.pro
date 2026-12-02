@@ -22,5 +22,12 @@
 -keepattributes *Annotation*, InnerClasses
 -dontnote kotlinx.serialization.AnnotationsKt
 
+# Strip verbose/debug/info logs from release builds to reduce sensitive log leakage.
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+}
+
 # Firebase/GMS ship consumer ProGuard rules in their AARs; no blanket keeps needed.
 -dontwarn com.google.firebase.**

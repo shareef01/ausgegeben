@@ -54,6 +54,27 @@ export async function deleteRestoreOperation(userId: string): Promise<void> {
 
 export const RECOVERY_LEASE_DURATION_MS = 60_000;
 
+export interface RestoreFence {
+  holderId: string;
+  fencingToken: number;
+  nextUpdatedAt: () => number;
+  step: string;
+  batchIndex?: number;
+}
+
+export function restoreFenceUpdatePayload(fence: RestoreFence): Record<string, unknown> {
+  const ts = fence.nextUpdatedAt();
+  return {
+    updatedAt: ts,
+    'progress.fencingToken': fence.fencingToken,
+    'progress.leaseHolder': fence.holderId,
+    'progress.leaseExpiresAt': Date.now() + RECOVERY_LEASE_DURATION_MS,
+    'progress.lastBatchCommittedAt': ts,
+    'progress.step': fence.step,
+    ...(fence.batchIndex !== undefined ? { 'progress.batchIndex': fence.batchIndex } : {}),
+  };
+}
+
 export async function acquireRecoveryLease(
   db: Firestore,
   userId: string,
@@ -114,12 +135,13 @@ export async function verifyAndRenewRecoveryLease(
   if (data.progress?.fencingToken !== fencingToken) {
     throw new Error(`FENCING_TOKEN_MISMATCH: Expected token ${fencingToken}, got ${data.progress?.fencingToken}`);
   }
-  // Extend lease expiration
+  // Extend lease expiration (advancing updatedAt strictly past stored value)
+  const now = Date.now();
   await setDoc(ref, {
     progress: {
       ...data.progress,
-      leaseExpiresAt: Date.now() + RECOVERY_LEASE_DURATION_MS,
+      leaseExpiresAt: now + RECOVERY_LEASE_DURATION_MS,
     },
-    updatedAt: Date.now(),
+    updatedAt: Math.max(now, (data.updatedAt ?? 0) + 1),
   }, { merge: true });
 }

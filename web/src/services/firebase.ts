@@ -225,35 +225,92 @@ cacheChannel?.addEventListener('message', (event) => {
  * only session-only tabs on such a browser would miss the signal.
  */
 const AUTH_LIFECYCLE_MESSAGE = 'session-invalidated';
+export const SESSION_INVALIDATED_KEY = 'ausgegeben-session-invalidated';
 const authLifecycleChannel = typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined'
   ? new BroadcastChannel('ausgegeben-auth-lifecycle')
   : null;
+
+function parseSessionInvalidationRecord(raw: string | null): { uid: string | null; at: number } | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as { uid?: unknown; at?: unknown };
+    if (typeof parsed !== 'object' || parsed === null) return null;
+    const uid = typeof parsed.uid === 'string' && parsed.uid.length > 0 ? parsed.uid : null;
+    const at = typeof parsed.at === 'number' && Number.isFinite(parsed.at) ? parsed.at : 0;
+    return { uid, at };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Reads the persisted timestamp of the most recent cross-tab sign-out/account-deletion
+ * signal applying to `uid` (or any account when the signal carried no uid). Used on
+ * tab resume (`visibilitychange` / `pageshow` / `focus`) to catch invalidations that
+ * fired while a mobile tab or PWA was frozen/suspended and missed `BroadcastChannel`.
+ */
+export function readSessionInvalidation(uid: string): number | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const rec = parseSessionInvalidationRecord(localStorage.getItem(SESSION_INVALIDATED_KEY));
+    if (!rec) return null;
+    if (rec.uid !== null && rec.uid !== uid) return null;
+    return rec.at;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Tell every other tab that this tab just signed out of, or deleted, account `uid`. Tabs
  * signed in to a different account ignore it: under session-only persistence each tab has
  * its own session, and the old unscoped message signed out every account open in the
  * browser. An empty uid (a sign-out with no session) reaches every tab.
+ *
+ * Also writes a durable `localStorage` marker so tabs without `BroadcastChannel` (via the
+ * `storage` event) and frozen/suspended tabs (on resume) still observe the invalidation.
  */
 export function broadcastSessionInvalidated(uid: string): void {
   authLifecycleChannel?.postMessage({ type: AUTH_LIFECYCLE_MESSAGE, uid });
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(
+        SESSION_INVALIDATED_KEY,
+        JSON.stringify({ uid: uid || null, at: Date.now() }),
+      );
+    } catch {
+      // Best-effort durable fallback; BroadcastChannel already fired above.
+    }
+  }
 }
 
 /**
- * Run `handler` whenever another tab broadcasts a sign-out/account deletion. Returns an
- * unsubscribe function. A no-op subscription (immediately-returned no-op unsubscribe) when
- * `BroadcastChannel` is unsupported — callers relying on this for a browser matrix that
- * requires it should pair it with the `storage` event on `PERSISTENT_AUTH_KEY`/session
- * cookies as an additional fallback; not needed for this app's supported browsers.
+ * Run `handler` whenever another tab broadcasts a sign-out/account deletion via either
+ * `BroadcastChannel` or the `localStorage` `storage` event fallback. Returns an
+ * unsubscribe function.
  */
 export function onSessionInvalidatedBroadcast(handler: (uid: string | null) => void): () => void {
-  if (!authLifecycleChannel) return () => {};
-  const listener = (event: MessageEvent) => {
-    const message = readLifecycleMessage(event.data, AUTH_LIFECYCLE_MESSAGE);
-    if (message) handler(message.uid);
+  const cleanups: Array<() => void> = [];
+  if (authLifecycleChannel) {
+    const listener = (event: MessageEvent) => {
+      const message = readLifecycleMessage(event.data, AUTH_LIFECYCLE_MESSAGE);
+      if (message) handler(message.uid);
+    };
+    authLifecycleChannel.addEventListener('message', listener);
+    cleanups.push(() => authLifecycleChannel.removeEventListener('message', listener));
+  }
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    const storageListener = (event: StorageEvent) => {
+      if (event.key !== SESSION_INVALIDATED_KEY || !event.newValue) return;
+      const rec = parseSessionInvalidationRecord(event.newValue);
+      if (rec) handler(rec.uid);
+    };
+    window.addEventListener('storage', storageListener);
+    cleanups.push(() => window.removeEventListener('storage', storageListener));
+  }
+  return () => {
+    for (const fn of cleanups) fn();
   };
-  authLifecycleChannel.addEventListener('message', listener);
-  return () => authLifecycleChannel.removeEventListener('message', listener);
 }
 
 export function getFirebaseApp(): FirebaseApp | null {
@@ -498,18 +555,49 @@ export function setPersistentAuthEnabled(enabled: boolean): boolean {
  * tokens remain in localStorage when operating in session-only mode or after signing out.
  * Returns false when storage access itself failed, so account cleanup can report it.
  */
-export function clearResidualAuthStorage(): boolean {
+export function clearResidualAuthStorage(endingUid?: string | null): boolean {
   if (typeof localStorage === 'undefined') return true;
   try {
-    const keysToRemove: string[] = [];
+    const scopedUid = typeof endingUid === 'string' && endingUid.length > 0 ? endingUid : null;
+    const authUserKeysToRemove: string[] = [];
+    const appNameKeys: string[] = [];
+    let remainingOtherAuthUsers = 0;
+
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
-      if (key && (key.startsWith('firebase:authUser') || key.startsWith('firebase:appName'))) {
-        keysToRemove.push(key);
+      if (!key) continue;
+      if (key.startsWith('firebase:authUser')) {
+        if (!scopedUid) {
+          authUserKeysToRemove.push(key);
+        } else {
+          const raw = localStorage.getItem(key);
+          let keyUid: string | null = null;
+          if (raw) {
+            try {
+              const parsed = JSON.parse(raw) as { uid?: unknown };
+              if (typeof parsed?.uid === 'string' && parsed.uid.length > 0) keyUid = parsed.uid;
+            } catch {
+              keyUid = null;
+            }
+          }
+          if (keyUid === null || keyUid === scopedUid) {
+            authUserKeysToRemove.push(key);
+          } else {
+            remainingOtherAuthUsers += 1;
+          }
+        }
+      } else if (key.startsWith('firebase:appName')) {
+        appNameKeys.push(key);
       }
     }
-    for (const key of keysToRemove) {
+
+    for (const key of authUserKeysToRemove) {
       localStorage.removeItem(key);
+    }
+    if (remainingOtherAuthUsers === 0) {
+      for (const key of appNameKeys) {
+        localStorage.removeItem(key);
+      }
     }
     return true;
   } catch {
