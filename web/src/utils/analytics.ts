@@ -154,7 +154,7 @@ export function groupByCategory(expenses: Expense[], type: Expense['transactionT
 }
 
 export function computeDayTotals(expenses: Expense[]): Record<string, { income: number; expense: number }> {
-  const result: Record<string, { income: number; expense: number }> = {};
+  const minorTotals = new Map<string, { income: number; expense: number }>();
   for (const e of expenses) {
     // A transfer contributes to neither total, so it must not create a day bucket by
     // itself. Android's computeDayTotals skips transfers before bucketing; this function
@@ -162,13 +162,20 @@ export function computeDayTotals(expenses: Expense[]): Record<string, { income: 
     // have (the documented day-header divergence, pinned by financial-parity.json).
     if (isTransfer(e)) continue;
     const label = dayKey(e.dateMillis);
-    if (!result[label]) result[label] = { income: 0, expense: 0 };
-    if (isIncome(e)) result[label].income = fromMinorUnits(
-      toMinorUnits(result[label].income) + toMinorUnits(e.amount),
-    );
-    if (isExpense(e)) result[label].expense = fromMinorUnits(
-      toMinorUnits(result[label].expense) + toMinorUnits(e.amount),
-    );
+    let bucket = minorTotals.get(label);
+    if (!bucket) {
+      bucket = { income: 0, expense: 0 };
+      minorTotals.set(label, bucket);
+    }
+    if (isIncome(e)) bucket.income += toMinorUnits(e.amount);
+    if (isExpense(e)) bucket.expense += toMinorUnits(e.amount);
+  }
+  const result: Record<string, { income: number; expense: number }> = {};
+  for (const [label, bucket] of minorTotals) {
+    result[label] = {
+      income: fromMinorUnits(bucket.income),
+      expense: fromMinorUnits(bucket.expense),
+    };
   }
   return result;
 }

@@ -157,19 +157,21 @@ export function filterRecordExpenses(params: {
   // 5. Deterministic Sorting with Tie-breaking (only when sortOrder is provided)
   if (sortOrder) {
     return [...list].sort((a, b) => {
-      const aMinor = toMinorUnits(a.amount);
-      const bMinor = toMinorUnits(b.amount);
       switch (sortOrder) {
         case 'date_asc': {
           if (a.dateMillis !== b.dateMillis) return a.dateMillis - b.dateMillis;
           return (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
         }
         case 'amount_desc': {
+          const aMinor = toMinorUnits(a.amount);
+          const bMinor = toMinorUnits(b.amount);
           if (bMinor !== aMinor) return bMinor - aMinor;
           if (b.dateMillis !== a.dateMillis) return b.dateMillis - a.dateMillis;
           return (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
         }
         case 'amount_asc': {
+          const aMinor = toMinorUnits(a.amount);
+          const bMinor = toMinorUnits(b.amount);
           if (aMinor !== bMinor) return aMinor - bMinor;
           if (b.dateMillis !== a.dateMillis) return b.dateMillis - a.dateMillis;
           return (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);

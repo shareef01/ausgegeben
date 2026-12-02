@@ -46,15 +46,34 @@ This builds the PWA and deploys hosting (`aus01`) + Firestore rules and indexes 
 
 ## Sync
 
-- Firestore paths: `users/{uid}/categories/{id}`, `users/{uid}/expenses/{id}`, `users/{uid}/settings/preferences`
+- Firestore paths under `users/{uid}/`: `categories/{id}`, `expenses/{id}`, `categoryBudgets/{id}`, `recurringTransactions/{id}`, `recurringOccurrences/{id}`, `restoreSnapshot/{id}`, `settings/preferences`, and `meta/{dedupe|restoreOperation|accountDeletion}`
 - Use the **same email/password** on Android and the PWA
 - Sign-in is **required** on both clients
 - Android uses Firestore disk persistence. Web defaults to memory-only and enables
   IndexedDB only when the user explicitly marks the browser as a trusted device.
-- Expense, category, and preferences writes require a **verified email** (local prefs still work before verification)
-- **Shared devices:** web coordinates other tabs and retries IndexedDB erasure; Android
-  clears account-scoped DataStore prefs and the Firestore disk cache. Either client
+- Expense, category, budget, recurring, and preferences writes require a **verified email** (local prefs still work before verification)
+- **Shared devices:** web coordinates other tabs (including cross-tab `localStorage` session invalidation on sign-out/deletion) and retries IndexedDB erasure; Android
+  clears account-scoped DataStore prefs and the Firestore disk cache in `NonCancellable` cleanup. Either client
   surfaces cleanup failure and directs the user to clear site/app storage.
+
+## Local emulators
+
+Run Firebase Auth (`9099`) and Firestore (`8080`) emulators locally with the production `firestore.rules`:
+
+```bash
+# Rules & emulator integration suites (web)
+cd web
+npm run test:rules
+npm run test:emulator
+
+# Web PWA against local emulators (requires web/.env.emulator)
+npm run dev -- --mode emulator
+
+# Android Firestore emulator recovery suite (from repo root)
+bash scripts/run-firestore-recovery-tests.sh
+```
+
+Android debug builds connect to the local emulators when `debug.ausgegeben.fb_emulators=1` is set on the device/AVD before app launch. Emulator test accounts must still have `emailVerified: true` because production rules enforce email verification.
 
 ## Incomplete account deletion
 
