@@ -115,6 +115,8 @@ body.is-scroll-locked {
 @media (pointer: coarse) {
   .segmented__item,
   .auth-page__forgot,
+  .onboarding-card__skip,
+  .record-clear-btn,
   .btn,
   .category-row-edit,
   .record-amount-input,

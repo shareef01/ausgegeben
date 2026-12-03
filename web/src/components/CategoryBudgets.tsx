@@ -56,9 +56,9 @@ export function CategoryBudgetManager() {
     })}</div>
     {selected && <form className="settings-budget-edit" onSubmit={e => { e.preventDefault(); setTouched(true); void save(); }}>
       <h3>{categories.find(c => c.id === selected)?.name}</h3>
-      <label className="field">{t('categoryBudgetLimit')}<input autoFocus className="field__input" inputMode="decimal" value={amount} onChange={e => { setTouched(true); setAmount(e.target.value); }} aria-invalid={showValidationError || undefined} aria-describedby={showValidationError ? "category-budget-error" : undefined} /></label>
-      <label className="field">{t('categoryBudgetThreshold')}<input className="field__input" inputMode="numeric" value={threshold} onChange={e => { setTouched(true); setThreshold(e.target.value); }} aria-invalid={showValidationError || undefined} aria-describedby={showValidationError ? "category-budget-error" : undefined} /></label>
-      {showValidationError && <p id="category-budget-error">{t('categoryBudgetInvalid')}</p>}{error && <p role="alert">{t('categoryBudgetConflict')}</p>}
+      <label className="field"><span className="field__label">{t('categoryBudgetLimit')}</span><input autoFocus className="field__input" inputMode="decimal" value={amount} onChange={e => { setTouched(true); setAmount(e.target.value); }} aria-invalid={showValidationError || undefined} aria-describedby={showValidationError ? "category-budget-error" : undefined} /></label>
+      <label className="field"><span className="field__label">{t('categoryBudgetThreshold')}</span><input className="field__input" inputMode="numeric" value={threshold} onChange={e => { setTouched(true); setThreshold(e.target.value); }} aria-invalid={showValidationError || undefined} aria-describedby={showValidationError ? "category-budget-error" : undefined} /></label>
+      {showValidationError && <p id="category-budget-error" className="category-budgets__error">{t('categoryBudgetInvalid')}</p>}{error && <p className="category-budgets__error" role="alert">{t('categoryBudgetConflict')}</p>}
       <div className="settings-budget-edit__actions"><button className="btn btn-primary" disabled={!valid || saving}>{t('actionSave')}</button>
       {budgetsById.has(selected) ? <button type="button" className="btn btn-secondary" disabled={saving} onClick={() => setConfirmRemoval(true)}>{t('categoryBudgetRemove')}</button> : null}
       <button type="button" className="btn btn-secondary" disabled={saving} onClick={() => { setSelected(null); editorTrigger.current?.focus(); }}>{t('actionCancel')}</button></div>

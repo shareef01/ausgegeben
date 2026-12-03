@@ -254,6 +254,7 @@ html {
 .bg-income\/10  { background: color-mix(in srgb, var(--color-income) 10%, transparent); }
 .bg-income\/15  { background: color-mix(in srgb, var(--color-income) 15%, transparent); }
 .bg-on-surface\/5 { background: color-mix(in srgb, var(--color-on-surface) 5%, transparent); }
+.bg-on-surface\/10 { background: color-mix(in srgb, var(--color-on-surface) 10%, transparent); }
 .bg-accent { background: var(--color-accent); }
 .bg-expense { background: var(--color-expense); }
 .bg-income { background: var(--color-income); }

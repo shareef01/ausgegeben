@@ -122,8 +122,8 @@ export function AuthView() {
   return (
     <main className="app-shell auth-page">
       <div className="auth-page__card">
-        <div className="auth-page__brand mb-10">
-          <AppBrandIcon size={72} className="mb-6" />
+        <div className="auth-page__brand mb-6">
+          <AppBrandIcon size={60} className="auth-page__app-icon mb-4" />
           <h1 className="auth-page__logo-text text-3xl font-extrabold tracking-tight text-on-background">
             {t('appName').toLowerCase()}
           </h1>
@@ -145,8 +145,8 @@ export function AuthView() {
           onChange={switchTab}
         />
 
-        <form onSubmit={(e) => { e.preventDefault(); void handleSubmit(); }} className="auth-page__form space-y-4">
-          <div>
+        <form onSubmit={(e) => { e.preventDefault(); void handleSubmit(); }} className="auth-page__form">
+          <div className="field">
             <label htmlFor="auth-email" className="field__label">{t('authEmail')}</label>
             <input
               id="auth-email"
@@ -162,7 +162,7 @@ export function AuthView() {
               aria-describedby={emailInvalid && error ? 'auth-form-error' : undefined}
             />
           </div>
-          <div>
+          <div className="field">
             <label htmlFor="auth-password" className="field__label">{t('authPassword')}</label>
             <div className="auth-page__password">
               <input
@@ -187,6 +187,7 @@ export function AuthView() {
                 type="button"
                 className="auth-page__password-toggle"
                 onClick={() => setShowPassword((v) => !v)}
+                disabled={!firebaseReady || busy}
                 aria-label={showPassword ? t('authHidePassword') : t('authShowPassword')}
                 tabIndex={0}
               >
@@ -201,7 +202,7 @@ export function AuthView() {
           </div>
 
           {tab === 'signup' ? (
-            <div>
+            <div className="field">
               <label htmlFor="auth-confirm-password" className="field__label">{t('authConfirmPassword')}</label>
               <input
                 id="auth-confirm-password"
@@ -251,11 +252,16 @@ export function AuthView() {
 
           <button
             type="submit"
-            className="btn btn-primary w-full"
+            className="btn btn-primary auth-page__submit w-full"
             disabled={submitDisabled}
           >
             <span key={busy ? 'busy' : tab} className="auth-page__submit-label">
-              {busy ? t('loading') : tab === 'signin' ? t('authSignIn') : t('authSignUp')}
+              {busy ? (
+                <span className="add-txn__saving">
+                  <span className="add-txn__spinner" aria-hidden />
+                  <span>{t('loading')}</span>
+                </span>
+              ) : tab === 'signin' ? t('authSignIn') : t('authSignUp')}
             </span>
           </button>
 
@@ -271,7 +277,7 @@ export function AuthView() {
           ) : null}
         </form>
 
-        <p className="auth-page__hint text-center text-xs mt-6">{t('authOfflineHint')}</p>
+        <p className="auth-page__hint text-center text-xs">{t('authOfflineHint')}</p>
       </div>
     </main>
   );

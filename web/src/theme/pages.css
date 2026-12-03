@@ -1019,8 +1019,12 @@
   margin-bottom: 8px;
 }
 
+.budget-bar__labels .field__label {
+  padding: 0;
+}
+
 .budget-bar__labels .budget-bar__spent {
-  color: var(--color-on-surface-variant);
+  color: var(--color-on-background);
 }
 
 .budget-bar .budget-bar__spent--over {
@@ -2125,18 +2129,27 @@
 .record-clear-btn {
   background: none;
   border: none;
+  min-height: 32px;
   padding: 4px 8px;
   color: var(--color-primary);
   font-size: 0.75rem;
   font-weight: 600;
   cursor: pointer;
   border-radius: 6px;
-  text-transform: capitalize;
+  text-transform: none;
   transition: opacity 0.15s ease, background 0.15s ease;
 }
 
 .record-clear-btn:hover {
   background: color-mix(in srgb, var(--color-primary) 10%, transparent);
+}
+
+.record-filter-error {
+  margin: 4px 0 0;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--color-expense-text);
 }
 
 .record-filter-section {
@@ -2353,7 +2366,7 @@
   border-radius: 999px;
   font-size: 0.6875rem;
   font-weight: 600;
-  color: var(--color-warning);
+  color: var(--color-warning-text);
   background: var(--color-surface-variant);
   vertical-align: middle;
 }
@@ -3785,16 +3798,29 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 48px 32px;
+  padding: 36px 32px 30px;
   background: var(--color-surface-variant);
   border: 1px solid var(--color-outline);
   border-radius: 28px;
-  box-shadow: var(--shadow-elevated, 0 16px 48px rgba(0, 0, 0, 0.5));
+  box-shadow:
+    var(--shadow-elevated, 0 16px 48px rgba(0, 0, 0, 0.5)),
+    inset 0 1px 0 color-mix(in srgb, #ffffff 6%, transparent);
   backdrop-filter: blur(24px);
   -webkit-backdrop-filter: blur(24px);
   color: var(--color-on-surface);
   transform-origin: center 40%;
   animation: auth-card-in var(--dur-slow, 0.42s) var(--ease-spring, ease) both;
+}
+
+@media (max-width: 479px) {
+  .auth-page {
+    padding: max(16px, var(--safe-top, 0px)) max(16px, var(--safe-right, 0px)) max(16px, var(--safe-bottom, 0px)) max(16px, var(--safe-left, 0px));
+  }
+
+  .auth-page__card {
+    padding: 28px 20px 24px;
+    border-radius: 24px;
+  }
 }
 
 /* Staggered reveal of the card's sections for a polished first paint */
@@ -3811,19 +3837,57 @@
 .auth-page__form { animation-delay: 0.24s; }
 .auth-page__hint { animation-delay: 0.32s; }
 
+.auth-page__submit {
+  min-height: 48px;
+  padding: 13px 20px;
+  margin-top: 4px;
+  border-radius: 12px;
+  font-size: 0.9375rem;
+  letter-spacing: 0.01em;
+  box-shadow:
+    0 4px 16px color-mix(in srgb, var(--color-income) 26%, transparent),
+    inset 0 1px 0 color-mix(in srgb, #ffffff 22%, transparent);
+}
+
+.auth-page__submit:hover:not(:disabled) {
+  filter: brightness(1.06);
+  box-shadow:
+    0 6px 20px color-mix(in srgb, var(--color-income) 34%, transparent),
+    inset 0 1px 0 color-mix(in srgb, #ffffff 28%, transparent);
+}
+
+.auth-page__submit:disabled {
+  background: color-mix(in srgb, var(--color-on-surface) 9%, var(--color-surface));
+  color: var(--color-on-surface-variant);
+  border: 1px solid color-mix(in srgb, var(--color-outline) 65%, transparent);
+  box-shadow: none;
+  opacity: 1;
+}
+
 .auth-page__forgot {
-  display: block;
-  width: 100%;
-  margin-top: 0.75rem;
-  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  width: auto;
+  min-height: 36px;
+  margin-top: -4px;
+  padding: 6px 14px;
   border: 0;
+  border-radius: 10px;
   background: transparent;
-  color: var(--color-primary);
+  color: var(--color-on-surface-variant);
   font: inherit;
   font-size: 0.8125rem;
   font-weight: 600;
   text-align: center;
   cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.auth-page__forgot:hover:not(:disabled) {
+  color: var(--color-on-background);
+  background: color-mix(in srgb, var(--color-on-surface) 6%, transparent);
 }
 
 .auth-page__forgot:disabled {
@@ -3837,34 +3901,31 @@
   gap: 12px;
   cursor: pointer;
   user-select: none;
-  padding: 11px 14px;
-  margin-top: 4px;
+  padding: 12px 14px;
   border-radius: 12px;
-  background: color-mix(in srgb, var(--color-surface-variant) 28%, transparent);
-  border: 1px solid color-mix(in srgb, var(--color-outline-variant) 50%, transparent);
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+  background: color-mix(in srgb, var(--color-surface) 78%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-outline) 75%, transparent);
+  transition: background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
 }
 
 .auth-page__remember:hover {
-  background: color-mix(in srgb, var(--color-surface-variant) 48%, transparent);
-  border-color: color-mix(in srgb, var(--color-primary) 35%, transparent);
-  transform: translateY(-1px);
+  background: var(--color-surface);
+  border-color: color-mix(in srgb, var(--color-income) 40%, var(--color-outline));
 }
 
-.auth-page__remember:focus-within {
-  border-color: var(--color-primary);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-primary) 24%, transparent);
+.auth-page__remember:has(:focus-visible) {
+  border-color: var(--color-focus);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-focus) 24%, transparent);
 }
 
 .auth-page__remember--checked {
-  background: color-mix(in srgb, var(--color-primary) 8%, var(--color-surface));
-  border-color: color-mix(in srgb, var(--color-primary) 38%, transparent);
+  background: color-mix(in srgb, var(--color-income) 10%, var(--color-surface));
+  border-color: color-mix(in srgb, var(--color-income) 42%, transparent);
 }
 
 .auth-page__remember--disabled {
   opacity: 0.5;
   cursor: not-allowed;
-  transform: none !important;
 }
 
 .auth-page__custom-checkbox {
@@ -3877,27 +3938,27 @@
   min-height: 20px;
   margin-top: 1px;
   border-radius: 6px;
-  border: 1.5px solid color-mix(in srgb, var(--color-outline) 65%, transparent);
+  border: 1.5px solid color-mix(in srgb, var(--color-on-surface-variant) 55%, var(--color-outline));
   background: var(--color-surface);
-  color: var(--color-on-primary, #ffffff);
-  transition: all 0.18s cubic-bezier(0.4, 0, 0.2, 1);
+  color: var(--color-on-income, #09090B);
+  transition: background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
   box-sizing: border-box;
 }
 
 .auth-page__remember:hover .auth-page__custom-checkbox {
-  border-color: var(--color-primary);
+  border-color: var(--color-income);
 }
 
 .auth-page__remember--checked .auth-page__custom-checkbox {
-  background: var(--color-primary);
-  border-color: var(--color-primary);
-  box-shadow: 0 2px 8px -1px color-mix(in srgb, var(--color-primary) 45%, transparent);
+  background: var(--color-income);
+  border-color: var(--color-income);
+  box-shadow: 0 2px 8px -1px color-mix(in srgb, var(--color-income) 40%, transparent);
 }
 
 .auth-page__custom-checkbox-icon {
   opacity: 0;
   transform: scale(0.5);
-  transition: all 0.18s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+  transition: opacity 0.18s ease, transform 0.18s cubic-bezier(0.175, 0.885, 0.32, 1.275);
 }
 
 .auth-page__remember--checked .auth-page__custom-checkbox-icon {
@@ -3920,9 +3981,17 @@
 }
 
 .auth-page__remember-sub {
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   line-height: 1.35;
-  color: var(--color-on-surface-subtle);
+  color: var(--color-on-surface-variant);
+}
+
+[data-theme='light'] .auth-page__remember {
+  background: var(--color-surface-variant);
+}
+
+[data-theme='light'] .auth-page__remember--checked {
+  background: color-mix(in srgb, var(--color-income) 8%, var(--color-surface));
 }
 
 @keyframes auth-card-in {
@@ -3972,18 +4041,28 @@
 
 .auth-page__tabs {
   width: 100%;
-  margin-bottom: 28px;
+  margin-bottom: 24px;
+}
+
+.auth-page__tabs .segmented__item {
+  padding: 10px 12px;
+  font-size: 0.8125rem;
+  letter-spacing: 0.01em;
 }
 
 .auth-page__form {
   width: 100%;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 16px;
   padding: 0;
   background: none;
   border: none;
   box-shadow: none;
+}
+
+.auth-page__form .field {
+  gap: 6px;
 }
 
 .auth-page__password {
@@ -4017,13 +4096,13 @@
   background: color-mix(in srgb, var(--color-on-surface) 6%, transparent);
 }
 
-.auth-page__password-toggle:active {
+.auth-page__password-toggle:active:not(:disabled) {
   transform: translateY(-50%) scale(0.9);
 }
 
-/* Focus micro-interaction — a gentle lift so the active field feels tactile */
-.auth-page__form .field__input:focus {
-  transform: translateY(-1px);
+.auth-page__password-toggle:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 /* Messages animate in rather than snapping into the layout */
@@ -4096,7 +4175,7 @@
   font-size: 0.75rem;
   font-weight: 500;
   color: var(--color-on-surface-variant);
-  margin-top: 28px;
+  margin: 20px 0 0;
 }
 
 .auth-page__alert {
@@ -4294,6 +4373,7 @@
   position: absolute;
   top: 14px;
   right: 16px;
+  min-height: 40px;
   padding: 8px 14px;
   border: none;
   border-radius: 999px;
@@ -4466,6 +4546,16 @@
 }
 
 /* ── Buttons ── */
+/* Zero-specificity sizing floor so bare `.btn` call sites (empty states,
+   recovery screens, recurring issues) never collapse to UA 1px 6px padding
+   on desktop, while utility (`py-*`/`px-*`) and component classes override cleanly. */
+:where(.btn) {
+  min-height: 44px;
+  padding: 10px 18px;
+  font-size: 0.875rem;
+  line-height: 1.25;
+}
+
 .btn {
   display: inline-flex;
   align-items: center;
@@ -4475,7 +4565,7 @@
   cursor: pointer;
   font-weight: 700;
   text-transform: lowercase;
-  transition: filter 0.15s ease, transform 0.15s ease, background 0.15s ease, opacity 0.15s ease;
+  transition: filter 0.15s ease, transform 0.15s ease, background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease;
 }
 
 .btn:active:not(:disabled) {
@@ -4599,6 +4689,11 @@
 .settings-row__icon-tile[data-tint='income'] {
   background: color-mix(in srgb, var(--color-income) 12%, transparent);
   color: var(--color-income-text);
+}
+
+.settings-row__icon-tile[data-tint='expense'] {
+  background: color-mix(in srgb, var(--color-expense) 12%, transparent);
+  color: var(--color-expense-text);
 }
 
 .settings-row__icon-tile[data-tint='neutral'] {
@@ -4729,7 +4824,7 @@
  *  ═══════════════════════════════════════════════════ */
 
 .monolith-container {
-  max-width: var(--monolith-max-width);
+  max-width: var(--monolith-max-width, 440px);
   margin: 0 auto;
 }
 
@@ -4856,6 +4951,11 @@
   font-size: 0.8125rem;
   line-height: 1.45;
   color: var(--color-on-surface-variant);
+}
+
+.category-budgets p.category-budgets__error {
+  color: var(--color-expense-text);
+  font-weight: 600;
 }
 
 /* F-05: actual vs upcoming split under an anticipated budget total. */

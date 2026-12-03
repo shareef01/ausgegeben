@@ -78,6 +78,63 @@
   color: var(--color-on-accent, #ffffff);
 }
 
+:root[data-theme-name='lavender'] .auth-page::before,
+:root[data-theme-name='soft_light'] .auth-page::before {
+  background: radial-gradient(
+    110% 70% at 50% -5%,
+    color-mix(in srgb, var(--color-accent) 14%, transparent),
+    transparent 62%
+  );
+}
+
+:root[data-theme-name='lavender'] .auth-page__tabs .segmented__item--active,
+:root[data-theme-name='soft_light'] .auth-page__tabs .segmented__item--active {
+  background: var(--color-accent);
+  color: var(--color-on-accent, #ffffff);
+  box-shadow:
+    0 1px 0 color-mix(in srgb, #ffffff 28%, transparent) inset,
+    0 4px 14px color-mix(in srgb, var(--color-accent) 30%, transparent);
+}
+
+:root[data-theme-name='lavender'] .auth-page__submit:not(:disabled),
+:root[data-theme-name='soft_light'] .auth-page__submit:not(:disabled) {
+  background: var(--color-accent);
+  color: var(--color-on-accent, #ffffff);
+  box-shadow:
+    0 4px 16px color-mix(in srgb, var(--color-accent) 26%, transparent),
+    inset 0 1px 0 color-mix(in srgb, #ffffff 22%, transparent);
+}
+
+:root[data-theme-name='lavender'] .auth-page__remember:hover,
+:root[data-theme-name='soft_light'] .auth-page__remember:hover {
+  border-color: color-mix(in srgb, var(--color-accent) 42%, var(--color-outline));
+}
+
+:root[data-theme-name='lavender'] .auth-page__remember:hover .auth-page__custom-checkbox,
+:root[data-theme-name='soft_light'] .auth-page__remember:hover .auth-page__custom-checkbox {
+  border-color: var(--color-accent);
+}
+
+:root[data-theme-name='lavender'] .auth-page__remember--checked,
+:root[data-theme-name='soft_light'] .auth-page__remember--checked {
+  background: color-mix(in srgb, var(--color-accent) 8%, var(--color-surface));
+  border-color: color-mix(in srgb, var(--color-accent) 42%, transparent);
+}
+
+:root[data-theme-name='lavender'] .auth-page__remember--checked .auth-page__custom-checkbox,
+:root[data-theme-name='soft_light'] .auth-page__remember--checked .auth-page__custom-checkbox {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-on-accent, #ffffff);
+  box-shadow: 0 2px 8px -1px color-mix(in srgb, var(--color-accent) 40%, transparent);
+}
+
+:root[data-theme-name='lavender'] .auth-page__form .field__input:focus,
+:root[data-theme-name='soft_light'] .auth-page__form .field__input:focus {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 16%, transparent);
+}
+
 /* ── Sidebar Filters ── */
 .record-filters {
   background: var(--glass-bg-elevated);
@@ -323,13 +380,13 @@
 
 /* Transfers are neither income nor expense; the chip exists so the net above is explainable. */
 .finance-stat-chip--transfer .finance-stat-chip__icon {
-  color: var(--color-transfer);
+  color: var(--color-transfer-text);
   background: color-mix(in srgb, var(--color-transfer) 14%, transparent);
 }
 
 .finance-stat-chip--transfer .finance-stat-chip__value,
 .finance-stat-chip--transfer .money {
-  color: var(--color-transfer);
+  color: var(--color-transfer-text);
 }
 
 /* ── Most-spent card: name plus how much and what share ── */

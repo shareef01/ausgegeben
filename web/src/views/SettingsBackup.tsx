@@ -479,7 +479,9 @@ export function SettingsBackupDialogs({ backup }: { backup: SettingsBackupState 
                   currency: pendingRestore.summary.currency,
                 })}
               </p>
-              {pendingRestore.backup.schemaVersion === 1 && <p>{t('categoryBudgetV1')}</p>}
+              {pendingRestore.backup.schemaVersion === 1 && (
+                <p className="confirm-dialog__message">{t('categoryBudgetV1')}</p>
+              )}
               {pendingRestore.summary.monthlyBudget ? (
                 <p className="confirm-dialog__message">
                   {t('settingsRestoreBackupBudget', {

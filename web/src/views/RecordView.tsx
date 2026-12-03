@@ -390,6 +390,7 @@ export function RecordView({ onEdit, onAdd }: RecordViewProps) {
                       type="text"
                       inputMode="decimal"
                       aria-invalid={amountError}
+                      aria-describedby={amountError ? 'record-amount-error' : undefined}
                       placeholder={t('filterMinAmount')}
                       className="record-amount-input"
                       value={minAmountInput}
@@ -404,20 +405,21 @@ export function RecordView({ onEdit, onAdd }: RecordViewProps) {
                       type="text"
                       inputMode="decimal"
                       aria-invalid={amountError}
+                      aria-describedby={amountError ? 'record-amount-error' : undefined}
                       placeholder={t('filterMaxAmount')}
                       className="record-amount-input"
                       value={maxAmountInput}
                       onChange={(e) => handleMaxAmountChange(e.target.value)}
                     />
                   </div>
-            </div>
-            </div>
+                </div>
+                {amountError && <p id="record-amount-error" className="record-filter-error" role="alert">{t('filterAmountError')}</p>}
+              </div>
 
-            <hr className="record-filters__divider" />
+              <hr className="record-filters__divider" />
 
-            <div className="record-filter-section">
-              {amountError && <p role="alert">{t('filterAmountError')}</p>}
-              <label htmlFor="record-sort-select" className="record-filter-label">{t('filterSortBy')}</label>
+              <div className="record-filter-section">
+                <label htmlFor="record-sort-select" className="record-filter-label">{t('filterSortBy')}</label>
               <select
                 id="record-sort-select"
                 className="record-sort-select"
