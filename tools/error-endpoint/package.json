@@ -14,7 +14,7 @@
     "dev": "wrangler dev"
   },
   "devDependencies": {
-    "wrangler": "^4.155.0"
+    "wrangler": "^4.169.0"
   },
   "overrides": {
     "sharp": "0.35.5",
