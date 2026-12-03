@@ -23,7 +23,7 @@ export function OnboardingView({ onComplete }: OnboardingViewProps) {
 
   return (
     <main className="app-shell auth-page onboarding-page p-4">
-      <div className="auth-page__card onboarding-card monolith-container py-12">
+      <div className="auth-page__card onboarding-card monolith-container py-10">
         {!isLast && (
           <button
             type="button"
@@ -33,8 +33,8 @@ export function OnboardingView({ onComplete }: OnboardingViewProps) {
             {t('onboardingSkip')}
           </button>
         )}
-        <div className="onboarding-card__hero mb-10">
-          <AppBrandIcon size={72} className="onboarding-card__app-icon mb-6" />
+        <div className="onboarding-card__hero mb-6">
+          <AppBrandIcon size={60} className="onboarding-card__app-icon mb-4" />
           <h1 className="text-2xl font-extrabold tracking-tight text-on-background mb-1">
             {t('appName').toLowerCase()}
           </h1>
