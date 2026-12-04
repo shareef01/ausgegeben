@@ -992,13 +992,14 @@ private fun DayTotals(
         if (dayIncome > 0) {
             val incomeFormatted = if (privacyMode) "•••••" else "+${CurrencyUtils.formatAmount(dayIncome, currencyCode)}"
             val incomeLabel = stringResource(R.string.filter_income)
-            Text(
+            AutoScalingText(
                 text = incomeFormatted,
                 style = MaterialTheme.typography.labelLarge.copy(
-                    color = incomeColor,
-                    textAlign = TextAlign.End,
                     fontFeatureSettings = "tnum",
                 ),
+                minFontSize = 8.sp,
+                color = incomeColor,
+                textAlign = TextAlign.End,
                 modifier = Modifier.semantics {
                     contentDescription = "$incomeLabel: $incomeFormatted"
                 }
@@ -1007,13 +1008,14 @@ private fun DayTotals(
         if (dayExpense > 0) {
             val expenseFormatted = if (privacyMode) "•••••" else "−${CurrencyUtils.formatAmount(dayExpense, currencyCode)}"
             val expenseLabel = stringResource(R.string.filter_expense)
-            Text(
+            AutoScalingText(
                 text = expenseFormatted,
                 style = MaterialTheme.typography.labelLarge.copy(
-                    color = expenseColor,
-                    textAlign = TextAlign.End,
                     fontFeatureSettings = "tnum",
                 ),
+                minFontSize = 8.sp,
+                color = expenseColor,
+                textAlign = TextAlign.End,
                 modifier = Modifier.semantics {
                     contentDescription = "$expenseLabel: $expenseFormatted"
                 }
@@ -1453,7 +1455,7 @@ fun TransactionRow(
                 }
             },
             amount = {
-                Text(
+                AutoScalingText(
                     text = if (privacyMode) {
                         "•••••"
                     } else {
@@ -1467,9 +1469,10 @@ fun TransactionRow(
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                         fontFeatureSettings = "tnum",
-                        color = amountColor,
-                        textAlign = TextAlign.End
-                    )
+                    ),
+                    minFontSize = 8.sp,
+                    color = amountColor,
+                    textAlign = TextAlign.End,
                 )
             },
         )

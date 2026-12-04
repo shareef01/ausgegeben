@@ -864,14 +864,16 @@ private fun CategoryMetricRow(
                     }
                 },
                 amount = {
-                    Text(
+                    AutoScalingText(
                         text = if (privacyMode) "•••••" else CurrencyUtils.formatAmount(amount, currencyCode),
                         style = TextStyle(
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                             fontFeatureSettings = "tnum",
-                            color = MaterialTheme.colorScheme.onSurface,
                         ),
+                        minFontSize = 8.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.End,
                     )
                 },
             )
