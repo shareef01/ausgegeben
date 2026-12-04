@@ -264,6 +264,7 @@ jobs:
           chmod +x gradlew
       - run: exec python3 -B scripts/test_firestore_recovery_runner.py
       - run: exec bash scripts/run-firestore-recovery-tests.sh
+      - run: exec python3 -B scripts/test_firestore_recovery_runner.py --integration
 
   gate-browser-security:
     needs: resolve

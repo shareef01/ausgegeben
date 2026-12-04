@@ -452,11 +452,10 @@
   }
 
   /* Side columns stay beside the list only while they fit the window (RecordView measures
-     this with useFitsViewport). Taller than the window, they scroll with the page instead of
-     becoming a second scroll area inside it. */
+     this with useFitsViewport). Offset clears the sticky desktop header (~64px). */
   .sidebar-layout--record [data-sticky] {
     position: sticky;
-    top: 16px;
+    top: 76px;
     align-self: start;
   }
 }
@@ -521,6 +520,476 @@
 }
 
 .record-filters-toggle--open {
-  color: var(--color-income);
-  border-color: color-mix(in srgb, var(--color-income) 45%, transparent);
+  color: var(--color-income-text);
+  border-color: var(--color-income-text);
+}
+
+/* ── Calm Fintech Refinement: remove decorative neon glows & enforce crisp hierarchy ── */
+.app-header__nav-thumb {
+  box-shadow: none;
+}
+
+.fab-add {
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.16);
+}
+
+.segmented__item--active {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+
+.record-most-spent__detail {
+  opacity: 1;
+}
+
+.recurring-item--paused {
+  opacity: 0.76;
+}
+
+/* ── Header actions & Privacy Mode toggle ── */
+.app-header__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.app-header__privacy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--surface-border);
+  background: var(--color-surface);
+  color: var(--color-on-surface-variant);
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+
+.app-header__privacy:hover {
+  background: var(--state-hover);
+  color: var(--color-on-surface);
+}
+
+.app-header__privacy--active {
+  color: var(--color-primary);
+  border-color: var(--color-primary);
+  background: color-mix(in srgb, var(--color-primary) 10%, var(--color-surface));
+}
+
+.app-header__privacy:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+/* ── Interactive Top-Category Footnote & Upcoming Scheduled Bills ── */
+.record-most-spent--interactive {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  text-align: center;
+  border-radius: 10px;
+  padding: 6px 8px;
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+.record-most-spent--interactive:hover {
+  background: var(--state-hover);
+}
+
+.record-most-spent--interactive:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.upcoming-bills-card {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.upcoming-bills-card__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.upcoming-bills-card__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--color-on-surface);
+}
+
+.upcoming-bills-card__total {
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: var(--color-expense-text);
+}
+
+.upcoming-bills-card__sub {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--color-on-surface-variant);
+}
+
+.upcoming-bills-card__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.upcoming-bills-card__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8125rem;
+  padding-top: 6px;
+  border-top: 1px solid var(--hairline-divider);
+}
+
+.upcoming-bills-card__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-on-surface);
+}
+
+.upcoming-bills-card__date {
+  flex: 0 0 auto;
+  font-size: 0.75rem;
+  color: var(--color-on-surface-variant);
+}
+
+.upcoming-bills-card__amount {
+  flex: 0 0 auto;
+  font-weight: 600;
+  color: var(--color-on-surface);
+}
+
+/* ── Active filter summary pills when mobile advanced filters are collapsed ── */
+.record-active-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.record-active-summary__chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  background: var(--color-surface-variant);
+  border: 1px solid var(--surface-border);
+  color: var(--color-on-surface);
+}
+
+/* ── Fast Transaction Entry enhancements ── */
+.add-txn__math-preview {
+  margin: 4px 0 0;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--color-income-text);
+}
+
+.add-txn__date-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.add-txn__date-chips,
+.add-txn__recent-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.add-txn__recent-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--color-on-surface-variant);
+}
+
+.add-txn__quick-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--surface-border);
+  background: var(--color-surface-variant);
+  color: var(--color-on-surface);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+
+.add-txn__quick-chip:hover {
+  background: var(--state-hover);
+  border-color: var(--color-outline);
+}
+
+.add-txn__quick-chip--active {
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  border-color: var(--color-primary);
+}
+
+.add-txn__quick-chip:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.add-txn__duplicate-notice {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--color-warning-text);
+  background: color-mix(in srgb, var(--color-warning) 12%, var(--color-surface));
+  border: 1px solid color-mix(in srgb, var(--color-warning) 45%, transparent);
+}
+
+.add-txn__footer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+}
+
+.add-txn__footer-actions > .add-txn__save {
+  flex: 1 1 140px;
+}
+
+.add-txn__save-another {
+  flex: 1 1 140px;
+  min-height: 48px;
+}
+
+/* ── Insights Interactive Drill-Down Rows & CashFlow Series Controls ── */
+.insights-category-card__item,
+.insights-movers-card__item {
+  list-style: none;
+}
+
+.insights-category-card__row--interactive,
+.insights-movers-card__row--interactive {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 10px;
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+.insights-category-card__row--interactive:hover,
+.insights-movers-card__row--interactive:hover {
+  background: var(--state-hover);
+}
+
+.insights-category-card__row--interactive:focus-visible,
+.insights-movers-card__row--interactive:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
+}
+
+.cashflow-chart__controls {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.cashflow-chart__series-btn {
+  min-height: 32px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--surface-border);
+  background: var(--color-surface-variant);
+  color: var(--color-on-surface-variant);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+
+.cashflow-chart__series-btn:hover {
+  color: var(--color-on-surface);
+  border-color: var(--color-outline);
+}
+
+.cashflow-chart__series-btn--active {
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  border-color: var(--color-primary);
+}
+
+.cashflow-chart__series-btn:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+/* ── Custom accessible Category Budget progress bar (replaces native <progress>) ── */
+.category-budget-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--color-surface-variant);
+  border: 1px solid var(--hairline-border);
+  overflow: hidden;
+}
+
+.category-budget-track__fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width var(--dur-base) var(--ease-out);
+}
+
+.category-budget-track__fill--normal {
+  background: var(--color-primary);
+}
+
+.category-budget-track__fill--warning,
+.category-budget-track__fill--projected {
+  background: var(--color-warning);
+}
+
+.category-budget-track__fill--reached,
+.category-budget-track__fill--over {
+  background: var(--color-expense);
+}
+
+/* ── PWA Update Banner ── */
+.pwa-update-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border-radius: 14px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-outline);
+  font-size: 0.875rem;
+}
+
+.pwa-update-banner__actions {
+  display: inline-flex;
+  gap: 8px;
+}
+
+/* ── High-Contrast & Forced-Colors Accessibility ── */
+:root[data-high-contrast='true'] .card,
+:root[data-high-contrast='true'] .card--pro,
+:root[data-high-contrast='true'] .record-filters,
+:root[data-high-contrast='true'] .insights-period-card,
+:root[data-high-contrast='true'] .insights-summary-dock,
+:root[data-high-contrast='true'] .bottom-nav-pill,
+:root[data-high-contrast='true'] .field__input,
+:root[data-high-contrast='true'] .record-amount-input,
+:root[data-high-contrast='true'] .record-sort-select,
+:root[data-high-contrast='true'] .record-search {
+  border-width: 1.5px;
+  border-color: var(--color-outline);
+  box-shadow: none;
+}
+
+:root[data-high-contrast='true'] :focus-visible {
+  outline: 3px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+@media (forced-colors: active) {
+  .card,
+  .card--pro,
+  .btn,
+  .field__input,
+  .bottom-nav-pill,
+  .app-header__nav,
+  .record-category-chip,
+  .add-txn__cat {
+    border: 1px solid CanvasText;
+  }
+  .app-header__nav-item--active,
+  .bottom-nav-pill__item--active,
+  .record-category-chip--active,
+  .add-txn__cat--selected {
+    outline: 2px solid Highlight;
+  }
+}
+
+.add-txn__form {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.pwa-update-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  margin: 0 auto 12px;
+  padding: 10px 14px;
+  max-width: var(--content-max-width);
+  width: calc(100% - 24px);
+  border-radius: var(--radius-card);
+  background: var(--surface-card);
+  border: 1px solid var(--color-primary);
+  color: var(--color-on-surface);
+}
+
+.pwa-update-banner__text {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+.pwa-update-banner__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pwa-update-banner__btn {
+  padding: 6px 12px;
+  min-height: 36px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-outline);
+  background: transparent;
+  color: var(--color-on-surface);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pwa-update-banner__btn--primary {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: var(--color-on-accent);
 }

@@ -4,7 +4,7 @@ import { categoryBudgetRepository, categoryBudgetProgress, budgetAllocation } fr
 import { useCategoryBudgets } from '@/viewmodels/useCategoryBudgets';
 import { useTranslation } from '@/i18n';
 import { usePreferencesStore } from '@/services/preferencesStore';
-import { CategoryIconTile } from '@/components/ui';
+import { CategoryIconTile, maskAmount } from '@/components/ui';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { formatAmount, formatAmountForInput, colorIntToHex } from '@/utils/currency';
 import { parseRecordAmount } from '@/viewmodels/useRecordViewModel';
@@ -34,8 +34,12 @@ export function CategoryBudgetManager() {
   const eligibleBudgets = rows.filter(b => categoryIds.has(b.categoryId));
   const allocation = budgetAllocation(eligibleBudgets, globalBudget);
   const parsed = parseRecordAmount(amount, locale), percent = Number(threshold);
-  const valid = parsed != null && parsed > 0 && parsed < 1e9 && /^\d+$/.test(threshold) && percent >= 1 && percent <= 100;
+  const amountValid = parsed != null && parsed > 0 && parsed < 1e9;
+  const thresholdValid = /^\d+$/.test(threshold) && percent >= 1 && percent <= 100;
+  const valid = amountValid && thresholdValid;
   const showValidationError = !valid && (touched || amount.length > 0);
+  const showAmountError = !amountValid && (touched || amount.length > 0);
+  const showThresholdError = !thresholdValid && touched;
   const save = async (remove = false) => {
     if (!uid || !selected || saving || (!remove && !valid)) return;
     setSaving(true); setError(false);
@@ -44,7 +48,7 @@ export function CategoryBudgetManager() {
       setSelected(null); editorTrigger.current?.focus();
     } catch { setError(true); } finally { setSaving(false); }
   };
-  return <section className="card settings-budget-edit category-budgets" aria-label={t('categoryBudgetTitle')}>
+  return <section id="settings-category-budgets" className="card settings-budget-edit category-budgets" aria-label={t('categoryBudgetTitle')}>
     <h2>{t('categoryBudgetTitle')}</h2><p>{t('categoryBudgetRepeat')}</p>
     <p>{t('categoryBudgetAllocated')}: {formatAmount(allocation.total, currency)}{allocation.unallocated != null ? ` · ${t('categoryBudgetUnallocated')}: ${formatAmount(allocation.unallocated, currency)}` : ''}</p>
     {allocation.overAllocated > 0 && <p role="status">{t('categoryBudgetAbove')}: {formatAmount(allocation.overAllocated, currency)}</p>}
@@ -56,9 +60,9 @@ export function CategoryBudgetManager() {
     })}</div>
     {selected && <form className="settings-budget-edit" onSubmit={e => { e.preventDefault(); setTouched(true); void save(); }}>
       <h3>{categories.find(c => c.id === selected)?.name}</h3>
-      <label className="field"><span className="field__label">{t('categoryBudgetLimit')}</span><input autoFocus className="field__input" inputMode="decimal" value={amount} onChange={e => { setTouched(true); setAmount(e.target.value); }} aria-invalid={showValidationError || undefined} aria-describedby={showValidationError ? "category-budget-error" : undefined} /></label>
-      <label className="field"><span className="field__label">{t('categoryBudgetThreshold')}</span><input className="field__input" inputMode="numeric" value={threshold} onChange={e => { setTouched(true); setThreshold(e.target.value); }} aria-invalid={showValidationError || undefined} aria-describedby={showValidationError ? "category-budget-error" : undefined} /></label>
-      {showValidationError && <p id="category-budget-error" className="category-budgets__error">{t('categoryBudgetInvalid')}</p>}{error && <p className="category-budgets__error" role="alert">{t('categoryBudgetConflict')}</p>}
+      <label className="field"><span className="field__label">{t('categoryBudgetLimit')}</span><input autoFocus className="field__input" inputMode="decimal" value={amount} onChange={e => { setTouched(true); setAmount(e.target.value); }} aria-invalid={showAmountError || undefined} aria-describedby={showAmountError ? "category-budget-error" : undefined} /></label>
+      <label className="field"><span className="field__label">{t('categoryBudgetThreshold')}</span><input className="field__input" inputMode="numeric" value={threshold} onChange={e => { setTouched(true); setThreshold(e.target.value); }} aria-invalid={showThresholdError || undefined} aria-describedby={showThresholdError ? "category-budget-error" : undefined} /></label>
+      {showValidationError && <p id="category-budget-error" className="category-budgets__error" role="alert">{t('categoryBudgetInvalid')}</p>}{error && <p className="category-budgets__error" role="alert">{t('categoryBudgetConflict')}</p>}
       <div className="settings-budget-edit__actions"><button className="btn btn-primary" disabled={!valid || saving}>{t('actionSave')}</button>
       {budgetsById.has(selected) ? <button type="button" className="btn btn-secondary" disabled={saving} onClick={() => setConfirmRemoval(true)}>{t('categoryBudgetRemove')}</button> : null}
       <button type="button" className="btn btn-secondary" disabled={saving} onClick={() => { setSelected(null); editorTrigger.current?.focus(); }}>{t('actionCancel')}</button></div>
@@ -88,9 +92,11 @@ export function CategoryBudgetInsights({
   /** Local-midnight start of tomorrow: rows at/after it are upcoming, not spent. */
   cutoffMillis?: number;
 }) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const state = useCategoryBudgets();
   const currency = usePreferencesStore(s => s.currency);
+  const privacyMode = usePreferencesStore(s => s.privacyMode);
+  const fmt = (value: number) => maskAmount(formatAmount(value, currency, true, locale), privacyMode);
   const progress = useMemo(
     () => categoryBudgetProgress(state.rows, categories, expenses, cutoffMillis),
     [state.rows, categories, expenses, cutoffMillis],
@@ -105,23 +111,29 @@ export function CategoryBudgetInsights({
       {empty && (
         <>
           <p>{t('categoryBudgetEmpty')}</p>
-          {onManage && <button className="btn btn-secondary" onClick={onManage}>{t('categoryBudgetTitle')}</button>}
+          {onManage && <button type="button" className="btn btn-secondary" onClick={onManage}>{t('categoryBudgetTitle')}</button>}
         </>
       )}
       {progress.map(p => (
         <div className="settings-budget-edit" key={p.categoryId}>
           <CategoryIconTile iconName={p.category.iconName} color={colorIntToHex(p.category.colorInt)} size={32} />
           <h3>{p.category.name}</h3>
-          <p>
-            {t(p.upcoming > 0 ? 'categoryBudgetAnticipated' : 'categoryBudgetSpent')}: {formatAmount(p.spent, currency)} / {formatAmount(p.monthlyLimit, currency)}
+          <p className="tabular-nums">
+            {t(p.upcoming > 0 ? 'categoryBudgetAnticipated' : 'categoryBudgetSpent')}: {fmt(p.spent)} / {fmt(p.monthlyLimit)}
             <span className="category-budget-percent"> · {Math.round(p.percent)}%</span>
           </p>
-          <progress aria-label={p.category.name} max="100" value={Math.min(100, p.percent)} data-state={p.state} />
+          <progress
+            max={100}
+            value={Math.min(100, Math.round(p.percent))}
+            data-state={p.state}
+            aria-label={p.category.name}
+            aria-valuetext={`${Math.round(p.percent)}%`}
+          />
           {p.upcoming > 0 && (
             // Additive clarification (F-05): the progress above keeps its anticipated
             // meaning; this line separates actual from future-dated spending.
-            <p className="category-budget-split">
-              {t('categoryBudgetSpentToDate')}: {formatAmount(p.spentToDate, currency)} · {t('categoryBudgetUpcoming')}: {formatAmount(p.upcoming, currency)}
+            <p className="category-budget-split tabular-nums">
+              {t('categoryBudgetSpentToDate')}: {fmt(p.spentToDate)} · {t('categoryBudgetUpcoming')}: {fmt(p.upcoming)}
             </p>
           )}
           {(!cached || p.state !== 'normal') && (
@@ -138,7 +150,7 @@ export function CategoryBudgetInsights({
             </p>
           )}
           {(!cached || p.overspent > 0) && (
-            <p>{t(p.state === 'projected' ? 'categoryBudgetProjectedOver' : p.overspent > 0 ? 'categoryBudgetOverspent' : 'categoryBudgetRemaining')}: {formatAmount(p.overspent || p.remaining, currency)}</p>
+            <p className="tabular-nums">{t(p.state === 'projected' ? 'categoryBudgetProjectedOver' : p.overspent > 0 ? 'categoryBudgetOverspent' : 'categoryBudgetRemaining')}: {fmt(p.overspent || p.remaining)}</p>
           )}
         </div>
       ))}

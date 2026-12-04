@@ -146,9 +146,25 @@ export function writablePreferencesRevision(
   return (storedRevision ?? 0) < target ? target : null;
 }
 
-/** Category revision for a restore write: the file's value, never later than now. */
-export function restoredCategoryRevision(backupRevision: number | undefined, now = Date.now()): number {
-  return typeof backupRevision === 'number' ? Math.min(backupRevision, now) : now;
+/**
+ * Category revision for a restore write: the file's positive value capped at now,
+ * never below 1 (rules require `updatedAt > 0`), and never below the currently
+ * stored server revision (rules enforce `monotonicallyIncreasingUpdatedAt`).
+ */
+export function restoredCategoryRevision(
+  backupRevision: number | undefined,
+  now = Date.now(),
+  existingRevision?: number | null,
+): number {
+  const fromBackup =
+    typeof backupRevision === 'number' && Number.isFinite(backupRevision) && backupRevision > 0
+      ? Math.min(backupRevision, now)
+      : now;
+  const floor =
+    typeof existingRevision === 'number' && Number.isFinite(existingRevision) && existingRevision > 0
+      ? existingRevision
+      : 1;
+  return Math.max(fromBackup, floor);
 }
 
 /**

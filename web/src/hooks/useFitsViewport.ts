@@ -8,7 +8,7 @@ import { useEffect, useState, type RefObject } from 'react';
  * scroll area inside the page. CSS cannot compare an element's height with the viewport, so
  * this measures it and re-measures on resize and content changes.
  */
-export function useFitsViewport(ref: RefObject<HTMLElement | null>, enabled: boolean, margin = 32): boolean {
+export function useFitsViewport(ref: RefObject<HTMLElement | null>, enabled: boolean, margin = 96): boolean {
   const [fits, setFits] = useState(false);
 
   useEffect(() => {

@@ -4,8 +4,8 @@
 
 [data-theme='dark'] {
   --color-label-muted: var(--color-on-surface-variant);
-  --color-balance-positive: var(--color-income);
-  --color-balance-negative: var(--color-expense);
+  --color-balance-positive: var(--color-income-text);
+  --color-balance-negative: var(--color-expense-text);
   --color-stat-value: var(--color-on-background);
 }
 
@@ -30,10 +30,6 @@
 
 [data-theme='dark'] .finance-stat-chip__label {
   color: var(--color-label-muted);
-}
-
-[data-theme='dark'] .finance-stat-chip .money--stat {
-  color: var(--color-stat-value);
 }
 
 /* ── Input autofill ── */

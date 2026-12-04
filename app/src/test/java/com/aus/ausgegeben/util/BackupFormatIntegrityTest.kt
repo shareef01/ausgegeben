@@ -136,8 +136,12 @@ class BackupFormatIntegrityTest {
         assertEquals(now + 60_001, BackupFormat.restoredPreferencesRevision(now + 60_000, now))
         assertEquals(now + 240_000, BackupFormat.restoredPreferencesRevision(Long.MAX_VALUE / 2, now))
         assertEquals(now, BackupFormat.restoredCategoryRevision(null, now))
+        assertEquals(now, BackupFormat.restoredCategoryRevision(0L, now))
         assertEquals(now - 5, BackupFormat.restoredCategoryRevision(now - 5, now))
         assertEquals(now, BackupFormat.restoredCategoryRevision(now + 3_600_000, now))
+        // Never regresses below an existing server revision.
+        assertEquals(now - 1_000, BackupFormat.restoredCategoryRevision(now - 10_000, now, now - 1_000))
+        assertEquals(now + 5_000, BackupFormat.restoredCategoryRevision(0L, now, now + 5_000))
         assertEquals(now + 240_000, BackupFormat.restoredPreferencesRevision(Long.MAX_VALUE, now))
     }
 

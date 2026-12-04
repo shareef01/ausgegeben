@@ -1,5 +1,8 @@
-import { useState, useEffect, lazy, Suspense, type JSX } from 'react';
+import { useState, useEffect, useRef, useCallback, lazy, Suspense, type JSX } from 'react';
+import { Eye, EyeOff } from 'lucide-react';
 import { useCssProps } from '@/utils/cssVars';
+import { usePreferencesStore } from '@/services/preferencesStore';
+import { useRecordSessionStore } from '@/services/recordSessionStore';
 import { RecordView } from '@/views/RecordView';
 import { guardChunkImport, preloadChunks } from '@/services/staleBuild';
 import { staleBuildModule } from '@/components/StaleBuildNotice';
@@ -21,6 +24,7 @@ const CategoriesView = lazy(guardChunkImport(() => loadCategories().then((m) => 
 const SHELL_CHUNKS = [loadInsights, loadSettings, loadAddTransaction, loadCategories, loadRecurring];
 import { ToastHost } from '@/components/ToastHost';
 import { RecurringIssuesWarning } from '@/components/RecurringIssuesWarning';
+import { PwaUpdateBanner } from '@/components/PwaUpdateBanner';
 import { IconAdd, IconInsights, IconRecord, IconSettings } from '@/components/Icons';
 import { AppBrandIcon } from '@/components/AppBrandIcon';
 import { useTranslation } from '@/i18n';
@@ -50,13 +54,27 @@ export function MainShell() {
   const isDesktop = useMediaQuery('(min-width: 768px)');
   const isOnline = useOnlineStatus();
   const queuedWritesPending = useQueuedWritesStore((s) => s.pending > 0);
+  const privacyMode = usePreferencesStore((s) => s.privacyMode);
+  const togglePrivacyMode = usePreferencesStore((s) => s.togglePrivacyMode);
+  const scrollByTabRef = useRef<Partial<Record<AppTab, number>>>({});
   // UX-4: the URL is the source of truth for the active tab, so Back/Forward, reload and a
   // copied link all agree with what is on screen. `?tab=` rather than a fragment because
   // `#app-main` belongs to the skip link.
   const [tab, setTab] = useState<AppTab>(() =>
     typeof window === 'undefined' ? 'record' : readTabFromSearch(window.location.search),
   );
-  const [txnOverlay, setTxnOverlay] = useState<TxnOverlay>(null);
+  const [txnOverlay, setTxnOverlay] = useState<TxnOverlay>(() => {
+    if (typeof window === 'undefined') return null;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('action') === 'add') {
+      params.delete('action');
+      const nextSearch = params.toString();
+      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+      window.history.replaceState(window.history.state, '', nextUrl);
+      return { type: 'add' };
+    }
+    return null;
+  });
   const [categoriesType, setCategoriesType] = useState<TransactionType | null>(null);
   const categoriesOpen = categoriesType !== null;
   useEffect(() => {
@@ -87,12 +105,74 @@ export function MainShell() {
     setVisitedTabs((prev) => (prev.has(next) ? prev : new Set(prev).add(next)));
   };
 
-  const selectTab = (next: AppTab) => {
+  const selectTab = useCallback((next: AppTab) => {
     rememberTab(next);
     if (!shouldPushTab(next, tab)) return;
+    scrollByTabRef.current[tab] = window.scrollY;
     window.history.pushState(window.history.state, '', tabUrlFor(window.location.search, window.location.hash, next));
     setTab(next);
-  };
+    requestAnimationFrame(() => {
+      window.scrollTo({ top: scrollByTabRef.current[next] ?? 0, behavior: 'instant' as ScrollBehavior });
+    });
+  }, [tab]);
+
+  // Global keyboard shortcuts (desktop / keyboard power users; ignored in inputs or open modals).
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (txnOverlay || categoriesOpen) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === 'n') {
+        e.preventDefault();
+        setTxnOverlay({ type: 'add' });
+      } else if (e.key === '/') {
+        e.preventDefault();
+        if (tab !== 'record') selectTab('record');
+        requestAnimationFrame(() => {
+          document.getElementById('record-search-input')?.focus();
+        });
+      } else if (e.key === 'p') {
+        e.preventDefault();
+        togglePrivacyMode();
+      } else if (e.key === '1') {
+        selectTab('record');
+      } else if (e.key === '2') {
+        selectTab('insights');
+      } else if (e.key === '3') {
+        selectTab('settings');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [txnOverlay, categoriesOpen, tab, selectTab, togglePrivacyMode]);
+
+  const handleDrillDownCategory = useCallback((categoryId: string, periodKey: string, typeFilter?: 'expense' | 'income' | 'transfer') => {
+    const recordPeriod = periodKey === 'all_time' || periodKey === 'this_month' || periodKey.startsWith('month:')
+      ? periodKey
+      : 'this_month';
+    useRecordSessionStore.getState().requestDrillDown({
+      period: recordPeriod,
+      categoryId,
+      typeFilter: typeFilter ?? 'all',
+    });
+    selectTab('record');
+  }, [selectTab]);
+
+  const handleManageBudgets = useCallback(() => {
+    selectTab('settings');
+    requestAnimationFrame(() => {
+      document.getElementById('settings-category-budgets')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  }, [selectTab]);
 
   // Back/Forward. The popstate handler re-reads the URL rather than trusting a stored index, so
   // a manual URL edit or a restored session behaves the same way.
@@ -139,7 +219,13 @@ export function MainShell() {
         onAdd={() => setTxnOverlay({ type: 'add' })}
       />
     ),
-    insights: <InsightsView onAdd={() => setTxnOverlay({ type: 'add' })} onManageBudgets={() => selectTab('settings')} />,
+    insights: (
+      <InsightsView
+        onAdd={() => setTxnOverlay({ type: 'add' })}
+        onManageBudgets={handleManageBudgets}
+        onDrillDownCategory={handleDrillDownCategory}
+      />
+    ),
     settings: (
       <SettingsView
         onManageCategories={() => setCategoriesType('expense')}
@@ -199,20 +285,43 @@ export function MainShell() {
           {isDesktop ? (
             <>
               <DesktopHeaderNav tab={tab} navItems={navItems} onSelect={selectTab} label={t('navMain')} />
-              {/* Desktop "add" lives in the header: a floating button over a mouse-driven list
-                  only ever covered rows and their ⋯ menus. */}
-              <button
-                type="button"
-                className="fab-add app-header__add"
-                aria-label={t('navAdd')}
-                title={t('navAdd')}
-                onClick={() => setTxnOverlay({ type: 'add' })}
-              >
-                <IconAdd width={20} height={20} strokeWidth={2.5} aria-hidden />
-                <span className="app-header__add-label" aria-hidden>{t('navAdd')}</span>
-              </button>
+              <div className="app-header__actions">
+                <button
+                  type="button"
+                  className={`app-header__privacy${privacyMode ? ' app-header__privacy--active' : ''}`}
+                  aria-pressed={privacyMode}
+                  aria-label={privacyMode ? t('privacyModeShow') : t('privacyModeHide')}
+                  title={privacyMode ? t('privacyModeShow') : t('privacyModeHide')}
+                  onClick={togglePrivacyMode}
+                >
+                  {privacyMode ? <EyeOff width={18} height={18} aria-hidden /> : <Eye width={18} height={18} aria-hidden />}
+                </button>
+                {/* Desktop "add" lives in the header: a floating button over a mouse-driven list
+                    only ever covered rows and their ⋯ menus. */}
+                <button
+                  type="button"
+                  className="fab-add app-header__add"
+                  aria-label={t('navAdd')}
+                  title={t('navAdd')}
+                  onClick={() => setTxnOverlay({ type: 'add' })}
+                >
+                  <IconAdd width={20} height={20} strokeWidth={2.5} aria-hidden />
+                  <span className="app-header__add-label" aria-hidden>{t('navAdd')}</span>
+                </button>
+              </div>
             </>
-          ) : null}
+          ) : (
+            <button
+              type="button"
+              className={`app-header__privacy${privacyMode ? ' app-header__privacy--active' : ''}`}
+              aria-pressed={privacyMode}
+              aria-label={privacyMode ? t('privacyModeShow') : t('privacyModeHide')}
+              title={privacyMode ? t('privacyModeShow') : t('privacyModeHide')}
+              onClick={togglePrivacyMode}
+            >
+              {privacyMode ? <EyeOff width={18} height={18} aria-hidden /> : <Eye width={18} height={18} aria-hidden />}
+            </button>
+          )}
         </header>
 
         <div className="queued-writes-status" role="status">
@@ -251,6 +360,7 @@ export function MainShell() {
         ) : null}
 
         <RecurringIssuesWarning />
+        <PwaUpdateBanner />
 
         {/* Main content */}
         <main id="app-main" className="app-shell__main" tabIndex={-1}>

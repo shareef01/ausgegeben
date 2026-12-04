@@ -8,6 +8,7 @@ import { useToastStore } from '@/services/toastStore';
 import { CategoryLucideIcon, CATEGORY_ICON_KEYS, categoryIconLabel } from '@/components/CategoryLucideIcon';
 import { IconBroom, IconDelete, IconCheck, IconClose, IconChevronUp, IconChevronDown, IconEdit } from '@/components/Icons';
 import { colorIntToHex } from '@/utils/currency';
+import { contrastOn } from '@/theme/tokens';
 import { CategoryValidator } from '@/utils/categoryValidator';
 import { CATEGORY_COLOR_INTS, colorIntsMatch } from '@/utils/categoryStyle';
 import { useTranslation, type TranslationKey } from '@/i18n';
@@ -317,7 +318,7 @@ export function CategoriesView({ initialType = 'expense', onClose }: { initialTy
                 disabled={!CategoryValidator.isValid(editor.name) || saving}
                 onClick={() => void saveEditor()}
               >
-                {saving ? t('actionSaving') : t('actionSave').toLowerCase()}
+                {saving ? t('actionSaving') : t('actionSave')}
               </button>
               <button type="button" className="btn btn-secondary py-3.5 px-6 text-sm" onClick={() => setEditor(null)}>
                 {t('actionCancel')}
@@ -415,7 +416,7 @@ export function CategoriesView({ initialType = 'expense', onClose }: { initialTy
                 onClick={startCreate}
                 disabled={loading || loadError}
               >
-                {t('addCategory').toLowerCase()}
+                {t('addCategory')}
               </button>
           </div>
         )}
@@ -485,7 +486,10 @@ function ColorSwatch({
   label: string;
   onClick: () => void;
 }) {
-  const ref = useCssProps<HTMLButtonElement>({ '--swatch-color': color });
+  const ref = useCssProps<HTMLButtonElement>({
+    '--swatch-color': color,
+    '--swatch-ink': contrastOn(color),
+  });
   return (
     <button
       ref={ref}

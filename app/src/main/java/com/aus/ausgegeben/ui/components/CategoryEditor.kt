@@ -128,6 +128,7 @@ fun CategoryEditorSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = AppSpacing.base)
                 .padding(bottom = AppSpacing.lg)
@@ -290,8 +291,8 @@ private fun IconPickerGrid(
                             .clip(RoundedCornerShape(12.dp))
                             .background(if (selected) tileColor else tileColor.copy(alpha = 0.7f))
                             .then(
-                                if (selected) Modifier.border(2.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(12.dp))
-                                else Modifier.border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(12.dp))
+                                if (selected) Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, RoundedCornerShape(12.dp))
+                                else Modifier.border(1.dp, appDividerColor(), RoundedCornerShape(12.dp))
                             )
                             // Selectable, not just clickable, so TalkBack announces which
                             // icon is the current one.
@@ -460,8 +461,10 @@ fun CategoryManageSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val typeLabel = transactionType.label()
     var showDeduplicateConfirm by remember { mutableStateOf(false) }
-    val visibleCategories = remember(categories) {
-        categories.filter { it.id != AppRepository.UNCATEGORIZED_ID }
+    val visibleCategories = remember(categories, transactionType) {
+        categories
+            .filter { it.id != AppRepository.UNCATEGORIZED_ID && it.transactionType == transactionType.storageKey }
+            .sortedWith(compareBy({ it.sortOrder }, { it.id }))
     }
 
     ModalBottomSheet(
@@ -646,26 +649,26 @@ private fun CategoryManageRow(
             onClick = onMoveUp,
             enabled = canMoveUp,
             icon = Icons.Rounded.KeyboardArrowUp,
-            contentDescription = stringResource(R.string.category_move_up),
+            contentDescription = "${stringResource(R.string.category_move_up)}: ${category.name}",
             tint = readableSecondaryColor(),
         )
         AppIconButton(
             onClick = onMoveDown,
             enabled = canMoveDown,
             icon = Icons.Rounded.KeyboardArrowDown,
-            contentDescription = stringResource(R.string.category_move_down),
+            contentDescription = "${stringResource(R.string.category_move_down)}: ${category.name}",
             tint = readableSecondaryColor(),
         )
         AppIconButton(
             onClick = onEdit,
             icon = Icons.Rounded.Edit,
-            contentDescription = stringResource(R.string.category_edit),
+            contentDescription = "${stringResource(R.string.category_edit)}: ${category.name}",
             tint = MaterialTheme.colorScheme.primary,
         )
         AppIconButton(
             onClick = onDelete,
             icon = Icons.Rounded.Delete,
-            contentDescription = stringResource(R.string.action_delete),
+            contentDescription = "${stringResource(R.string.action_delete)}: ${category.name}",
             tint = financeExpenseTextColor(),
         )
     }

@@ -135,10 +135,14 @@ describe('restore revision stamps stay inside the rules\' clock window', () => {
     expect(restoredPreferencesRevision(9_000_000_000_000_000, now)).toBe(now + 240_000);
   });
 
-  it('never stamps a category later than now', () => {
+  it('never stamps a category later than now, never stamps 0, and never regresses below existing server revision', () => {
     expect(restoredCategoryRevision(undefined, now)).toBe(now);
+    expect(restoredCategoryRevision(0, now)).toBe(now);
     expect(restoredCategoryRevision(now - 5, now)).toBe(now - 5);
     expect(restoredCategoryRevision(now + 3_600_000, now)).toBe(now);
+    // Monotonicity against an existing server doc: never drops below stored updatedAt.
+    expect(restoredCategoryRevision(now - 10_000, now, now - 1_000)).toBe(now - 1_000);
+    expect(restoredCategoryRevision(0, now, now + 5_000)).toBe(now + 5_000);
   });
 
   // AUD-005: the stored document, not just the file, bounds what may be written.

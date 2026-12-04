@@ -14,11 +14,12 @@ import androidx.core.view.WindowCompat
 fun AusgegebenTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     darkTheme: Boolean? = null,
+    highContrast: Boolean = false,
     content: @Composable () -> Unit
 ) {
-    val systemDark = isSystemInDarkTheme()
+    val systemDark = darkTheme ?: isSystemInDarkTheme()
     val resolvedDark = darkTheme ?: themeMode.resolvesDark(systemDark)
-    val colorScheme = colorSchemeFor(themeMode, systemDark)
+    val colorScheme = colorSchemeFor(themeMode, systemDark, highContrast)
     val view = LocalView.current
     val activity = LocalActivity.current
 

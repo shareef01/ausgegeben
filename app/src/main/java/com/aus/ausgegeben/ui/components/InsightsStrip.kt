@@ -40,15 +40,21 @@ fun BudgetProgressBar(
     upcoming: Double = 0.0,
     modifier: Modifier = Modifier,
     incomplete: Boolean = false,
+    privacyMode: Boolean = false,
 ) {
-    if (budget <= 0) return
-    val ratio = (spent / budget).coerceAtLeast(0.0)
+    val spentMinor = CurrencyUtils.toMinorUnits(spent)
+    val budgetMinor = CurrencyUtils.toMinorUnits(budget)
+    val upcomingMinor = CurrencyUtils.toMinorUnits(upcoming)
+    val anticipatedMinor = spentMinor + upcomingMinor
+    if (budgetMinor <= 0L) return
+    fun fmt(v: Double) = if (privacyMode) "•••••" else CurrencyUtils.formatAmount(v, currencyCode)
+    val ratio = (spentMinor.toDouble() / budgetMinor.toDouble()).coerceAtLeast(0.0)
     val displayRatio = ratio.coerceAtMost(1.0).toFloat()
-    val overBudget = spent > budget
+    val overBudget = spentMinor > budgetMinor
     // Approved F-05 rule: red only when actual spending is over; amber when actual is
     // within budget but the anticipated total (actual + upcoming) is over.
-    val projectedOver = !overBudget && spent + upcoming > budget
-    val nearLimit = ratio >= 0.8 && spent < budget && !projectedOver
+    val projectedOver = !overBudget && anticipatedMinor > budgetMinor
+    val nearLimit = ratio >= 0.8 && spentMinor < budgetMinor && !projectedOver
     val expenseColor = financeExpenseTextColor()
     val barColor = when {
         overBudget -> expenseColor
@@ -79,8 +85,8 @@ fun BudgetProgressBar(
             MoneyText(
                 text = stringResource(
                     R.string.budget_progress,
-                    CurrencyUtils.formatAmount(spent, currencyCode),
-                    CurrencyUtils.formatAmount(budget, currencyCode)
+                    fmt(CurrencyUtils.fromMinorUnits(spentMinor)),
+                    fmt(CurrencyUtils.fromMinorUnits(budgetMinor))
                 ),
                 size = MoneySize.Body,
                 color = if (overBudget) expenseColor else MaterialTheme.colorScheme.onBackground,
@@ -114,9 +120,9 @@ fun BudgetProgressBar(
             )
             if (!incomplete || overBudget) {
                 val status = when {
-                    overBudget -> stringResource(R.string.budget_over_by, CurrencyUtils.formatAmount(spent - budget, currencyCode))
-                    spent == budget -> stringResource(R.string.budget_reached)
-                    else -> stringResource(R.string.budget_remaining, CurrencyUtils.formatAmount(budget - spent, currencyCode))
+                    overBudget -> stringResource(R.string.budget_over_by, fmt(CurrencyUtils.fromMinorUnits(spentMinor - budgetMinor)))
+                    spentMinor == budgetMinor -> stringResource(R.string.budget_reached)
+                    else -> stringResource(R.string.budget_remaining, fmt(CurrencyUtils.fromMinorUnits(budgetMinor - spentMinor)))
                 }
                 Text(
                     text = status,
@@ -136,22 +142,22 @@ fun BudgetProgressBar(
             Text(
                 text = stringResource(
                     R.string.budget_projected_exceed,
-                    CurrencyUtils.formatAmount(spent + upcoming - budget, currencyCode)
+                    fmt(CurrencyUtils.fromMinorUnits(anticipatedMinor - budgetMinor))
                 ),
                 style = MaterialTheme.typography.bodySmall,
                 color = financeWarningTextColor(),
                 modifier = Modifier.padding(top = AppSpacing.xs)
             )
         }
-        if (upcoming > 0) {
+        if (upcomingMinor > 0L) {
             // Additive clarification (F-05): the bar stays actual-spend / budget. A
             // future-dated row is shown, with the anticipated total, so this number cannot
             // be mistaken for money already spent.
             Text(
                 text = stringResource(
                     R.string.budget_upcoming_anticipated,
-                    CurrencyUtils.formatAmount(upcoming, currencyCode),
-                    CurrencyUtils.formatAmount(spent + upcoming, currencyCode)
+                    fmt(CurrencyUtils.fromMinorUnits(upcomingMinor)),
+                    fmt(CurrencyUtils.fromMinorUnits(anticipatedMinor))
                 ),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

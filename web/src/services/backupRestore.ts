@@ -174,6 +174,8 @@ export async function restoreBackup(
       const batch = writeBatch(db);
       for (const c of chunk) {
         const ref = doc(db, 'users', expectedUid, CATEGORIES_COLLECTION, c.id);
+        const rawExistingUpdatedAt = existingCatsById.get(c.id)?.updatedAt;
+        const existingUpdatedAt = typeof rawExistingUpdatedAt === 'number' ? rawExistingUpdatedAt : undefined;
         batch.set(
           ref,
           {
@@ -182,7 +184,7 @@ export async function restoreBackup(
             colorInt: c.colorInt | 0,
             transactionType: c.transactionType,
             sortOrder: Math.max(0, Math.trunc(c.sortOrder)),
-            updatedAt: restoredCategoryRevision(c.updatedAt),
+            updatedAt: restoredCategoryRevision(c.updatedAt, Date.now(), existingUpdatedAt),
             id: c.id,
           },
           { merge: true },

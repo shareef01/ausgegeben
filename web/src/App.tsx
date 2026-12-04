@@ -26,6 +26,7 @@ try {
 
 export function App(): JSX.Element {
   const themeMode = usePreferencesStore((s) => s.themeMode);
+  const highContrast = usePreferencesStore((s) => s.highContrast);
   const locale = usePreferencesStore((s) => s.locale);
   const user = useAuthStore((s) => s.user);
   const authReady = useAuthStore((s) => s.ready);
@@ -42,15 +43,21 @@ export function App(): JSX.Element {
 
   useEffect(() => {
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const contrastMq = window.matchMedia('(prefers-contrast: more)');
     const update = () => {
-      applyTheme(resolveTheme(themeMode, mq.matches));
+      const effectiveHighContrast = highContrast || contrastMq.matches;
+      applyTheme(resolveTheme(themeMode, mq.matches, effectiveHighContrast), effectiveHighContrast);
       document.documentElement.dataset.themeName = resolvedThemeName(themeMode, mq.matches);
       writeStoredThemeMode(themeMode);
     };
     update();
     mq.addEventListener('change', update);
-    return () => mq.removeEventListener('change', update);
-  }, [themeMode]);
+    contrastMq.addEventListener('change', update);
+    return () => {
+      mq.removeEventListener('change', update);
+      contrastMq.removeEventListener('change', update);
+    };
+  }, [themeMode, highContrast]);
 
   useEffect(() => {
     // A session ending in this load runs the cleanup itself; if it left the marker, the

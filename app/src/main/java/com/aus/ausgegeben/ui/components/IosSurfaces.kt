@@ -30,6 +30,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.Hyphens
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -153,6 +154,7 @@ fun SignatureText(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ScreenTitle(
     title: String,
@@ -167,15 +169,15 @@ fun ScreenTitle(
             .padding(top = 16.dp, bottom = AppSpacing.md),
     ) {
         if (action != null) {
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top,
+                verticalArrangement = Arrangement.spacedBy(AppSpacing.xs),
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.padding(end = 12.dp)) {
                     TitleAndSubtitle(title = title, subtitle = subtitle)
                 }
-                Spacer(Modifier.width(12.dp))
                 action()
             }
         } else {
@@ -188,14 +190,17 @@ fun ScreenTitle(
 private fun TitleAndSubtitle(title: String, subtitle: String?) {
     Text(
         text = title,
-        style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+        style = MaterialTheme.typography.headlineMedium.copy(
+            fontWeight = FontWeight.Bold,
+            hyphens = Hyphens.Auto,
+        ),
         color = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier.semantics { heading() },
     )
     if (subtitle != null) {
         Spacer(Modifier.height(4.dp))
         Text(
-            text = subtitle.uppercase(),
+            text = subtitle,
             style = MaterialTheme.typography.labelSmall,
             color = readableSecondaryColor(),
             modifier = Modifier.padding(top = AppSpacing.xs),
@@ -259,12 +264,13 @@ fun IosSegmentedControl(
     val containerShape = RoundedCornerShape(AppRadius.pill)
     val iconOnly = icons != null && icons.size == options.size
 
+    val pillSurface = MaterialTheme.colorScheme.surface
     Box(
         modifier = modifier
             .fillMaxWidth()
             .clip(containerShape)
-            .background(if (isAppDarkTheme()) Color(0xFF09090B) else Color(0xFFF1F1F4))
-            .border(0.5.dp, Color.White.copy(alpha = 0.05f), containerShape)
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .border(1.dp, appDividerColor(), containerShape)
             .padding(2.dp)
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
@@ -282,22 +288,24 @@ fun IosSegmentedControl(
                     .fillMaxHeight()
                     .padding(2.dp)
                     .shadow(
-                        elevation = 4.dp,
+                        elevation = 2.dp,
                         shape = RoundedCornerShape(12.dp),
-                        spotColor = Color.Black,
-                        ambientColor = Color.Black.copy(alpha = 0.5f)
+                        spotColor = Color.Black.copy(alpha = 0.25f),
+                        ambientColor = Color.Black.copy(alpha = 0.15f)
                     )
                     .background(
                         if (accent != null) {
                             accent.copy(alpha = if (isAppDarkTheme()) 0.22f else 0.16f)
-                                .compositeOver(if (isAppDarkTheme()) Color(0xFF1C1C20) else Color.White)
-                        } else if (isAppDarkTheme()) Color(0xFF1C1C20) else Color.White,
+                                .compositeOver(pillSurface)
+                        } else pillSurface,
                         RoundedCornerShape(12.dp),
                     )
                     .then(
                         if (accent != null) {
                             Modifier.border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
-                        } else Modifier
+                        } else {
+                            Modifier.border(0.5.dp, appDividerColor(), RoundedCornerShape(12.dp))
+                        }
                     )
             )
         }

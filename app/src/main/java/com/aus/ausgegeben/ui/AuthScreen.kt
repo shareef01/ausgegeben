@@ -1,5 +1,6 @@
 package com.aus.ausgegeben.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -9,6 +10,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -19,10 +21,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -53,6 +58,11 @@ fun AuthScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = MaterialTheme.colorScheme
+    val focusManager = LocalFocusManager.current
+
+    BackHandler(enabled = onDismiss != null) {
+        onDismiss?.invoke()
+    }
 
     Box(
         modifier = modifier
@@ -70,7 +80,6 @@ fun AuthScreen(
                     .fillMaxSize()
                     .padding(innerPadding)
                     .imePadding()
-                    .navigationBarsPadding()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 24.dp, vertical = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -128,7 +137,13 @@ fun AuthScreen(
                             onValueChange = viewModel::onEmailChange,
                             label = stringResource(R.string.auth_email_label),
                             icon = Icons.Rounded.Mail,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email)
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Email,
+                                imeAction = ImeAction.Next,
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onNext = { focusManager.moveFocus(FocusDirection.Down) }
+                            ),
                         )
 
                         AuthTextField(
@@ -139,7 +154,17 @@ fun AuthScreen(
                             isPassword = true,
                             passwordVisible = uiState.passwordVisible,
                             onToggleVisibility = viewModel::onTogglePasswordVisibility,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                imeAction = if (uiState.selectedTab == AuthTab.SIGN_UP) ImeAction.Next else ImeAction.Done,
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onNext = { focusManager.moveFocus(FocusDirection.Down) },
+                                onDone = {
+                                    focusManager.clearFocus()
+                                    if (!uiState.isLoading) viewModel.submit(onAuthenticated)
+                                },
+                            ),
                         )
 
                         if (uiState.selectedTab == AuthTab.SIGN_UP) {
@@ -151,7 +176,16 @@ fun AuthScreen(
                                 isPassword = true,
                                 passwordVisible = uiState.passwordVisible,
                                 onToggleVisibility = viewModel::onTogglePasswordVisibility,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Password,
+                                    imeAction = ImeAction.Done,
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onDone = {
+                                        focusManager.clearFocus()
+                                        if (!uiState.isLoading) viewModel.submit(onAuthenticated)
+                                    }
+                                ),
                             )
                         }
 
@@ -328,7 +362,8 @@ private fun AuthTextField(
     isPassword: Boolean = false,
     passwordVisible: Boolean = false,
     onToggleVisibility: (() -> Unit)? = null,
-    keyboardOptions: KeyboardOptions = KeyboardOptions.Default
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
 ) {
     OutlinedTextField(
         value = value,
@@ -341,7 +376,9 @@ private fun AuthTextField(
                 IconButton(onClick = onToggleVisibility!!) {
                     Icon(
                         if (passwordVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                        contentDescription = stringResource(R.string.auth_content_desc_password_visibility),
+                        contentDescription = stringResource(
+                            if (passwordVisible) R.string.auth_hide_password else R.string.auth_show_password
+                        ),
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -350,10 +387,11 @@ private fun AuthTextField(
         visualTransformation = if (isPassword && !passwordVisible) PasswordVisualTransformation() else VisualTransformation.None,
         singleLine = true,
         keyboardOptions = keyboardOptions,
+        keyboardActions = keyboardActions,
         shape = RoundedCornerShape(16.dp),
         colors = OutlinedTextFieldDefaults.colors(
             focusedBorderColor = MaterialTheme.colorScheme.primary,
-            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
+            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
             focusedContainerColor = MaterialTheme.colorScheme.surface,
             unfocusedContainerColor = Color.Transparent,
             cursorColor = MaterialTheme.colorScheme.primary

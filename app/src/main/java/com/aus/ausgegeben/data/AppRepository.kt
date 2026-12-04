@@ -877,10 +877,17 @@ class AppRepository @Inject constructor(
      * returns. A failure inside the grace period still throws, so online errors stay visible;
      * a later one is logged — the SDK has already rolled the entry back out of the local view.
      */
+    private val _queuedWriteFailed = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 4)
+    /** Emits when a queued offline write is later rejected by the server on reconnect. */
+    val queuedWriteFailed: kotlinx.coroutines.flow.SharedFlow<String> = _queuedWriteFailed
+
     private suspend fun Task<Void>.awaitOrQueue(graceMs: Long = QUEUED_WRITE_GRACE_MS) {
         val acknowledged = withTimeoutOrNull(graceMs) { await(); true } ?: false
         if (!acknowledged) {
-            addOnFailureListener { e -> Log.w(TAG, "queued write rejected by the server", e) }
+            addOnFailureListener { e ->
+                Log.w(TAG, "queued write rejected by the server", e)
+                _queuedWriteFailed.tryEmit(e.message ?: "SYNC_WRITE_REJECTED")
+            }
         }
     }
 
@@ -998,7 +1005,8 @@ class AppRepository @Inject constructor(
         // Nothing changed: no write, so no new revision and the row keeps its key.
         if (patch.isEmpty()) return@runSuspendCatching
         val payload = patch.toMutableMap()
-        payload["updatedAt"] = System.currentTimeMillis()
+        val storedUpdatedAt = snap.getLong("updatedAt") ?: 0L
+        payload["updatedAt"] = maxOf(System.currentTimeMillis(), storedUpdatedAt)
         payload["idempotencyKey"] = FieldValue.delete()
         try {
             submitExpenseWrite(u) { expDoc(u, expense.id).update(payload) }.awaitOrQueue()
@@ -1135,47 +1143,43 @@ class AppRepository @Inject constructor(
         // runtime and nowhere else — the emulator invents indexes on demand, and the
         // caller swallows the error, so only a real device with a budget set shows it.
         val sumField = AggregateField.sum("amount")
-        var total = try {
+        var totalMinor = try {
             val liveSnap = scoped.aggregate(sumField).get(AggregateSource.SERVER).await()
             val deletedSnap = scoped.whereEqualTo("deleted", true)
                 .aggregate(sumField).get(AggregateSource.SERVER).await()
-            // `as? Number` rather than getDouble(): an aggregate can surface as an
-            // int64 depending on how the matched amounts were stored, and
-            // getDouble()'s null-on-mismatch contract would coerce that to 0.0 —
-            // silently projecting a budget of zero spent, the failure mode this
-            // projection is already prone to (see the index note above).
             val liveSum = (liveSnap.get(sumField) as? Number)?.toDouble() ?: 0.0
             val deletedSum = (deletedSnap.get(sumField) as? Number)?.toDouble() ?: 0.0
-            liveSum - deletedSum
+            CurrencyUtils.toMinorUnits(liveSum) - CurrencyUtils.toMinorUnits(deletedSum)
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             // Offline or network unavailable: fall back to calculating the sum from the local Firestore cache.
             val cacheSnap = scoped.get(Source.CACHE).await()
             cacheSnap.documents
                 .filter { it.getBoolean("deleted") != true }
-                .sumOf { (it.get("amount") as? Number)?.toDouble() ?: 0.0 }
+                .fold(0L) { acc, doc ->
+                    val amt = (doc.get("amount") as? Number)?.toDouble()
+                        ?: (doc.get("amount") as? String)?.toDoubleOrNull()
+                        ?: 0.0
+                    acc + CurrencyUtils.toMinorUnits(amt)
+                }
         }
 
         if (excludeExpenseId.isNotEmpty()) {
             val excluded = expDoc(u, excludeExpenseId).get().await()
-            // getLong() coerces a Double-typed dateMillis; a raw `as? Long` cast
-            // returns null on one and silently double-counts the edited row.
             val excludedDate = excluded.getLong("dateMillis")
-            // Only subtract when it actually falls inside the summed set. A
-            // soft-deleted row never does — it came straight back out above.
             if (excluded.getString("transactionType") == "expense" &&
                 excluded.getBoolean("deleted") != true &&
                 excludedDate != null &&
                 excludedDate in range.first until range.second
             ) {
-                // Same coercion rationale as the dateMillis read above: reach
-                // through Number instead of getDouble() so a Long-typed amount
-                // cannot vanish from the subtraction.
-                total -= (excluded.get("amount") as? Number)?.toDouble() ?: 0.0
+                val excludedAmt = (excluded.get("amount") as? Number)?.toDouble()
+                    ?: (excluded.get("amount") as? String)?.toDoubleOrNull()
+                    ?: 0.0
+                totalMinor -= CurrencyUtils.toMinorUnits(excludedAmt)
             }
         }
 
-        return roundAmount(kotlin.math.max(0.0, total))
+        return CurrencyUtils.fromMinorUnits(kotlin.math.max(0L, totalMinor))
     }
 
     private val _recordIncomplete = MutableStateFlow(true)
@@ -1426,9 +1430,11 @@ class AppRepository @Inject constructor(
 
     private suspend fun deleteCategoryInto(u: String, fromCategoryId: String, toCategoryId: String?) {
         val source = catDoc(u, fromCategoryId)
-        check((source.get(com.google.firebase.firestore.Source.SERVER).await().getLong("recurringTemplateCount") ?: 0) == 0L) { "CATEGORY_HAS_RECURRING" }
+        val sourceSnap = source.get(com.google.firebase.firestore.Source.SERVER).await()
+        check((sourceSnap.getLong("recurringTemplateCount") ?: 0) == 0L) { "CATEGORY_HAS_RECURRING" }
+        val barrierTs = maxOf(System.currentTimeMillis(), sourceSnap.getLong("updatedAt") ?: 0L)
         source.set(
-            mapOf("deletionState" to "deleting", "updatedAt" to System.currentTimeMillis()),
+            mapOf("deletionState" to "deleting", "updatedAt" to barrierTs),
             SetOptions.merge(),
         ).await()
         try {
@@ -1445,16 +1451,17 @@ class AppRepository @Inject constructor(
             }
             firestore.runBatch { batch -> batch.delete(budgetCol(u).document(fromCategoryId)); batch.delete(source) }.await()
         } catch (cancelled: CancellationException) {
-            reopenCategoryAfterFailedDelete(source)
+            reopenCategoryAfterFailedDelete(source, barrierTs)
             throw cancelled
         } catch (error: Exception) {
-            reopenCategoryAfterFailedDelete(source)
+            reopenCategoryAfterFailedDelete(source, barrierTs)
             throw error
         }
     }
 
     private suspend fun reopenCategoryAfterFailedDelete(
         source: com.google.firebase.firestore.DocumentReference,
+        minUpdatedAt: Long = 0L,
     ) {
         // Run inside NonCancellable so coroutine cancellation (e.g. navigation or sign-out
         // mid-delete) does not leave the category permanently stuck in deletionState="deleting".
@@ -1463,7 +1470,7 @@ class AppRepository @Inject constructor(
                 source.update(
                     mapOf(
                         "deletionState" to FieldValue.delete(),
-                        "updatedAt" to System.currentTimeMillis(),
+                        "updatedAt" to maxOf(System.currentTimeMillis(), minUpdatedAt),
                     ),
                 ).await()
             } catch (cleanupError: Exception) {
@@ -1513,10 +1520,11 @@ class AppRepository @Inject constructor(
         val existing = ref.get().await()
         if (existing.exists()) {
             if (existing.getString("deletionState") == "deleting") {
+                val storedAt = existing.getLong("updatedAt") ?: 0L
                 ref.update(
                     mapOf(
                         "deletionState" to FieldValue.delete(),
-                        "updatedAt" to System.currentTimeMillis(),
+                        "updatedAt" to maxOf(System.currentTimeMillis(), storedAt),
                     ),
                 ).await()
             }
@@ -1560,20 +1568,32 @@ class AppRepository @Inject constructor(
     }
 
     private fun expenseFromDoc(doc: com.google.firebase.firestore.DocumentSnapshot): Expense? {
-        val categoryId = when (val raw = doc.get("categoryId")) {
-            is String -> raw
-            is Number -> raw.toLong().toString()
-            else -> UNCATEGORIZED_ID
-        }
-        return Expense(
-            id = doc.id,
-            amount = doc.getDouble("amount") ?: 0.0,
-            dateMillis = doc.getLong("dateMillis") ?: 0L,
-            categoryId = categoryId,
-            note = doc.getString("note") ?: "",
-            transactionType = doc.getString("transactionType") ?: "expense",
-            deleted = doc.getBoolean("deleted") ?: false
-        )
+        return runCatching {
+            val categoryId = when (val raw = doc.get("categoryId")) {
+                is String -> raw
+                is Number -> raw.toLong().toString()
+                else -> UNCATEGORIZED_ID
+            }
+            val amount = when (val raw = doc.get("amount")) {
+                is Number -> raw.toDouble()
+                is String -> raw.toDoubleOrNull() ?: 0.0
+                else -> 0.0
+            }.takeIf { it.isFinite() } ?: 0.0
+            val dateMillis = when (val raw = doc.get("dateMillis")) {
+                is Number -> raw.toLong()
+                else -> 0L
+            }
+            Expense(
+                id = doc.id,
+                amount = amount,
+                dateMillis = dateMillis,
+                categoryId = categoryId,
+                note = doc.getString("note") ?: "",
+                transactionType = doc.getString("transactionType") ?: "expense",
+                deleted = doc.getBoolean("deleted") ?: false,
+                hasPendingWrites = doc.metadata.hasPendingWrites(),
+            )
+        }.getOrNull()
     }
 
     private fun categoryPayload(c: Category): Map<String, Any> = buildMap {

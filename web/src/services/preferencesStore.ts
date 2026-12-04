@@ -1,7 +1,14 @@
 import { create } from 'zustand';
 import type { AppPreferences, ThemeMode, SyncedPreferences } from '@/models/types';
 import type { Locale } from '@/i18n';
-import { readStoredThemeMode, writeStoredThemeMode } from '@/theme/tokens';
+import {
+  readStoredHighContrast,
+  readStoredPrivacyMode,
+  readStoredThemeMode,
+  writeStoredHighContrast,
+  writeStoredPrivacyMode,
+  writeStoredThemeMode,
+} from '@/theme/tokens';
 import { useAuthStore } from '@/services/authStore';
 import {
   preferencesScreenFor,
@@ -127,6 +134,13 @@ interface PreferencesStore extends AppPreferences {
    * or an explicit completion) rather than the store's default.
    */
   onboardingKnown: boolean;
+  /** Local-device accessibility preference (AAA contrast; does not modify cloud themeMode). */
+  highContrast: boolean;
+  /** Local-device visual privacy mode (masks amounts on screen; distinct from encryption). */
+  privacyMode: boolean;
+  setHighContrast: (enabled: boolean) => void;
+  setPrivacyMode: (enabled: boolean) => void;
+  togglePrivacyMode: () => void;
   setCurrency: (currency: string) => void;
   setLocale: (locale: Locale) => void;
   setThemeMode: (mode: ThemeMode) => void;
@@ -150,6 +164,22 @@ export const usePreferencesStore = create<PreferencesStore>()((set) => ({
   preferencesStatus: 'idle',
   preferencesActiveUid: null,
   onboardingKnown: false,
+  highContrast: readStoredHighContrast(),
+  privacyMode: readStoredPrivacyMode(),
+  setHighContrast: (highContrast) => {
+    writeStoredHighContrast(highContrast);
+    set({ highContrast });
+  },
+  setPrivacyMode: (privacyMode) => {
+    writeStoredPrivacyMode(privacyMode);
+    set({ privacyMode });
+  },
+  togglePrivacyMode: () =>
+    set((state) => {
+      const next = !state.privacyMode;
+      writeStoredPrivacyMode(next);
+      return { privacyMode: next };
+    }),
   beginPreferencesForUser: (uid) =>
     set((state) => {
       // A switch that never emitted a signed-out state (direct sign-in as another

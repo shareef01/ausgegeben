@@ -10,5 +10,7 @@ data class Expense(
     val note: String,
     /** expense | income | transfer */
     val transactionType: String = "expense",
-    val deleted: Boolean = false
+    val deleted: Boolean = false,
+    /** True while Firestore holds an unacknowledged local write for this document. */
+    val hasPendingWrites: Boolean = false,
 )

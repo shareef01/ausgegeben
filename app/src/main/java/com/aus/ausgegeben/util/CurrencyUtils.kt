@@ -53,7 +53,7 @@ object CurrencyUtils {
     fun formatAmount(
         amount: Double,
         currencyCode: String = "EUR",
-        showSymbol: Boolean = false,
+        showSymbol: Boolean = true,
         language: String? = null,
     ): String {
         val locale = localeForDisplay(language)

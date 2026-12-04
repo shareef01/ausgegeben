@@ -1,7 +1,7 @@
 import { useMemo, useState, useRef, useLayoutEffect, memo, useCallback, type CSSProperties } from 'react';
-import { EmptyState, LoadingListSkeleton, PageTitle, CategoryIconTile } from '@/components/ui';
+import { EmptyState, LoadingListSkeleton, PageTitle, CategoryIconTile, maskAmount } from '@/components/ui';
 import { IconSearch, IconClose, IconArrowUp, IconArrowDown, IconTransfer, IconRecord, IconCheck } from '@/components/Icons';
-import { SlidersHorizontal } from 'lucide-react';
+import { CalendarClock, SlidersHorizontal } from 'lucide-react';
 import { IosSegmentedControl } from '@/components/IosSegmentedControl';
 import { FinanceSummaryCard } from '@/components/FinanceSummaryCard';
 import { BudgetProgressBar } from '@/components/BudgetProgressBar';
@@ -9,11 +9,14 @@ import { recordPeriodOptions, PremiumPeriodSelector } from '@/components/PeriodS
 import { ActionRow } from '@/components/ActionRow';
 import { useRecordViewModel } from '@/viewmodels/useRecordViewModel';
 import { usePreferencesStore } from '@/services/preferencesStore';
-import { useTranslation, type Locale } from '@/i18n';
+import { useRecurringStore } from '@/services/recurringStore';
+import { pluralKey, useTranslation, type Locale } from '@/i18n';
 import { groupRecordRows } from '@/utils/recordGrouping';
 import type { Expense, Category, TransactionTypeFilter, TransactionSortOrder } from '@/models/types';
 import { formatAmount, colorIntToHex } from '@/utils/currency';
+import { fromMinorUnits, toMinorUnits } from '@/utils/money';
 import { topExpenseCategoryShare } from '@/utils/analytics';
+import { toDateInputValue } from '@/utils/periodUtils';
 import { useHaptics } from '@/hooks/useHaptics';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useFitsViewport } from '@/hooks/useFitsViewport';
@@ -31,6 +34,8 @@ export function RecordView({ onEdit, onAdd }: RecordViewProps) {
   const { t } = useTranslation();
   const currency = usePreferencesStore((s) => s.currency);
   const locale = usePreferencesStore((s) => s.locale);
+  const privacyMode = usePreferencesStore((s) => s.privacyMode);
+  const recurringRows = useRecurringStore((s) => s.rows);
   const {
     uiState,
     monthSpent,
@@ -127,7 +132,26 @@ export function RecordView({ onEdit, onAdd }: RecordViewProps) {
   );
 
   const catMap = useMemo(() => new Map(uiState.categories.map((c) => [c.id, c])), [uiState.categories]);
-  const topShare = useMemo(() => topExpenseCategoryShare(uiState.monthExpenses), [uiState.monthExpenses]);
+  // Match the selected reporting period shown in FinanceSummaryCard (not always current month).
+  const topShare = useMemo(() => topExpenseCategoryShare(uiState.summaryExpenses), [uiState.summaryExpenses]);
+
+  // Scheduled recurring bills due in the next 30 days (clearly distinguished from actuals).
+  const upcomingScheduledBills = useMemo(() => {
+    const todayIso = toDateInputValue(today);
+    const horizonIso = toDateInputValue(today + 30 * 86_400_000);
+    const due = recurringRows
+      .filter((r) => r.enabled && r.transactionType === 'expense' && r.nextDate && r.nextDate >= todayIso && r.nextDate <= horizonIso)
+      .sort((a, b) => (a.nextDate ?? '').localeCompare(b.nextDate ?? ''));
+    const totalMinor = due.reduce((acc, r) => acc + toMinorUnits(r.amount), 0);
+    return { items: due.slice(0, 3), count: due.length, total: fromMinorUnits(totalMinor) };
+  }, [recurringRows, today]);
+
+  const handleTopCategoryDrillDown = useCallback(() => {
+    if (!topShare?.categoryId) return;
+    haptics.light();
+    setTypeFilter('expense');
+    setCategoryIdsFilter([topShare.categoryId]);
+  }, [topShare, haptics, setTypeFilter, setCategoryIdsFilter]);
 
   // SECURE: Prop stability for React.memo children
   const handleDelete = useCallback((id: string) => {
@@ -160,19 +184,24 @@ export function RecordView({ onEdit, onAdd }: RecordViewProps) {
               currency={currency}
               periodLabel={periodLabel}
               footnote={uiState.topExpenseCategoryName ? (
-                <p className="record-most-spent" role="status">
+                <button
+                  type="button"
+                  className="record-most-spent record-most-spent--interactive"
+                  onClick={handleTopCategoryDrillDown}
+                  title={t('insightsFilterByCategory', { category: uiState.topExpenseCategoryName })}
+                >
                   <span className="record-most-spent__name">
                     {t('recordMostSpentOn', { name: uiState.topExpenseCategoryName })}
                   </span>
                   {topShare ? (
                     <span className="record-most-spent__detail">
                       {t('recordMostSpentShare', {
-                        amount: formatAmount(topShare.amount, currency),
+                        amount: maskAmount(formatAmount(topShare.amount, currency, true, locale), privacyMode),
                         percent: new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 0 }).format(topShare.share),
                       })}
                     </span>
                   ) : null}
-                </p>
+                </button>
               ) : null}
             />
 
@@ -184,6 +213,42 @@ export function RecordView({ onEdit, onAdd }: RecordViewProps) {
                 upcoming={uiState.monthUpcoming}
                 incomplete={uiState.dataTruncated}
               />
+            ) : null}
+
+            {upcomingScheduledBills.count > 0 && viewingCurrentMonth ? (
+              <section className="card upcoming-bills-card" aria-label={t('dashboardUpcomingBills')}>
+                <div className="upcoming-bills-card__header">
+                  <span className="upcoming-bills-card__title">
+                    <CalendarClock width={15} height={15} aria-hidden />
+                    {t('dashboardUpcomingBills')}
+                  </span>
+                  <span className="upcoming-bills-card__total tabular-nums">
+                    {maskAmount(formatAmount(upcomingScheduledBills.total, currency, true, locale), privacyMode)}
+                  </span>
+                </div>
+                <p className="upcoming-bills-card__sub">
+                  {t(
+                    pluralKey(upcomingScheduledBills.count, 'dashboardUpcomingSubtitleOne', 'dashboardUpcomingSubtitle', locale),
+                    { count: upcomingScheduledBills.count },
+                  )}
+                </p>
+                <ul className="upcoming-bills-card__list">
+                  {upcomingScheduledBills.items.map((bill) => {
+                    const cat = catMap.get(bill.categoryId);
+                    return (
+                      <li key={bill.id} className="upcoming-bills-card__row">
+                        <span className="upcoming-bills-card__name">
+                          {bill.note?.trim() || cat?.name || t('recordUnknownCategory')}
+                        </span>
+                        <span className="upcoming-bills-card__date tabular-nums">{bill.nextDate}</span>
+                        <span className="upcoming-bills-card__amount tabular-nums">
+                          {maskAmount(formatAmount(bill.amount, currency, true, locale), privacyMode)}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
             ) : null}
           </div>
 
@@ -245,6 +310,7 @@ export function RecordView({ onEdit, onAdd }: RecordViewProps) {
                 width={18} height={18} aria-hidden
               />
               <input
+                id="record-search-input"
                 className="record-search__input"
                 type="search"
                 placeholder={t('recordSearchPlaceholder')}
@@ -267,6 +333,24 @@ export function RecordView({ onEdit, onAdd }: RecordViewProps) {
                 </button>
               )}
             </div>
+
+            {!showAdvanced && filtersActive ? (
+              <div className="record-active-summary" role="region" aria-label={t('recordFilterSummary')}>
+                {uiState.typeFilter !== 'all' ? (
+                  <span className="record-active-summary__chip">{filterLabel(uiState.typeFilter, t)}</span>
+                ) : null}
+                {uiState.categoryIdsFilter.map((id) => (
+                  <span key={id} className="record-active-summary__chip">
+                    {catMap.get(id)?.name ?? t('recordUnknownCategory')}
+                  </span>
+                ))}
+                {(minAmountInput.trim() || maxAmountInput.trim()) ? (
+                  <span className="record-active-summary__chip tabular-nums">
+                    {minAmountInput.trim() || '0'} – {maxAmountInput.trim() || '∞'}
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
 
             {isDesktop ? <hr className="record-filters__divider" /> : null}
 
@@ -511,12 +595,16 @@ export function RecordView({ onEdit, onAdd }: RecordViewProps) {
                     <span className="txn-day-header__label">{label}</span>
                     {upcoming ? <span className="txn-day-header__badge">{t('recordUpcoming')}</span> : null}
                     {(dayIncome > 0 || dayExpense > 0) ? (
-                      <span className="txn-day-header__totals" aria-label={`${t('filterIncome')} ${formatAmount(dayIncome, currency)}, ${t('filterExpense')} ${formatAmount(dayExpense, currency)}`}>
+                      <span className="txn-day-header__totals" aria-label={privacyMode ? t('privacyModeHide') : `${t('filterIncome')} ${formatAmount(dayIncome, currency, true, locale)}, ${t('filterExpense')} ${formatAmount(dayExpense, currency, true, locale)}`}>
                         {dayIncome > 0 ? (
-                          <span className="txn-day-header__total--income">+{formatAmount(dayIncome, currency)}</span>
+                          <span className="txn-day-header__total--income">
+                            {privacyMode ? maskAmount('', true) : `+${formatAmount(dayIncome, currency, true, locale)}`}
+                          </span>
                         ) : null}
                         {dayExpense > 0 ? (
-                          <span className="txn-day-header__total--expense">−{formatAmount(dayExpense, currency)}</span>
+                          <span className="txn-day-header__total--expense">
+                            {privacyMode ? maskAmount('', true) : `−${formatAmount(dayExpense, currency, true, locale)}`}
+                          </span>
                         ) : null}
                       </span>
                     ) : null}
@@ -567,7 +655,8 @@ export const TransactionRow = memo(({ expense, category, currency }: {
   category?: Category;
   currency: string;
 }) => {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
+  const privacyMode = usePreferencesStore((s) => s.privacyMode);
   const isIncome = expense.transactionType === 'income';
   const isTransfer = expense.transactionType === 'transfer';
 
@@ -623,7 +712,7 @@ export const TransactionRow = memo(({ expense, category, currency }: {
       </div>
 
       <div className={`transaction-row__amount ${amountMod}`}>
-        {recordRowAmount(expense, currency)}
+        {maskAmount(recordRowAmount(expense, currency, locale), privacyMode)}
       </div>
       <span className="sr-only">{filterLabel(expense.transactionType, t)}</span>
     </div>
@@ -631,7 +720,7 @@ export const TransactionRow = memo(({ expense, category, currency }: {
 });
 
 function recordRowAmount(expense: Expense, currency: string, locale?: Locale): string {
-  const prefix = expense.amount === 0 ? '' : expense.transactionType === 'income' ? '+' : expense.transactionType === 'expense' ? '-' : '';
+  const prefix = expense.amount === 0 ? '' : expense.transactionType === 'income' ? '+' : expense.transactionType === 'expense' ? '−' : '';
   return prefix + formatAmount(expense.amount, currency, true, locale);
 }
 

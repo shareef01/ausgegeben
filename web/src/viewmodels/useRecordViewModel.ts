@@ -12,6 +12,7 @@ import { fromMinorUnits, toMinorUnits } from '@/utils/money';
 import { parseAmount } from '@/utils/currency';
 import { useAuthStore } from '@/services/authStore';
 import { useLocalDay } from '@/hooks/useLocalDay';
+import { useRecordSessionStore } from '@/services/recordSessionStore';
 
 
 export function parseRecordAmount(input: string, locale: Locale = getLocale()): number | null {
@@ -409,8 +410,29 @@ export function useRecordViewModel() {
 
   const topExpenseCategory = useMemo(() => {
     const names = new Map(categories.map((c) => [c.id, c.name]));
-    return topExpenseCategoryName(monthExpenses, names);
-  }, [monthExpenses, categories]);
+    return topExpenseCategoryName(summaryTotalsExpenses, names);
+  }, [summaryTotalsExpenses, categories]);
+
+  // Passively share recent expenses with AddTransactionView for recents & duplicate hints (0 extra reads).
+  useEffect(() => {
+    if (owner.current !== userId) return;
+    useRecordSessionStore.getState().setRecentExpenses(summaryExpenses);
+  }, [summaryExpenses, userId]);
+
+  // Consume any drill-down filter queued from Insights (category click -> filtered Record view).
+  const pendingDrillDown = useRecordSessionStore((s) => s.pendingDrillDown);
+  useEffect(() => {
+    if (!pendingDrillDown) return;
+    const intent = useRecordSessionStore.getState().consumeDrillDown();
+    if (!intent) return;
+    if (intent.period) setListPeriod(intent.period);
+    setSearchQuery('');
+    setMinAmountInput('');
+    setMaxAmountInput('');
+    setSortOrder('date_desc');
+    setTypeFilter(intent.typeFilter ?? 'all');
+    setCategoryIdsFilterState(intent.categoryId ? [intent.categoryId] : []);
+  }, [pendingDrillDown]);
 
   useEffect(() => {
     setCategoryIdsFilterState(ids => {

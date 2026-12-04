@@ -4,6 +4,9 @@ import { formatAmount, formatAxisAmount } from '@/utils/currency';
 import { fromMinorUnits, toMinorUnits } from '@/utils/money';
 import { applyCss } from '@/utils/cssVars';
 import { usePreferencesStore } from '@/services/preferencesStore';
+import { maskAmount } from '@/components/ui';
+
+type CashFlowSeriesFilter = 'both' | 'expense' | 'income';
 
 interface CashFlowPoint {
   label: string;
@@ -110,6 +113,10 @@ function CashFlowSeries({
 export function CashFlowChart({ trend, currency = 'EUR' }: CashFlowChartProps) {
   const { t } = useTranslation();
   const locale = usePreferencesStore((s) => s.locale);
+  const privacyMode = usePreferencesStore((s) => s.privacyMode);
+  const [seriesFilter, setSeriesFilter] = useState<CashFlowSeriesFilter>('both');
+  const showIncome = seriesFilter === 'both' || seriesFilter === 'income';
+  const showExpense = seriesFilter === 'both' || seriesFilter === 'expense';
   const uid = useId().replace(/:/g, '');
   const incomeGradId = `cf-income-${uid}`;
   const expenseGradId = `cf-expense-${uid}`;
@@ -135,7 +142,10 @@ export function CashFlowChart({ trend, currency = 'EUR' }: CashFlowChartProps) {
   }, [hasData]);
 
   const geometry = useMemo(() => {
-    const values = trend.flatMap((p) => [p.income, p.expense]);
+    const values = trend.flatMap((p) => [
+      ...(showIncome ? [p.income] : []),
+      ...(showExpense ? [p.expense] : []),
+    ]);
     const rawMax = Math.max(0, ...values);
     const rawMin = Math.min(0, ...values);
     // Floor of 10 so an empty or cents-only period gets distinct ticks ("$10 · $5 · $0"),
@@ -143,7 +153,9 @@ export function CashFlowChart({ trend, currency = 'EUR' }: CashFlowChartProps) {
     const top = niceCeil(Math.max(rawMax * (1 + TOP_PADDING_RATIO), 10));
     const bottom = rawMin < 0 ? -niceCeil(-rawMin * (1 + TOP_PADDING_RATIO)) : 0;
     const tickValues = bottom < 0 ? [top, 0, bottom] : [top, top / 2, 0];
-    const tickLabels = tickValues.map((v) => formatAxisAmount(v, currency, locale));
+    const tickLabels = tickValues.map((v) =>
+      privacyMode ? '•••' : formatAxisAmount(v, currency, locale),
+    );
     const padLeft = Math.min(
       96,
       Math.max(36, Math.ceil(Math.max(...tickLabels.map((l) => l.length)) * LABEL_CHAR_PX) + 10),
@@ -179,7 +191,7 @@ export function CashFlowChart({ trend, currency = 'EUR' }: CashFlowChartProps) {
     }
 
     return { incomePts, expensePts, yTicks, xLabels, padLeft, zeroY: yFor(0), chartW };
-  }, [trend, currency, locale, width]);
+  }, [trend, currency, locale, width, showIncome, showExpense, privacyMode]);
 
   const ariaSummary = useMemo(() => {
     const totalIncome = fromMinorUnits(trend.reduce((s, p) => s + toMinorUnits(p.income), 0));
@@ -227,6 +239,23 @@ export function CashFlowChart({ trend, currency = 'EUR' }: CashFlowChartProps) {
 
   return (
     <div className="cashflow-chart">
+      <div className="cashflow-chart__controls" role="group" aria-label={t('chartCashFlow')}>
+        {([
+          ['both', t('chartSeriesBoth')],
+          ['expense', t('chartSeriesExpense')],
+          ['income', t('chartSeriesIncome')],
+        ] as const).map(([mode, label]) => (
+          <button
+            key={mode}
+            type="button"
+            className={`cashflow-chart__series-btn${seriesFilter === mode ? ' cashflow-chart__series-btn--active' : ''}`}
+            aria-pressed={seriesFilter === mode}
+            onClick={() => setSeriesFilter(mode)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
       <div
         ref={wrapRef}
         className="cashflow-chart__plot"
@@ -285,8 +314,12 @@ export function CashFlowChart({ trend, currency = 'EUR' }: CashFlowChartProps) {
             </g>
           ))}
 
-          <CashFlowSeries points={incomePts} color="var(--color-income)" gradId={incomeGradId} baseY={zeroY} />
-          <CashFlowSeries points={expensePts} color="var(--color-expense)" gradId={expenseGradId} baseY={zeroY} />
+          {showIncome ? (
+            <CashFlowSeries points={incomePts} color="var(--color-income)" gradId={incomeGradId} baseY={zeroY} />
+          ) : null}
+          {showExpense ? (
+            <CashFlowSeries points={expensePts} color="var(--color-expense)" gradId={expenseGradId} baseY={zeroY} />
+          ) : null}
 
           {hoverIdx !== null && incomePts[hoverIdx] ? (
             <g pointerEvents="none">
@@ -301,8 +334,8 @@ export function CashFlowChart({ trend, currency = 'EUR' }: CashFlowChartProps) {
                 strokeDasharray="3 3"
               />
               {[
-                { pt: incomePts[hoverIdx], color: 'var(--color-income)' },
-                { pt: expensePts[hoverIdx], color: 'var(--color-expense)' },
+                ...(showIncome ? [{ pt: incomePts[hoverIdx], color: 'var(--color-income)' }] : []),
+                ...(showExpense ? [{ pt: expensePts[hoverIdx], color: 'var(--color-expense)' }] : []),
               ].map(({ pt, color }, i) => (
                 <g key={i}>
                   <circle cx={pt.x} cy={pt.y} r={5} fill="var(--color-surface)" />
@@ -334,8 +367,8 @@ export function CashFlowChart({ trend, currency = 'EUR' }: CashFlowChartProps) {
             minLeft={padLeft}
             containerWidth={width}
             label={point.label}
-            income={formatAmount(point.income, currency, true, locale)}
-            expense={formatAmount(point.expense, currency, true, locale)}
+            income={maskAmount(formatAmount(point.income, currency, true, locale), privacyMode)}
+            expense={maskAmount(formatAmount(point.expense, currency, true, locale), privacyMode)}
             incomeLabel={t('filterIncome')}
             expenseLabel={t('filterExpense')}
           />
@@ -359,9 +392,9 @@ export function CashFlowChart({ trend, currency = 'EUR' }: CashFlowChartProps) {
               {trend.map((p, i) => (
                 <tr key={i}>
                   <th scope="row">{p.label}</th>
-                  <td data-label={t('filterIncome')}>{formatAmount(p.income, currency, true, locale)}</td>
-                  <td data-label={t('filterExpense')}>{formatAmount(p.expense, currency, true, locale)}</td>
-                  <td data-label={t('billsNet')}>{formatAmount(fromMinorUnits(toMinorUnits(p.income) - toMinorUnits(p.expense)), currency, true, locale)}</td>
+                  <td data-label={t('filterIncome')}>{maskAmount(formatAmount(p.income, currency, true, locale), privacyMode)}</td>
+                  <td data-label={t('filterExpense')}>{maskAmount(formatAmount(p.expense, currency, true, locale), privacyMode)}</td>
+                  <td data-label={t('billsNet')}>{maskAmount(formatAmount(fromMinorUnits(toMinorUnits(p.income) - toMinorUnits(p.expense)), currency, true, locale), privacyMode)}</td>
                 </tr>
               ))}
             </tbody>

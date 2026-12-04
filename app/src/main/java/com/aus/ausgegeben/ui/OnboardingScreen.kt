@@ -4,7 +4,9 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.rounded.Analytics
@@ -70,8 +72,10 @@ fun OnboardingScreen(
         Column(
             modifier = modifier
                 .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
                 .padding(horizontal = 24.dp)
-                .padding(top = 48.dp, bottom = 32.dp),
+                .padding(top = 24.dp, bottom = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             HorizontalPager(
@@ -114,7 +118,7 @@ fun OnboardingScreen(
                     onClick = onComplete,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(stringResource(R.string.onboarding_get_started).uppercase())
+                    Text(stringResource(R.string.onboarding_get_started))
                 }
                 AppTextButton(
                     onClick = {
@@ -131,7 +135,7 @@ fun OnboardingScreen(
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(stringResource(R.string.onboarding_next).uppercase())
+                    Text(stringResource(R.string.onboarding_next))
                 }
                 AppTextButton(
                     onClick = onComplete,
@@ -147,15 +151,11 @@ private fun OnboardingPageContent(page: OnboardingPage) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 8.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 8.dp, vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
-        // Centering this block in the whole weighted region (most of the screen,
-        // since the dots/buttons below take a fixed height) left a large empty
-        // stretch below the text, between it and the dots/button it leads into.
-        // A modest bottom-weighted bias pulls it closer to those controls without
-        // pushing all the slack to the opposite end.
-        Spacer(modifier = Modifier.weight(1.15f))
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surfaceVariant,
@@ -165,7 +165,7 @@ private fun OnboardingPageContent(page: OnboardingPage) {
                 Icon(
                     page.icon,
                     contentDescription = null,
-                    tint = AccentCoral,
+                    tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(40.dp)
                 )
             }
@@ -184,6 +184,5 @@ private fun OnboardingPageContent(page: OnboardingPage) {
             textAlign = TextAlign.Center,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        Spacer(modifier = Modifier.weight(0.85f))
     }
 }

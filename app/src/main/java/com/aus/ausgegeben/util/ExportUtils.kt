@@ -195,14 +195,19 @@ object ExportUtils {
         String.format(Locale.US, "%.2f", amount)
 
     internal fun csvEscapeField(value: String): String {
-        // Neutralize spreadsheet formula triggers (=, +, -, @, tab, CR) so a
-        // malicious note can't execute when the CSV is opened in Excel/Sheets.
-        val safe = if (value.isNotEmpty() && value[0] in FORMULA_TRIGGERS) "'$value" else value
+        // Neutralize spreadsheet formula triggers (=, +, -, @, tab, CR, LF) including leading spaces before triggers.
+        val trimmedStart = value.trimStart(' ', '\t')
+        val needsQuotePrefix = value.isNotEmpty() && (
+            value[0] in FORMULA_TRIGGERS ||
+                (trimmedStart.isNotEmpty() && trimmedStart[0] in LEADING_SPACE_TRIGGERS)
+            )
+        val safe = if (needsQuotePrefix) "'$value" else value
         if (safe.none { it == ',' || it == '"' || it == '\n' || it == '\r' }) return safe
         return "\"${safe.replace("\"", "\"\"")}\""
     }
 
-    private val FORMULA_TRIGGERS = charArrayOf('=', '+', '-', '@', '\t', '\r')
+    private val FORMULA_TRIGGERS = charArrayOf('=', '+', '-', '@', '\t', '\r', '\n')
+    private val LEADING_SPACE_TRIGGERS = charArrayOf('=', '+', '-', '@')
     private const val EXPORT_TIMEOUT_MS = 15_000L
     // Paged server reads of a large history take longer than one listener emission.
     private const val BACKUP_TIMEOUT_MS = 60_000L

@@ -1,0 +1,19 @@
+# Cross-Platform Feature Parity Matrix
+
+> Comparison of Web PWA (`web/`) and Android Compose (`app/`) after the product overhaul.
+
+| Capability | Web PWA | Android Compose | Parity Notes |
+|---|---|---|---|
+| **Authentication & Verification** | Email/password sign-in/up, password reset, verification banner, persistent auth toggle | Email/password sign-in/up, password reset, verification banner, `BackHandler` + IME flow | Full parity |
+| **Theme Palettes (10 cloud-synced)** | `system`, `light`, `dark`, `amoled`, `midnight`, `ocean`, `forest`, `sunset`, `lavender`, `soft_light` | Identical 10 modes aligned to `design-tokens.json` | Full parity |
+| **High Contrast Mode (Local AAA)** | Settings toggle + auto `prefers-contrast: more` | Settings toggle (`highContrastFlow` in DataStore) | Full parity |
+| **Privacy Mode (Local Visual Mask)** | Header button, `p` shortcut, Settings switch | Header button on Record & Insights, Settings switch | Full parity |
+| **Transaction Entry** | Amount + inline math (`12.50 + 4.20`), Today/Yesterday chips, Recent categories & notes, duplicate warning, Save & add another, Undo toast, `sessionStorage` draft persistence | Custom 48dp numeric keypad, explicit Clear button, `SavedStateHandle` process-death restoration (fixed `baseline` & `pendingRestoredCategoryId`), Undo snackbar | Platform-idiomatic parity (math input & Save & add another are Web-first enhancements; custom keypad is Android-native) |
+| **Transaction History & Filters** | Period selector, search, type/category/amount/sort filters, collapsed mobile active-filter chips, date grouping, per-tab scroll restoration | Period selector, search, styled Filter bottom sheet (`FlowRow` chips), flat Amount sort, `"Pending sync"` row badge | Full parity |
+| **Dashboard Summary & Upcoming** | Net, Income, Expenses, F-05 spent-to-date vs upcoming, clickable top-category drill-down, Budget bar, Upcoming scheduled bills (next 30d) | Net, Income, Expenses, F-05 spent-to-date vs upcoming, clickable top-category drill-down, Budget bar | Web includes dedicated Upcoming Scheduled Bills card on Record; Android surfaces recurring via Settings manager & upcoming transactions in current month |
+| **Insights & Charts** | Net + Savings Rate overview, Spending Pace, Period Comparison, Category Movers (clickable drill-down), Category Breakdown (clickable drill-down), Cash Flow trend with Both/Expenses/Income toggles | Unified Overview donut with Net + Savings Rate + upcoming breakdown, Spending Pace, Period Comparison, Category Movers (clickable drill-down), Category Breakdown (clickable drill-down), Cash Flow trend with Both/Expenses/Income toggles | Full parity |
+| **Category Budgets** | Per-category monthly limit + warning threshold, progress bars, `#settings-category-budgets` anchor | Per-category monthly limit + warning threshold, styled sheet with per-field touched validation, progress section | Full parity |
+| **Recurring Transactions** | Create/edit/pause/resume/skip/delete + catch-up issues banner + Enter-to-save form | Create/edit/pause/resume/skip/delete + catch-up issues banner + fixed singular cadence labels | Full parity |
+| **Export & Backup / Replace** | Hardened CSV export, JSON backup export (server categories), Merge restore, Replace with rollback | Hardened CSV export, JSON backup export, Merge restore, Replace with rollback | Full parity |
+| **Daily Reminders** | Explicitly documented as Android-only (browser push not used) | WorkManager daily reminder with customizable time | Intentional platform difference |
+| **Offline Persistence & Sync** | Opt-in Trusted Device IndexedDB cache, instant offline queue (`graceMs = 0`), pending writes banner, PWA update prompt | Persistent Firestore disk cache, `"Pending sync"` badge, failed-queued-write snackbar, `MetadataChanges.INCLUDE` prefs sync | Full parity |

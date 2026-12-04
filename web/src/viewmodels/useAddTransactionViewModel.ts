@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Category, Expense, TransactionType } from '@/models/types';
 import { expenseRepository, EmailNotVerifiedError, UNCATEGORIZED_ID } from '@/repositories/expenseRepository';
-import { formatAmount, formatAmountForInput, parseAmount } from '@/utils/currency';
+import { formatAmount, formatAmountForInput } from '@/utils/currency';
+import { parseAmountExpression } from '@/utils/amountExpression';
 import { fromMinorUnits, toMinorUnits } from '@/utils/money';
 import { isInThisMonth, thisMonthRange } from '@/utils/periodUtils';
+import { startOfTomorrowMillis } from '@/utils/analytics';
+import { clearStoredDraft, readStoredDraft, writeStoredDraft } from '@/utils/draftStorage';
 import { isTransactionDraftDirty } from '@/viewmodels/transactionDirty';
 import { usePreferencesStore } from '@/services/preferencesStore';
 import { useTranslation } from '@/i18n';
@@ -30,7 +33,7 @@ export interface AddTransactionForm {
  */
 export type SaveResult =
   | { ok: false }
-  | { ok: true; budgetAlert?: string; queued?: boolean; queuedInTabOnly?: boolean };
+  | { ok: true; savedId?: string; budgetAlert?: string; queued?: boolean; queuedInTabOnly?: boolean };
 
 const defaultForm = (): AddTransactionForm => ({
   amountInput: '',
@@ -252,8 +255,24 @@ export function useAddTransactionViewModel(expenseId?: string) {
       } else {
         const first = selectableCategoriesFor(cats, 'expense')[0];
         const blankForm: AddTransactionForm = { ...defaultForm(), categoryId: first?.id ?? null };
-        setForm(blankForm);
-        setBaseline(blankForm);
+        const stored = readStoredDraft(editorOwnerUid.current);
+        if (stored) {
+          reconciledType.current = stored.transactionType;
+          const validStoredCat = isStoredCategorySelectable(cats, stored.transactionType, stored.categoryId)
+            ? stored.categoryId
+            : (selectableCategoriesFor(cats, stored.transactionType)[0]?.id ?? null);
+          setForm({
+            amountInput: stored.amountInput,
+            transactionType: stored.transactionType,
+            categoryId: validStoredCat,
+            note: stored.note,
+            dateMillis: stored.dateMillis,
+          });
+          setBaseline(blankForm);
+        } else {
+          setForm(blankForm);
+          setBaseline(blankForm);
+        }
       }
       setReady(true);
     } catch (err) {
@@ -300,7 +319,28 @@ export function useAddTransactionViewModel(expenseId?: string) {
 
   const setAmountInput = (value: string) => {
     setForm((f) => ({ ...f, amountInput: value }));
+    setError((prev) => (prev === t('errorValidAmount') ? null : prev));
   };
+
+  const resetForNextEntry = useCallback(() => {
+    clearStoredDraft(editorOwnerUid.current);
+    setError(null);
+    setForm((prev) => {
+      const next: AddTransactionForm = {
+        amountInput: '',
+        transactionType: prev.transactionType,
+        categoryId: prev.categoryId,
+        note: '',
+        dateMillis: prev.dateMillis,
+      };
+      setBaseline(next);
+      return next;
+    });
+  }, []);
+
+  const discardDraft = useCallback(() => {
+    if (!expenseId) clearStoredDraft(editorOwnerUid.current);
+  }, [expenseId]);
 
   const checkBudgetAlert = async (
     type: TransactionType,
@@ -316,8 +356,10 @@ export function useAddTransactionViewModel(expenseId?: string) {
     const { monthlyBudget, currency } = usePreferencesStore.getState();
     if (!monthlyBudget || monthlyBudget <= 0) return undefined;
     const [start, end] = thisMonthRange();
+    // Match BudgetProgressBar F-05 contract: count actual spending up to today only.
+    const spentToDateEnd = Math.min(end, startOfTomorrowMillis());
     // Exclude the just-saved expense so we can project spent + newAmount without double-counting.
-    const spent = await expenseRepository.sumMonthExpenses(start, end, excludeExpenseId);
+    const spent = await expenseRepository.sumMonthExpenses(start, spentToDateEnd, excludeExpenseId);
     const projectedMinor = toMinorUnits(spent) + toMinorUnits(newAmount);
     if (projectedMinor <= toMinorUnits(monthlyBudget)) return undefined;
     const projected = fromMinorUnits(projectedMinor);
@@ -332,7 +374,7 @@ export function useAddTransactionViewModel(expenseId?: string) {
       setError(t('errorLoadFailed'));
       return { ok: false };
     }
-    const amount = parseAmount(form.amountInput, usePreferencesStore.getState().locale);
+    const amount = parseAmountExpression(form.amountInput, usePreferencesStore.getState().locale);
     if (!amount || amount <= 0 || amount >= 1e9) {
       setError(t('errorValidAmount'));
       return { ok: false };
@@ -372,10 +414,11 @@ export function useAddTransactionViewModel(expenseId?: string) {
       try {
         const uid = useAuthStore.getState().user?.uid;
         const savedId = await writeExpense({ uid, expenseId, payload, original: loadedExpense.current ?? undefined });
+        if (!expenseId) clearStoredDraft(uid);
         // Writes reach the server in order, so anything still pending includes this one.
         if (hasQueuedWrites()) {
           // The budget projection is a server-side sum and cannot run offline.
-          return { ok: true, queued: true, queuedInTabOnly: !isFirestoreCachePersistent() };
+          return { ok: true, savedId, queued: true, queuedInTabOnly: !isFirestoreCachePersistent() };
         }
         // Budget check is best-effort — a failed projection must not look like a failed save.
         let budgetAlert: string | undefined;
@@ -385,7 +428,7 @@ export function useAddTransactionViewModel(expenseId?: string) {
           console.error('[useAddTransactionViewModel] budget check failed', err);
           budgetAlert = t('errorBudgetCheckFailed');
         }
-        return { ok: true, budgetAlert };
+        return { ok: true, savedId, budgetAlert };
       } catch (err) {
         console.error('[useAddTransactionViewModel] save failed', err);
         if (err instanceof Error && err.message === 'EXPENSE_NOT_FOUND') {
@@ -418,6 +461,16 @@ export function useAddTransactionViewModel(expenseId?: string) {
 
   const isDirty = isTransactionDraftDirty(baseline, form, usePreferencesStore.getState().locale);
 
+  // Persist unfinished new-transaction drafts in sessionStorage so accidental reloads keep work.
+  useEffect(() => {
+    if (!ready || expenseId) return;
+    if (isDirty) {
+      writeStoredDraft(editorOwnerUid.current, form);
+    } else {
+      clearStoredDraft(editorOwnerUid.current);
+    }
+  }, [ready, expenseId, isDirty, form]);
+
   // Hold off stale-build auto-reloads while the user has unsaved edits in this dialog.
   useEffect(() => {
     if (!isDirty) return;
@@ -446,5 +499,7 @@ export function useAddTransactionViewModel(expenseId?: string) {
     isDirty,
     reloadCategories,
     reload: load,
+    resetForNextEntry,
+    discardDraft,
   };
 }

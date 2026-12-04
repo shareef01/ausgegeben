@@ -36,9 +36,20 @@ object BackupFormat {
     fun restoredPreferencesRevision(backupRevision: Long?, now: Long = System.currentTimeMillis()): Long =
         maxOf(now, minOf(backupRevision ?: 0L, now + 239_999L) + 1L)
 
-    /** Category revision for a restore write: the file's value, never later than now. */
-    fun restoredCategoryRevision(backupRevision: Long?, now: Long = System.currentTimeMillis()): Long =
-        backupRevision?.let { minOf(it, now) } ?: now
+    /**
+     * Category revision for a restore write: the file's positive value capped at [now],
+     * never below 1 (rules require `updatedAt > 0`), and never below the currently stored
+     * server revision (rules enforce `monotonicallyIncreasingUpdatedAt`).
+     */
+    fun restoredCategoryRevision(
+        backupRevision: Long?,
+        now: Long = System.currentTimeMillis(),
+        existingRevision: Long? = null,
+    ): Long {
+        val fromBackup = if (backupRevision != null && backupRevision > 0L) minOf(backupRevision, now) else now
+        val floor = if (existingRevision != null && existingRevision > 0L) existingRevision else 1L
+        return maxOf(fromBackup, floor)
+    }
 
     /**
      * Revision a restore may write over an expense whose stored revision is [stored] (AUD-006).

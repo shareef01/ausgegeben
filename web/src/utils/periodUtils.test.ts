@@ -78,9 +78,18 @@ describe('periodUtils', () => {
     expect(new Date(range![0]).getMonth()).toBe(5);
   });
 
-  it('analyticsDateRangeMillis falls back for malformed month keys', () => {
-    const range = analyticsDateRangeMillis('month:bad', JUNE_2026);
-    expect(range).toEqual(thisMonthRange(JUNE_2026));
+  it('analyticsDateRangeMillis falls back for malformed or out-of-range month keys and supports last_month', () => {
+    expect(analyticsDateRangeMillis('month:bad', JUNE_2026)).toEqual(thisMonthRange(JUNE_2026));
+    expect(analyticsDateRangeMillis('month:2026-15', JUNE_2026)).toEqual(thisMonthRange(JUNE_2026));
+    expect(analyticsDateRangeMillis('month:2026-00', JUNE_2026)).toEqual(thisMonthRange(JUNE_2026));
+    const lastMonth = analyticsDateRangeMillis('last_month', JUNE_2026);
+    expect(lastMonth).toEqual([new Date(2026, 4, 1).getTime(), new Date(2026, 5, 1).getTime()]);
+  });
+
+  it('formatRelativeTimestamp does not label future timestamps as just now', () => {
+    const now = new Date(2026, 5, 10, 12, 0).getTime();
+    const future = now + 30_000;
+    expect(formatRelativeTimestamp(future, 'en', now)).not.toMatch(/just now/i);
   });
 
   it('normalizeAnalyticsPeriodKey maps legacy keys to month keys', () => {

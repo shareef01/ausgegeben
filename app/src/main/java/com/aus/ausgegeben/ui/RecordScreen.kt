@@ -5,10 +5,13 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -69,11 +72,13 @@ private object RecordAuroraTokens {
     fun labelStyle() = sectionLabelStyle()
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun RecordScreen(
     viewModel: ExpenseViewModel,
     currencyCode: String = "EUR",
+    privacyMode: Boolean = false,
+    onTogglePrivacyMode: (() -> Unit)? = null,
     dataError: String? = null,
     onRetryDataError: () -> Unit = {},
     onExpenseDeleted: (Expense) -> Unit = {},
@@ -98,10 +103,11 @@ fun RecordScreen(
     val categories = remember(uiState.data.categories) { uiState.data.categories }
     val categoryById = remember(categories) { categories.associateBy { it.id } }
     
-    // Performance: Pre-calculate groupings for 120Hz scrolling
-    val grouped = remember(allExpenses, uiState.toolbar.composite.sort) {
-        if (uiState.toolbar.composite.sort == RecordSort.AMOUNT_ASC || uiState.toolbar.composite.sort == RecordSort.AMOUNT_DESC)
-            allExpenses.mapIndexed { index, e -> -index.toLong() to listOf(e) }.toMap()
+    val isAmountSort = uiState.toolbar.composite.sort == RecordSort.AMOUNT_ASC ||
+        uiState.toolbar.composite.sort == RecordSort.AMOUNT_DESC
+    // Performance: Pre-calculate groupings for 120Hz scrolling (date sort groups by day; amount sort stays flat)
+    val grouped = remember(allExpenses, isAmountSort) {
+        if (isAmountSort) emptyMap()
         else allExpenses.groupBy { localDayStartMillis(it.dateMillis) }
     }
     val sortedDays = remember(grouped, uiState.toolbar.composite.sort) {
@@ -117,14 +123,14 @@ fun RecordScreen(
     val dateFormat = remember(locale) { SimpleDateFormat("dd MMM EEE", locale) }
     
     val allTimeLabel = stringResource(R.string.record_period_all_time)
-    val listPeriodLabel = remember(uiState.toolbar.listPeriod, allTimeLabel) {
+    val listPeriodLabel = remember(uiState.toolbar.listPeriod, allTimeLabel, locale) {
         when (uiState.toolbar.listPeriod) {
             RecordListPeriod.THIS_MONTH.key -> AnalyticsPeriod.THIS_MONTH.displayTitle()
             RecordListPeriod.ALL_TIME.key -> allTimeLabel
             else -> {
                 val range = recordListDateRangeMillis(uiState.toolbar.listPeriod)
                 if (range != null) {
-                    val fmt = SimpleDateFormat("MMMM yyyy", Locale.getDefault())
+                    val fmt = SimpleDateFormat("MMMM yyyy", locale)
                     fmt.format(Date(range.first))
                 } else {
                     AnalyticsPeriod.THIS_MONTH.displayTitle()
@@ -136,8 +142,8 @@ fun RecordScreen(
     val haptics = rememberAppHaptics()
     val isWide = isWideScreen()
     
-    var isSearchExpanded by remember { mutableStateOf(false) }
-    var showFilters by remember { mutableStateOf(false) }
+    var isSearchExpanded by rememberSaveable { mutableStateOf(false) }
+    var showFilters by rememberSaveable { mutableStateOf(false) }
 
     // Pillar 1: Ambient Aurora Wrap
     Box(modifier = modifier.fillMaxSize().background(AppAurora.background())) {
@@ -159,18 +165,31 @@ fun RecordScreen(
                 item(key = "title") {
                     ScreenTitle(
                         title = stringResource(R.string.nav_record),
-                        action = if (isWide) {
-                            {
-                                AppButton(
-                                    onClick = onAddTransaction,
-                                    containerColor = MaterialTheme.colorScheme.primary,
-                                    contentColor = contrastColorOn(MaterialTheme.colorScheme.primary),
-                                ) {
-                                    Text(stringResource(R.string.nav_add_transaction))
+                        action = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs),
+                            ) {
+                                if (onTogglePrivacyMode != null) {
+                                    AppIconButton(
+                                        onClick = onTogglePrivacyMode,
+                                        icon = if (privacyMode) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        contentDescription = stringResource(
+                                            if (privacyMode) R.string.privacy_mode_show else R.string.privacy_mode_hide
+                                        ),
+                                        tint = if (privacyMode) MaterialTheme.colorScheme.primary else readableSecondaryColor(),
+                                    )
+                                }
+                                if (isWide) {
+                                    AppButton(
+                                        onClick = onAddTransaction,
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = contrastColorOn(MaterialTheme.colorScheme.primary),
+                                    ) {
+                                        Text(stringResource(R.string.nav_add_transaction))
+                                    }
                                 }
                             }
-                        } else {
-                            null
                         },
                     )
                 }
@@ -185,10 +204,24 @@ fun RecordScreen(
                     val expenseTotal = remember(sequence) { sequence.filter { it.isExpense() }.map { it.amount }.sumMoney() }
                     val incomeTotal = remember(sequence) { sequence.filter { it.isIncome() }.map { it.amount }.sumMoney() }
                     val transferTotal = remember(sequence) { sequence.filter { it.isTransfer() }.map { it.amount }.sumMoney() }
-                    val net = remember(sequence) { 
-                        sequence.filter { !it.isTransfer() }.let { seq ->
-                            CurrencyUtils.roundAmount(seq.filter { it.isIncome() }.map { it.amount }.sumMoney() - seq.filter { it.isExpense() }.map { it.amount }.sumMoney())
+                    val net = remember(incomeTotal, expenseTotal) {
+                        CurrencyUtils.fromMinorUnits(CurrencyUtils.toMinorUnits(incomeTotal) - CurrencyUtils.toMinorUnits(expenseTotal))
+                    }
+                    val topPeriodCategory = remember(summaryExpenses, categoryById) {
+                        val totals = mutableMapOf<String, Long>()
+                        var totalExpMinor = 0L
+                        summaryExpenses.forEach { e ->
+                            if (e.isExpense()) {
+                                val m = CurrencyUtils.toMinorUnits(e.amount)
+                                totalExpMinor += m
+                                totals[e.categoryId] = (totals[e.categoryId] ?: 0L) + m
+                            }
                         }
+                        val best = totals.maxByOrNull { it.value }
+                        if (best != null && best.value > 0L && totalExpMinor > 0L) {
+                            val name = categoryById[best.key]?.name?.takeIf { it.isNotBlank() }
+                            if (name != null) Triple(best.key, name, best.value to totalExpMinor) else null
+                        } else null
                     }
                     
                     FinanceSummaryCard(
@@ -197,30 +230,71 @@ fun RecordScreen(
                         net = net,
                         currencyCode = currencyCode,
                         periodLabel = listPeriodLabel,
-                        transferTotal = transferTotal
+                        transferTotal = transferTotal,
+                        privacyMode = privacyMode,
+                        footnote = topPeriodCategory?.let { (catId, name, pair) ->
+                            {
+                                val sharePct = ((pair.first * 100.0) / pair.second).let { kotlin.math.round(it).toInt() }
+                                val amtStr = if (privacyMode) "•••••" else CurrencyUtils.formatAmount(CurrencyUtils.fromMinorUnits(pair.first), currencyCode)
+                                val label = stringResource(R.string.record_most_spent_on, name)
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(AppRadius.md))
+                                        .clickable {
+                                            haptics.light()
+                                            viewModel.setTypeFilter(TransactionTypeFilter.EXPENSE)
+                                            viewModel.setCategoryFilter(catId)
+                                        }
+                                        .padding(vertical = 6.dp, horizontal = 8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            hyphens = androidx.compose.ui.text.style.Hyphens.Auto,
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                    AutoScalingText(
+                                        text = "$amtStr · $sharePct%",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        minFontSize = 9.sp,
+                                        color = readableSecondaryColor(),
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
+                        },
                     )
                 }
 
-                uiState.data.monthlyBudget?.let { budget ->
-                    item(key = "budget") {
-                        val monthSpent = remember(uiState.data.monthExpenses) {
-                            uiState.data.monthExpenses.asSequence().filter { it.isExpense() }.map { it.amount }.sumMoney()
+                if (uiState.toolbar.listPeriod == RecordListPeriod.THIS_MONTH.key) {
+                    uiState.data.monthlyBudget?.let { budget ->
+                        item(key = "budget") {
+                            val monthSpent = remember(uiState.data.monthExpenses) {
+                                uiState.data.monthExpenses.asSequence().filter { it.isExpense() }.map { it.amount }.sumMoney()
+                            }
+                            // F-05: future-dated current-month expenses are shown separately;
+                            // they never move `spent`/the progress bar.
+                            val monthUpcoming = remember(uiState.data.monthUpcomingExpenses) {
+                                uiState.data.monthUpcomingExpenses.asSequence()
+                                    .filter { it.isExpense() }
+                                    .map { it.amount }
+                                    .sumMoney()
+                            }
+                            BudgetProgressBar(
+                                spent = monthSpent,
+                                incomplete = uiState.dataTruncated,
+                                budget = budget,
+                                currencyCode = currencyCode,
+                                upcoming = monthUpcoming,
+                                privacyMode = privacyMode,
+                            )
                         }
-                        // F-05: future-dated current-month expenses are shown separately;
-                        // they never move `spent`/the progress bar.
-                        val monthUpcoming = remember(uiState.data.monthUpcomingExpenses) {
-                            uiState.data.monthUpcomingExpenses.asSequence()
-                                .filter { it.isExpense() }
-                                .map { it.amount }
-                                .sumMoney()
-                        }
-                        BudgetProgressBar(
-                            spent = monthSpent,
-                            incomplete = uiState.dataTruncated,
-                            budget = budget,
-                            currencyCode = currencyCode,
-                            upcoming = monthUpcoming,
-                        )
                     }
                 }
 
@@ -254,7 +328,7 @@ fun RecordScreen(
                     }
                 }
 
-                item { Spacer(Modifier.height(AppSpacing.xs)) }
+                item(key = "toolbar-spacer") { Spacer(Modifier.height(AppSpacing.xs)) }
 
                 if (uiState.dataTruncated && !uiState.isLoading) {
                     item(key = "truncated") {
@@ -299,42 +373,49 @@ fun RecordScreen(
                         }
                     }
                     allExpenses.isNotEmpty() -> {
-                    uiState.insights.topExpenseCategoryName?.let { name ->
-                        item(key = "insight") {
-                            val mostSpentLabel = stringResource(R.string.record_most_spent_on, name)
-                            Box(
-                                modifier = Modifier
-                                    .padding(horizontal = 16.dp, vertical = 8.dp)
-                                    .appGlassCard(shape = RoundedCornerShape(AppRadius.interactive))
-                                    .padding(horizontal = 14.dp, vertical = 10.dp)
-                                    .semantics { contentDescription = mostSpentLabel },
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    if (isAmountSort) {
+                        itemsIndexed(allExpenses, key = { _, item -> item.id }) { index, expense ->
+                            Box(modifier = Modifier.padding(horizontal = AppSpacing.md)) {
+                                val isFirst = index == 0
+                                val isLast = index == allExpenses.lastIndex
+                                val shape = when {
+                                    isFirst && isLast -> RoundedCornerShape(AppRadius.card)
+                                    isFirst -> RoundedCornerShape(topStart = AppRadius.card, topEnd = AppRadius.card)
+                                    isLast -> RoundedCornerShape(bottomStart = AppRadius.card, bottomEnd = AppRadius.card)
+                                    else -> androidx.compose.ui.graphics.RectangleShape
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .appGlassCard(shape = shape)
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(24.dp)
-                                            .appGlassCard(CircleShape),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Insights,
-                                            contentDescription = stringResource(R.string.nav_bills),
-                                            tint = financeExpenseTextColor(),
-                                            modifier = Modifier.size(14.dp),
+                                    val category = categoryById[expense.categoryId]
+                                    SwipeableTransactionRow(
+                                        expense = expense,
+                                        categoryName = category?.name ?: stringResource(R.string.record_unknown_category),
+                                        categoryColor = category?.colorInt,
+                                        icon = iconForCategory(category?.iconName, category?.name),
+                                        currencyCode = currencyCode,
+                                        privacyMode = privacyMode,
+                                        onClick = { onExpenseClick(expense) },
+                                        onDuplicate = {
+                                            viewModel.duplicateExpense(expense) { success, error ->
+                                                if (success) onExpenseDuplicated() else onExpenseDuplicateFailed(error)
+                                            }
+                                        },
+                                        onDeleteRequest = { expensePendingDelete = expense },
+                                    )
+                                    if (!isLast) {
+                                        HorizontalDivider(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            thickness = 0.5.dp,
+                                            color = RecordAuroraTokens.hairline(),
                                         )
                                     }
-                                    Text(
-                                        text = mostSpentLabel,
-                                        style = RecordAuroraTokens.labelStyle(),
-                                    )
                                 }
                             }
                         }
-                    }
-
+                    } else {
                     sortedDays.forEach { dayStart ->
                         val dayExpenses = grouped[dayStart] ?: emptyList()
                         val dateLabel = dateFormat.format(Date(dayExpenses.first().dateMillis))
@@ -346,15 +427,16 @@ fun RecordScreen(
                                     dayTotalsByDay[dayStart] ?: (0.0 to 0.0),
                                     currencyCode,
                                     upcoming = isUpcomingDay(dayExpenses.first().dateMillis, todayStart),
+                                    privacyMode = privacyMode,
                                 )
                             }
                         }
 
-                        items(dayExpenses, key = { it.id }) { expense ->
+                        itemsIndexed(dayExpenses, key = { _, item -> item.id }) { index, expense ->
                             Box(modifier = Modifier.padding(horizontal = AppSpacing.md)) {
                                 // Draw card background only around the items
-                                val isFirst = expense == dayExpenses.first()
-                                val isLast = expense == dayExpenses.last()
+                                val isFirst = index == 0
+                                val isLast = index == dayExpenses.lastIndex
                                 val shape = when {
                                     isFirst && isLast -> RoundedCornerShape(AppRadius.card)
                                     isFirst -> RoundedCornerShape(topStart = AppRadius.card, topEnd = AppRadius.card)
@@ -374,6 +456,7 @@ fun RecordScreen(
                                         categoryColor = category?.colorInt,
                                         icon = iconForCategory(category?.iconName, category?.name),
                                         currencyCode = currencyCode,
+                                        privacyMode = privacyMode,
                                         onClick = { onExpenseClick(expense) },
                                         onDuplicate = {
                                             viewModel.duplicateExpense(expense) { success, error ->
@@ -393,7 +476,8 @@ fun RecordScreen(
                             }
                         }
                         
-                        item { Spacer(Modifier.height(8.dp)) }
+                        item(key = "spacer-$dayStart") { Spacer(Modifier.height(8.dp)) }
+                    }
                     }
                     }
                     else -> {
@@ -430,41 +514,112 @@ fun RecordScreen(
     }
 
     if (showFilters) {
-        ModalBottomSheet(onDismissRequest = { showFilters = false }) {
+        ModalBottomSheet(
+            onDismissRequest = { showFilters = false },
+            containerColor = appSheetContainerColor(),
+            scrimColor = appSheetScrimColor(),
+            shape = AppSheetShape,
+            dragHandle = { AppSheetDragHandle() },
+        ) {
             val filter = uiState.toolbar.composite
-            LazyColumn(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                item { Text(stringResource(R.string.record_filters), style = MaterialTheme.typography.titleLarge) }
-                item { TextButton(onClick = viewModel::clearFilters) { Text(stringResource(R.string.record_clear_filters)) } }
-                item { Text(stringResource(R.string.record_category_filter)) }
-                items(categories.filter { it.id != "0" && (uiState.toolbar.typeFilter == TransactionTypeFilter.ALL ||
-                    it.transactionType == uiState.toolbar.typeFilter.name.lowercase(Locale.ROOT)) }, key = { it.id }) { cat ->
-                    FilterChip(selected = cat.id in filter.categoryIds, onClick = { viewModel.toggleCategory(cat.id) }, label = { Text(cat.name) })
+            val eligibleCats = remember(categories, uiState.toolbar.typeFilter) {
+                categories.filter {
+                    it.id != "0" && (uiState.toolbar.typeFilter == TransactionTypeFilter.ALL ||
+                        it.transactionType == uiState.toolbar.typeFilter.name.lowercase(Locale.ROOT))
                 }
-                item {
-                    OutlinedTextField(value = filter.minInput, onValueChange = viewModel::setMinAmount,
-                        label = { Text(stringResource(R.string.record_min_amount)) }, singleLine = true,
-                        isError = filter.bounds() == null,
-                        keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal, imeAction = ImeAction.Next))
-                }
-                item {
-                    OutlinedTextField(value = filter.maxInput, onValueChange = viewModel::setMaxAmount,
-                        label = { Text(stringResource(R.string.record_max_amount)) }, singleLine = true,
-                        isError = filter.bounds() == null,
-                        keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal, imeAction = ImeAction.Done))
-                }
-                if (filter.bounds() == null) item { Text(stringResource(R.string.record_amount_error), color = financeExpenseTextColor()) }
-                item { Text(stringResource(R.string.record_sort)) }
-                items(RecordSort.entries) { sort ->
-                    val label = when (sort) {
-                        RecordSort.DATE_DESC -> R.string.record_sort_newest
-                        RecordSort.DATE_ASC -> R.string.record_sort_oldest
-                        RecordSort.AMOUNT_DESC -> R.string.record_sort_highest
-                        RecordSort.AMOUNT_ASC -> R.string.record_sort_lowest
+            }
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                item(key = "filter-header") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(stringResource(R.string.record_filters), style = MaterialTheme.typography.titleLarge)
+                        TextButton(onClick = viewModel::clearFilters) {
+                            Text(stringResource(R.string.record_clear_filters))
+                        }
                     }
-                    FilterChip(selected = filter.sort == sort, onClick = { viewModel.setSort(sort) }, label = { Text(stringResource(label)) })
                 }
-                item { Spacer(Modifier.height(24.dp)) }
+                if (eligibleCats.isNotEmpty()) {
+                    item(key = "filter-cats-title") {
+                        Text(stringResource(R.string.record_category_filter), style = sectionLabelStyle())
+                    }
+                    item(key = "filter-cats-chips") {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            eligibleCats.forEach { cat ->
+                                FilterChip(
+                                    selected = cat.id in filter.categoryIds,
+                                    onClick = { viewModel.toggleCategory(cat.id) },
+                                    label = { Text(cat.name) },
+                                )
+                            }
+                        }
+                    }
+                }
+                item(key = "filter-min") {
+                    OutlinedTextField(
+                        value = filter.minInput,
+                        onValueChange = viewModel::setMinAmount,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(stringResource(R.string.record_min_amount)) },
+                        singleLine = true,
+                        isError = filter.bounds() == null,
+                        colors = appTextFieldColors(),
+                        keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal, imeAction = ImeAction.Next),
+                    )
+                }
+                item(key = "filter-max") {
+                    OutlinedTextField(
+                        value = filter.maxInput,
+                        onValueChange = viewModel::setMaxAmount,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(stringResource(R.string.record_max_amount)) },
+                        singleLine = true,
+                        isError = filter.bounds() == null,
+                        colors = appTextFieldColors(),
+                        keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal, imeAction = ImeAction.Done),
+                    )
+                }
+                if (filter.bounds() == null) {
+                    item(key = "filter-amount-err") {
+                        Text(stringResource(R.string.record_amount_error), color = financeExpenseTextColor(), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                item(key = "filter-sort-title") {
+                    Text(stringResource(R.string.record_sort), style = sectionLabelStyle())
+                }
+                item(key = "filter-sort-chips") {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        RecordSort.entries.forEach { sort ->
+                            val label = when (sort) {
+                                RecordSort.DATE_DESC -> R.string.record_sort_newest
+                                RecordSort.DATE_ASC -> R.string.record_sort_oldest
+                                RecordSort.AMOUNT_DESC -> R.string.record_sort_highest
+                                RecordSort.AMOUNT_ASC -> R.string.record_sort_lowest
+                            }
+                            FilterChip(
+                                selected = filter.sort == sort,
+                                onClick = { viewModel.setSort(sort) },
+                                label = { Text(stringResource(label)) },
+                            )
+                        }
+                    }
+                }
+                item(key = "filter-spacer") { Spacer(Modifier.height(24.dp)) }
             }
         }
     }
@@ -533,7 +688,9 @@ private fun RecordListToolbar(
     }
     val isMonthPeriod = listPeriod.startsWith("month:")
     var showMonthSheet by remember { mutableStateOf(false) }
-    val monthPickerOptions = remember { analyticsPeriodOptions(monthsBack = 14) }
+    val localeKey = LocalConfiguration.current.locales[0]
+    val dayKeyForPicker by remember { localDayFlow() }.collectAsStateWithLifecycle(initialValue = startOfLocalDayMillis())
+    val monthPickerOptions = remember(localeKey, dayKeyForPicker) { analyticsPeriodOptions(monthsBack = 14) }
     val currentMonthKey = monthPickerOptions.firstOrNull { it.storageKey != "all_time" }?.storageKey
 
     if (showMonthSheet) {
@@ -757,6 +914,7 @@ private fun DateSectionHeader(
     dayTotals: Pair<Double, Double>,
     currencyCode: String,
     upcoming: Boolean = false,
+    privacyMode: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val incomeColor = financeIncomeTextColor()
@@ -797,7 +955,7 @@ private fun DateSectionHeader(
                         if (upcoming) UpcomingBadge()
                     }
                 },
-                amount = { DayTotals(dayTotals, currencyCode, incomeColor, expenseColor) },
+                amount = { DayTotals(dayTotals, currencyCode, incomeColor, expenseColor, privacyMode) },
             )
         }
     }
@@ -824,6 +982,7 @@ private fun DayTotals(
     currencyCode: String,
     incomeColor: Color,
     expenseColor: Color,
+    privacyMode: Boolean = false,
 ) {
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm, Alignment.End),
@@ -831,30 +990,34 @@ private fun DayTotals(
     ) {
         val (dayIncome, dayExpense) = dayTotals
         if (dayIncome > 0) {
-            val incomeFormatted = CurrencyUtils.formatAmount(dayIncome, currencyCode)
+            val incomeFormatted = if (privacyMode) "•••••" else "+${CurrencyUtils.formatAmount(dayIncome, currencyCode)}"
             val incomeLabel = stringResource(R.string.filter_income)
-            Text(
-                text = "+$incomeFormatted",
+            AutoScalingText(
+                text = incomeFormatted,
                 style = MaterialTheme.typography.labelLarge.copy(
-                    color = incomeColor,
-                    textAlign = TextAlign.End,
+                    fontFeatureSettings = "tnum",
                 ),
+                minFontSize = 8.sp,
+                color = incomeColor,
+                textAlign = TextAlign.End,
                 modifier = Modifier.semantics {
-                    contentDescription = "$incomeLabel: +$incomeFormatted"
+                    contentDescription = "$incomeLabel: $incomeFormatted"
                 }
             )
         }
         if (dayExpense > 0) {
-            val expenseFormatted = CurrencyUtils.formatAmount(dayExpense, currencyCode)
+            val expenseFormatted = if (privacyMode) "•••••" else "−${CurrencyUtils.formatAmount(dayExpense, currencyCode)}"
             val expenseLabel = stringResource(R.string.filter_expense)
-            Text(
-                text = "-$expenseFormatted",
+            AutoScalingText(
+                text = expenseFormatted,
                 style = MaterialTheme.typography.labelLarge.copy(
-                    color = expenseColor,
-                    textAlign = TextAlign.End,
+                    fontFeatureSettings = "tnum",
                 ),
+                minFontSize = 8.sp,
+                color = expenseColor,
+                textAlign = TextAlign.End,
                 modifier = Modifier.semantics {
-                    contentDescription = "$expenseLabel: -$expenseFormatted"
+                    contentDescription = "$expenseLabel: $expenseFormatted"
                 }
             )
         }
@@ -876,6 +1039,7 @@ internal fun SwipeableTransactionRow(
     categoryColor: Int?,
     icon: ImageVector,
     currencyCode: String,
+    privacyMode: Boolean = false,
     onClick: () -> Unit,
     onDuplicate: () -> Unit,
     onDeleteRequest: () -> Unit
@@ -1000,6 +1164,7 @@ internal fun SwipeableTransactionRow(
                 currencyCode,
                 incomeColor,
                 expenseColor,
+                privacyMode = privacyMode,
                 onDeleteAction = onDeleteRequest,
                 onDuplicateAction = onDuplicate,
                 trailing = { rowDescription ->
@@ -1123,6 +1288,7 @@ fun TransactionRow(
     currencyCode: String,
     incomeColor: Color,
     expenseColor: Color,
+    privacyMode: Boolean = false,
     onDeleteAction: (() -> Unit)? = null,
     onDuplicateAction: (() -> Unit)? = null,
     trailing: (@Composable (rowDescription: String) -> Unit)? = null,
@@ -1253,13 +1419,30 @@ fun TransactionRow(
                 .padding(vertical = 16.dp),
             name = {
                 Column {
-                    Text(
-                        text = categoryName,
-                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = categoryName,
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (expense.hasPendingWrites) {
+                            Text(
+                                text = stringResource(R.string.record_pending_sync),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = financeWarningTextColor(),
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .border(1.dp, financeWarningTextColor().copy(alpha = 0.4f), RoundedCornerShape(50))
+                                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
                     if (expense.note.isNotBlank()) {
                         Text(
                             text = expense.note,
@@ -1272,19 +1455,24 @@ fun TransactionRow(
                 }
             },
             amount = {
-                Text(
-                    text = when {
-                        isIncome -> "+" + CurrencyUtils.formatAmount(expense.amount, currencyCode)
-                        isTransfer -> CurrencyUtils.formatAmount(expense.amount, currencyCode)
-                        else -> "-" + CurrencyUtils.formatAmount(expense.amount, currencyCode)
+                AutoScalingText(
+                    text = if (privacyMode) {
+                        "•••••"
+                    } else {
+                        when {
+                            isIncome -> "+" + CurrencyUtils.formatAmount(expense.amount, currencyCode)
+                            isTransfer -> CurrencyUtils.formatAmount(expense.amount, currencyCode)
+                            else -> "−" + CurrencyUtils.formatAmount(expense.amount, currencyCode)
+                        }
                     },
                     style = TextStyle(
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                         fontFeatureSettings = "tnum",
-                        color = amountColor,
-                        textAlign = TextAlign.End
-                    )
+                    ),
+                    minFontSize = 8.sp,
+                    color = amountColor,
+                    textAlign = TextAlign.End,
                 )
             },
         )

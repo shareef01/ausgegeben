@@ -67,6 +67,9 @@ class PreferenceManager @Inject constructor(
         val LEGACY_DAILY_REMINDER = booleanPreferencesKey("daily_reminder")
         val LEGACY_REMINDER_HOUR = intPreferencesKey("reminder_hour")
         val LEGACY_REMINDER_MINUTE = intPreferencesKey("reminder_minute")
+        // Local-device-only accessibility & privacy preferences (never synced to Firestore).
+        val HIGH_CONTRAST = booleanPreferencesKey("high_contrast_local")
+        val PRIVACY_MODE = booleanPreferencesKey("privacy_mode_local")
     }
 
     private fun Preferences.sealedString(key: Preferences.Key<String>, default: String): String =
@@ -188,6 +191,22 @@ class PreferenceManager @Inject constructor(
 
     val lastCloudSyncAtFlow: Flow<Long?> = dataFlow().map { preferences ->
         crypto.open(preferences[PreferencesKeys.LAST_CLOUD_SYNC_AT])?.toLongOrNull()
+    }
+
+    val highContrastFlow: Flow<Boolean> = dataFlow().map { prefs ->
+        prefs[PreferencesKeys.HIGH_CONTRAST] ?: false
+    }.distinctUntilChanged()
+
+    val privacyModeFlow: Flow<Boolean> = dataFlow().map { prefs ->
+        prefs[PreferencesKeys.PRIVACY_MODE] ?: false
+    }.distinctUntilChanged()
+
+    suspend fun updateHighContrast(enabled: Boolean) {
+        context.dataStore.edit { it[PreferencesKeys.HIGH_CONTRAST] = enabled }
+    }
+
+    suspend fun updatePrivacyMode(enabled: Boolean) {
+        context.dataStore.edit { it[PreferencesKeys.PRIVACY_MODE] = enabled }
     }
 
     val preferencesUpdatedAtFlow: Flow<Long> = dataFlow()

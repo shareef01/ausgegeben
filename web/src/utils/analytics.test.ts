@@ -223,8 +223,12 @@ describe('analytics', () => {
     // row. Android has always checked \r; the web escaper omitted it.
     expect(csvEscapeField('line1\rline2')).toBe('"line1\rline2"');
     expect(csvEscapeField('line1\r\nline2')).toBe('"line1\r\nline2"');
-    // A leading CR is also a formula trigger, so it gets the apostrophe *and* quotes.
+    // A leading CR or LF is also a formula trigger, so it gets the apostrophe *and* quotes.
     expect(csvEscapeField('\rvalue')).toBe('"\'\rvalue"');
+    expect(csvEscapeField('\n=CMD()')).toBe('"\'\n=CMD()"');
+    // Leading whitespace before a formula trigger must also be neutralized.
+    expect(csvEscapeField('  =SUM(A1:A2)')).toBe("'  =SUM(A1:A2)");
+    expect(csvEscapeField(' +1+1')).toBe("' +1+1");
   });
 
   it('exportCsv neutralizes formula triggers and escapes category names', () => {

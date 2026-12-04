@@ -70,8 +70,9 @@ class MainActivity : AppCompatActivity() {
             }
 
             val themeMode by preferenceManager.themeModeFlow.collectAsStateWithLifecycle(initialValue = ThemeMode.SYSTEM)
+            val highContrast by preferenceManager.highContrastFlow.collectAsStateWithLifecycle(initialValue = false)
 
-            AusgegebenTheme(themeMode = themeMode) {
+            AusgegebenTheme(themeMode = themeMode, highContrast = highContrast) {
                 MainApp(
                     repository = repository,
                     preferenceManager = preferenceManager,
@@ -118,6 +119,8 @@ fun MainApp(
     val onboardingComplete by preferenceManager.onboardingCompleteFlow.collectAsStateWithLifecycle(initialValue = false)
     val isOnline by remember(context) { ConnectivityObserver.observe(context) }.collectAsStateWithLifecycle(initialValue = true)
     val prefsSyncError by preferencesCloudSync.syncError.collectAsStateWithLifecycle(initialValue = null)
+    val prefsSyncing by preferencesCloudSync.syncing.collectAsStateWithLifecycle(initialValue = false)
+    val privacyMode by preferenceManager.privacyModeFlow.collectAsStateWithLifecycle(initialValue = false)
     val preferencesReady by preferencesCloudSync.preferencesReady.collectAsStateWithLifecycle(initialValue = false)
     val listenerError by repository.listenerError.collectAsStateWithLifecycle(initialValue = null)
     val snackbarHostState = remember { SnackbarHostState() }
@@ -214,8 +217,14 @@ fun MainApp(
     val deleteFailedMessage = stringResource(R.string.snackbar_transaction_delete_failed)
     val duplicateFailedMessage = stringResource(R.string.snackbar_transaction_duplicate_failed)
     val verifyRequiredMessage = stringResource(R.string.auth_verify_required)
+    val queuedWriteFailedMessage = stringResource(R.string.snackbar_queued_write_failed)
     fun showSnackbar(message: String) {
         scope.launch { snackbarHostState.showSnackbar(message) }
+    }
+    LaunchedEffect(repository) {
+        repository.queuedWriteFailed.collect {
+            showSnackbar(queuedWriteFailedMessage)
+        }
     }
     fun failureMessage(fallback: String, error: String?): String =
         if (error == "EMAIL_NOT_VERIFIED") verifyRequiredMessage else fallback
@@ -306,7 +315,7 @@ fun MainApp(
             snackbarHost = {
                 SnackbarHost(
                     hostState = snackbarHostState,
-                    modifier = if (showRail) {
+                    modifier = if (showRail || !overlay.showBottomNav) {
                         Modifier.windowInsetsPadding(
                             systemBarInsets.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
                         )
@@ -350,6 +359,7 @@ fun MainApp(
                     MainNavigationRail(
                         currentRoute = overlay.selectedTab,
                         onNavigate = selectTab,
+                        onAddTransaction = overlay::openAddFlow,
                     )
                 }
                 Column(
@@ -437,6 +447,10 @@ fun MainApp(
                                     RecordScreen(
                                         viewModel = expenseViewModel,
                                         currencyCode = currency,
+                                        privacyMode = privacyMode,
+                                        onTogglePrivacyMode = {
+                                            scope.launch { preferenceManager.updatePrivacyMode(!privacyMode) }
+                                        },
                                         dataError = listenerError,
                                         onRetryDataError = { repository.retryListeners() },
                                         onAddTransaction = overlay::openAddFlow,
@@ -476,10 +490,33 @@ fun MainApp(
                                     BillsScreen(
                                         viewModel = insightsViewModel,
                                         currencyCode = currency,
+                                        privacyMode = privacyMode,
+                                        onTogglePrivacyMode = {
+                                            scope.launch { preferenceManager.updatePrivacyMode(!privacyMode) }
+                                        },
                                         dataError = listenerError,
                                         onRetryDataError = { repository.retryListeners() },
                                         onAddTransaction = overlay::openAddFlow,
                                         onManageBudgets = { overlay.selectedTab = Route.Settings },
+                                        onDrillDownCategory = { categoryId, periodKey, typeFilter ->
+                                            val targetPeriod = when {
+                                                periodKey == "all_time" || periodKey == "this_month" || periodKey.startsWith("month:") -> periodKey
+                                                else -> com.aus.ausgegeben.util.RecordListPeriod.THIS_MONTH.key
+                                            }
+                                            val resolvedType = when (typeFilter) {
+                                                "expense" -> TransactionTypeFilter.EXPENSE
+                                                "income" -> TransactionTypeFilter.INCOME
+                                                "transfer" -> TransactionTypeFilter.TRANSFER
+                                                else -> TransactionTypeFilter.ALL
+                                            }
+                                            expenseViewModel.setListPeriod(targetPeriod)
+                                            expenseViewModel.setSearchQuery("")
+                                            expenseViewModel.setMinAmount("")
+                                            expenseViewModel.setMaxAmount("")
+                                            expenseViewModel.setTypeFilter(resolvedType)
+                                            expenseViewModel.setCategoryFilter(categoryId)
+                                            overlay.selectedTab = Route.ExpenseList
+                                        },
                                     )
                                 }
                             },
@@ -490,6 +527,7 @@ fun MainApp(
                                     preferenceManager = preferenceManager,
                                     authRepository = authRepository,
                                     authViewModel = authViewModel,
+                                    syncing = prefsSyncing,
                                     syncError = prefsSyncError,
                                     onRetrySync = { preferencesCloudSync.retry() },
                                     onNavigateToCategories = {
