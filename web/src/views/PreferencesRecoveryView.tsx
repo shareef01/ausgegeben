@@ -32,7 +32,7 @@ export function PreferencesRecoveryView(): JSX.Element {
   };
 
   return (
-    <div className="loading-screen">
+    <main className="loading-screen">
       <div className="prefs-recovery" role="alert" aria-live="assertive">
         <h1 className="prefs-recovery__title">{t('prefsLoadErrorTitle')}</h1>
         <p className="prefs-recovery__body">{t('prefsLoadErrorBody')}</p>
@@ -45,6 +45,6 @@ export function PreferencesRecoveryView(): JSX.Element {
           </button>
         </div>
       </div>
-    </div>
+    </main>
   );
 }

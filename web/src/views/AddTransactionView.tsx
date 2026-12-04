@@ -5,12 +5,16 @@ import { SignatureText } from '@/components/ui';
 import { CategoryLucideIcon } from '@/components/CategoryLucideIcon';
 import { IosSegmentedControl } from '@/components/IosSegmentedControl';
 import { IconCheck, IconClose } from '@/components/Icons';
-import { amountPlaceholder, colorIntToHex, currencySymbol } from '@/utils/currency';
+import { amountPlaceholder, colorIntToHex, currencySymbol, formatAmount } from '@/utils/currency';
+import { hasArithmeticOperator, parseAmountExpression } from '@/utils/amountExpression';
+import { toMinorUnits } from '@/utils/money';
 import { usePreferencesStore } from '@/services/preferencesStore';
 import { useToastStore } from '@/services/toastStore';
-import { useRef, useEffect, useLayoutEffect, useCallback, useState, type ReactNode } from 'react';
+import { useRecordSessionStore } from '@/services/recordSessionStore';
+import { expenseRepository } from '@/repositories/expenseRepository';
+import { useRef, useEffect, useLayoutEffect, useCallback, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useCssProps } from '@/utils/cssVars';
-import { toDateInputValue, withDateInputValue } from '@/utils/periodUtils';
+import { dayKey, toDateInputValue, withDateInputValue } from '@/utils/periodUtils';
 import { useHaptics } from '@/hooks/useHaptics';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useBodyScrollLock } from '@/hooks/useBodyScrollLock';
@@ -132,7 +136,82 @@ export function AddTransactionView({
   const amountErrorId = amountError ? 'add-txn-amount-error' : undefined;
   const categoryErrorId = categoryError ? 'add-txn-category-error' : undefined;
 
-  const handleSave = async () => {
+  const recentExpenses = useRecordSessionStore((s) => s.recentExpenses);
+  const vmCategories = vm.categories;
+
+  // Recent categories for the active type (up to 4), derived passively with zero extra reads.
+  const recentCategories = useMemo(() => {
+    if (vmCategories.length <= 4) return [];
+    const byId = new Map(vmCategories.map((c) => [c.id, c]));
+    const seen = new Set<string>();
+    const out: typeof vmCategories = [];
+    for (const exp of recentExpenses) {
+      if (exp.transactionType !== vm.form.transactionType) continue;
+      if (seen.has(exp.categoryId)) continue;
+      const cat = byId.get(exp.categoryId);
+      if (cat) {
+        seen.add(cat.id);
+        out.push(cat);
+        if (out.length >= 4) break;
+      }
+    }
+    return out;
+  }, [recentExpenses, vmCategories, vm.form.transactionType]);
+
+  // Recent non-empty notes for the selected category (falling back to same type), up to 4 chips.
+  const recentNotes = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const exp of recentExpenses) {
+      if (exp.transactionType !== vm.form.transactionType) continue;
+      if (vm.form.categoryId && exp.categoryId !== vm.form.categoryId) continue;
+      const note = exp.note?.trim();
+      if (!note || seen.has(note.toLowerCase())) continue;
+      seen.add(note.toLowerCase());
+      out.push(note);
+      if (out.length >= 4) break;
+    }
+    return out;
+  }, [recentExpenses, vm.form.transactionType, vm.form.categoryId]);
+
+  const parsedExprAmount = useMemo(
+    () => parseAmountExpression(vm.form.amountInput, locale),
+    [vm.form.amountInput, locale],
+  );
+  const showMathPreview = hasArithmeticOperator(vm.form.amountInput) && parsedExprAmount !== null && parsedExprAmount > 0;
+
+  // Soft duplicate detection for new entries: same calendar day + category + exact minor-unit amount.
+  const duplicateMatch = useMemo(() => {
+    if (vm.isEditing || !parsedExprAmount || parsedExprAmount <= 0 || !vm.form.categoryId) return null;
+    const targetMinor = toMinorUnits(parsedExprAmount);
+    const targetDay = dayKey(vm.form.dateMillis);
+    return recentExpenses.find(
+      (exp) =>
+        !exp.deleted &&
+        exp.transactionType === vm.form.transactionType &&
+        exp.categoryId === vm.form.categoryId &&
+        toMinorUnits(exp.amount) === targetMinor &&
+        dayKey(exp.dateMillis) === targetDay,
+    ) ?? null;
+  }, [vm.isEditing, parsedExprAmount, vm.form.categoryId, vm.form.dateMillis, vm.form.transactionType, recentExpenses]);
+
+  const todayIso = toDateInputValue(Date.now());
+  const yesterdayIso = toDateInputValue(Date.now() - 86_400_000);
+  const currentDateIso = toDateInputValue(vm.form.dateMillis);
+
+  const handleCategoryKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (!['ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp'].includes(e.key)) return;
+    const buttons = Array.from(catsRailRef.current?.querySelectorAll<HTMLButtonElement>('.add-txn__cat') ?? []);
+    if (buttons.length === 0) return;
+    const activeIndex = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    if (activeIndex < 0) return;
+    e.preventDefault();
+    const delta = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : -1;
+    const nextIndex = (activeIndex + delta + buttons.length) % buttons.length;
+    buttons[nextIndex]?.focus();
+  };
+
+  const handleSave = async (keepOpen = false) => {
     const result = await vm.save();
     if (result.ok) {
       haptics.success();
@@ -142,8 +221,24 @@ export function AddTransactionView({
       const message = result.budgetAlert
         ? `${savedNotice} · ${result.budgetAlert}`
         : savedNotice;
-      useToastStore.getState().show(message);
-      onSaved();
+      const savedId = result.savedId;
+      if (!vm.isEditing && savedId && !result.queued) {
+        useToastStore.getState().show(
+          message,
+          t('actionUndo'),
+          () => {
+            void expenseRepository.deleteExpense(savedId).catch(() => {});
+          },
+        );
+      } else {
+        useToastStore.getState().show(message);
+      }
+      if (keepOpen && !vm.isEditing) {
+        vm.resetForNextEntry();
+        requestAnimationFrame(() => amountInputRef.current?.focus());
+      } else {
+        onSaved();
+      }
     }
   };
 
@@ -217,20 +312,47 @@ export function AddTransactionView({
               />
               <span id="txn-currency" className="sr-only">{currency}</span>
             </div>
+            {showMathPreview ? (
+              <p className="add-txn__math-preview tabular-nums" role="status" aria-live="polite">
+                = {formatAmount(parsedExprAmount!, currency, true, locale)}
+              </p>
+            ) : null}
             {amountError ? (
               <p id="add-txn-amount-error" className="add-txn__error" role="alert">{vm.error}</p>
             ) : null}
           </div>
 
           <div className="field add-txn__field--date">
-            <label htmlFor="txn-date" className="field__label">{t('dateLabel')}</label>
+            <div className="add-txn__date-header">
+              <label htmlFor="txn-date" className="field__label">{t('dateLabel')}</label>
+              <div className="add-txn__date-chips" role="group" aria-label={t('dateLabel')}>
+                <button
+                  type="button"
+                  className={`add-txn__quick-chip${currentDateIso === todayIso ? ' add-txn__quick-chip--active' : ''}`}
+                  aria-pressed={currentDateIso === todayIso}
+                  disabled={vm.loadFailed}
+                  onClick={() => vm.setForm((f) => ({ ...f, dateMillis: withDateInputValue(todayIso, f.dateMillis) }))}
+                >
+                  {t('addQuickToday')}
+                </button>
+                <button
+                  type="button"
+                  className={`add-txn__quick-chip${currentDateIso === yesterdayIso ? ' add-txn__quick-chip--active' : ''}`}
+                  aria-pressed={currentDateIso === yesterdayIso}
+                  disabled={vm.loadFailed}
+                  onClick={() => vm.setForm((f) => ({ ...f, dateMillis: withDateInputValue(yesterdayIso, f.dateMillis) }))}
+                >
+                  {t('addQuickYesterday')}
+                </button>
+              </div>
+            </div>
             <input
               id="txn-date"
               type="date"
               min="2000-01-01"
               max="2099-12-31"
               className="field__input"
-              value={toDateInputValue(vm.form.dateMillis)}
+              value={currentDateIso}
               disabled={vm.loadFailed}
               onChange={(e) => {
                 if (!e.target.value) return;
@@ -248,6 +370,26 @@ export function AddTransactionView({
                 </button>
               ) : null}
             </div>
+            {recentCategories.length > 0 && !categoryQuery ? (
+              <div className="add-txn__recent-row" role="group" aria-label={t('addRecentCategories')}>
+                <span className="add-txn__recent-label">{t('addRecentCategories')}</span>
+                {recentCategories.map((cat) => {
+                  const selected = vm.form.categoryId === cat.id;
+                  return (
+                    <button
+                      key={`recent-${cat.id}`}
+                      type="button"
+                      className={`add-txn__quick-chip${selected ? ' add-txn__quick-chip--active' : ''}`}
+                      aria-label={`${t('addRecentCategories')}: ${cat.name}`}
+                      aria-pressed={selected}
+                      onClick={() => vm.setForm((f) => ({ ...f, categoryId: cat.id! }))}
+                    >
+                      {cat.name}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
             {vm.categories.length >= 8 || categoryQuery ? (
               <input
                 className="field__input"
@@ -266,6 +408,7 @@ export function AddTransactionView({
               aria-labelledby="txn-category-label"
               aria-invalid={categoryError || undefined}
               aria-describedby={categoryErrorId}
+              onKeyDown={handleCategoryKeyDown}
             >
               {vm.categories.length === 0 ? (
                 <div className="categories-empty add-txn__cats-empty">
@@ -314,7 +457,27 @@ export function AddTransactionView({
               value={vm.form.note}
               onChange={(e) => vm.setForm((f) => ({ ...f, note: e.target.value }))}
             />
+            {recentNotes.length > 0 && !vm.form.note.trim() ? (
+              <div className="add-txn__recent-row" role="group" aria-label={t('addRecentNotes')}>
+                {recentNotes.map((suggestion) => (
+                  <button
+                    key={suggestion}
+                    type="button"
+                    className="add-txn__quick-chip"
+                    onClick={() => vm.setForm((f) => ({ ...f, note: suggestion }))}
+                  >
+                    {suggestion}
+                  </button>
+                ))}
+              </div>
+            ) : null}
           </div>
+
+          {duplicateMatch ? (
+            <p className="add-txn__duplicate-notice" role="status">
+              {t('addDuplicateWarning', { amount: formatAmount(duplicateMatch.amount, currency, true, locale) })}
+            </p>
+          ) : null}
 
           {/* Field errors sit under their field (above); anything else, such as a failed
               save, stays at the end of the form. */}
@@ -342,19 +505,31 @@ export function AddTransactionView({
               </button>
             </>
           ) : (
-            <button
-              type="submit"
-              form="transaction-form"
-              className="btn btn-primary add-txn__save"
-              disabled={vm.saving}
-            >
-              {vm.saving ? (
-                <span className="add-txn__saving">
-                  <span className="add-txn__spinner" aria-hidden />
-                  <span>{t('actionSaving')}</span>
-                </span>
-              ) : t('actionSave').toLowerCase()}
-            </button>
+            <div className="add-txn__footer-actions">
+              {!vm.isEditing ? (
+                <button
+                  type="button"
+                  className="btn btn-secondary add-txn__save-another"
+                  disabled={vm.saving}
+                  onClick={() => void handleSave(true)}
+                >
+                  {t('addSaveAndAnother')}
+                </button>
+              ) : null}
+              <button
+                type="submit"
+                form="transaction-form"
+                className="btn btn-primary add-txn__save"
+                disabled={vm.saving}
+              >
+                {vm.saving ? (
+                  <span className="add-txn__saving">
+                    <span className="add-txn__spinner" aria-hidden />
+                    <span>{t('actionSaving')}</span>
+                  </span>
+                ) : t('actionSave')}
+              </button>
+            </div>
           )}
         </div>
         </>
@@ -368,6 +543,7 @@ export function AddTransactionView({
       confirmLabel={t('addDiscard')}
       cancelLabel={t('actionCancel')}
       onConfirm={() => {
+        vm.discardDraft();
         setShowDiscardConfirm(false);
         onClose();
       }}

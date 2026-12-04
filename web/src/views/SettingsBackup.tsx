@@ -95,7 +95,7 @@ export function useSettingsBackup() {
     if (!exportUid) return;
     try {
       const expenses = await expenseRepository.getAllExpensesForBackup();
-      const categories = await expenseRepository.getAllCategories();
+      const categories = await expenseRepository.getAllCategoriesFromServer();
       const categoryBudgets = await categoryBudgetRepository.getAll(exportUid);
       const recurringTemplates = await recurringRepository.getAll(exportUid);
       const recurringReceipts = await recurringRepository.getAllReceipts(exportUid);
@@ -142,7 +142,7 @@ export function useSettingsBackup() {
           t('settingsRestoreInvalid', { error: msg.replace('VALIDATION_FAILED: ', '') }),
         );
       } else {
-        useToastStore.getState().show(t('settingsRestoreInvalid', { error: msg || 'malformed' }));
+        useToastStore.getState().show(t('settingsRestoreInvalid', { error: msg || t('backupErrorMalformed') }));
       }
     }
   };
@@ -206,7 +206,7 @@ export function useSettingsBackup() {
         const fingerprint = await computeBackupFingerprint(backup);
         const legacyFingerprint = await computeLegacyBackupFingerprint(backup);
         if (fingerprint !== unresolvedOp.backupFingerprint && legacyFingerprint !== unresolvedOp.backupFingerprint) {
-          useToastStore.getState().show(t('settingsReplaceFailed', { error: 'FINGERPRINT_MISMATCH' }));
+          useToastStore.getState().show(t('settingsReplaceFailed', { error: t('backupErrorFingerprint') }));
           return;
         }
       }
@@ -221,7 +221,7 @@ export function useSettingsBackup() {
           t('settingsRestoreInvalid', { error: msg.replace('VALIDATION_FAILED: ', '') }),
         );
       } else {
-        useToastStore.getState().show(t('settingsRestoreInvalid', { error: msg || 'malformed' }));
+        useToastStore.getState().show(t('settingsRestoreInvalid', { error: msg || t('backupErrorMalformed') }));
       }
     }
   };
@@ -242,7 +242,7 @@ export function useSettingsBackup() {
       setPendingReplace(null);
       useToastStore.getState().show(t('settingsReplaceSuccess'));
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'failed';
+      const msg = err instanceof Error ? err.message : t('backupErrorGeneric');
       useToastStore.getState().show(t('settingsReplaceFailed', { error: msg }));
       setShowReplaceConfirm(false);
       setPendingReplace(null);
@@ -276,7 +276,7 @@ export function useSettingsBackup() {
       setUnresolvedOp(op);
       useToastStore.getState().show(t('settingsReplaceRollbackSuccess'));
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'failed';
+      const msg = err instanceof Error ? err.message : t('backupErrorGeneric');
       useToastStore.getState().show(t('settingsReplaceRollbackFailed', { error: msg }));
       void getRestoreOperation(user.uid).then(setUnresolvedOp);
     } finally {

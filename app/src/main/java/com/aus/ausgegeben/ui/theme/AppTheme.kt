@@ -37,12 +37,10 @@ fun appDividerColor(): Color =
 fun readableSecondaryColor(): Color =
     MaterialTheme.colorScheme.onSurfaceVariant
 
-/** Bottom nav / tabs — inactive but still readable */
+/** Bottom nav / tabs — inactive but still AA readable (never washed below 4.5:1) */
 @Composable
 fun navigationInactiveColor(): Color =
-    MaterialTheme.colorScheme.onSurfaceVariant.copy(
-        alpha = if (isAppDarkTheme()) 0.72f else 0.72f,
-    )
+    MaterialTheme.colorScheme.onSurfaceVariant
 
 /** Decorative tints for grouped settings rows — theme-aware, not hardcoded hex */
 @Composable
@@ -59,7 +57,16 @@ fun financeIncomeColor(): Color = incomeFillFor(MaterialTheme.colorScheme)
 
 /** [financeIncomeColor] for a given scheme; plain so the contrast tests can use it too. */
 internal fun incomeFillFor(scheme: ColorScheme): Color {
-    if (scheme.background.luminance() >= 0.5f) return IncomeGreenLight
+    if (scheme.background.luminance() >= 0.5f) {
+        return if (scheme.onBackground == Color.Black && scheme.outline == Color(0xFF40404A)) {
+            Color(0xFF005A2B)
+        } else {
+            IncomeGreenLight
+        }
+    }
+    // High-contrast dark & sunset/midnight use distinct emerald-green for income so warm accents never collide with coral expenses.
+    if (scheme.background == Color.Black && scheme.outline == Color(0xFFA8A8B8)) return Color(0xFF4ADE80)
+    if (scheme.background == Color(0xFF190B10) || scheme.background == Color(0xFF070B1A)) return Color(0xFF34D399)
     val primary = scheme.primary
     return if (primary.luminance() > 0.82f) IncomeGreen else primary
 }
@@ -89,7 +96,8 @@ fun financeIncomeTextColor(): Color =
 
 /** Budget "warning" / "limit reached" fill: progress bars and tinted badges. */
 @Composable
-fun financeWarningColor(): Color = WarningAmber
+fun financeWarningColor(): Color =
+    if (isAppDarkTheme()) WarningAmber else WarningAmberLight
 
 /**
  * Ink-safe sibling of [financeWarningColor]. The amber is about 2:1 on every light surface,
@@ -125,7 +133,7 @@ fun financeTransferColor(): Color =
 
 @Composable
 fun inputFocusedBorderColor(): Color =
-    if (isAppDarkTheme()) FocusRing else MaterialTheme.colorScheme.primary
+    if (isAppDarkTheme()) FocusRing else FocusRingLight
 
 @Composable
 fun inputUnfocusedBorderColor(): Color = MaterialTheme.colorScheme.outline

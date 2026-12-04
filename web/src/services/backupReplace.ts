@@ -635,6 +635,7 @@ export async function executeReplace(
     // access: a non-expense category costs the rules one `existsAfter(categoryBudgets/{id})`
     // call per batch (AUD-001). The journal update in the same batch costs none.
     await verifyAndRenewRecoveryLease(db, expectedUid, currentTabId, fencingToken);
+    const currentCatsById = new Map(currentCategories.map((c) => [c.id, c]));
     let categoryBatchIndex = 0;
     for (const chunk of chunkByBudgetCheck(
       plan.categoriesToUpsert,
@@ -645,6 +646,7 @@ export async function executeReplace(
       const batch = writeBatch(db);
       for (const c of chunk) {
         const ref = doc(db, 'users', expectedUid, CATEGORIES_COLLECTION, c.id);
+        const existingUpdatedAt = currentCatsById.get(c.id)?.updatedAt;
         batch.set(
           ref,
           {
@@ -653,7 +655,7 @@ export async function executeReplace(
             colorInt: c.colorInt | 0,
             transactionType: c.transactionType,
             sortOrder: Math.max(0, Math.trunc(c.sortOrder)),
-            updatedAt: restoredCategoryRevision(c.updatedAt),
+            updatedAt: restoredCategoryRevision(c.updatedAt, Date.now(), existingUpdatedAt),
             id: c.id,
           },
           { merge: true },

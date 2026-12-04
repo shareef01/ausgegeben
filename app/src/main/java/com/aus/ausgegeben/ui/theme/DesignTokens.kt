@@ -3,7 +3,7 @@ package com.aus.ausgegeben.ui.theme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
-/** Strict 8dp/4dp-grid padding system */
+/** Strict 4dp-grid padding system synced with design-tokens.json */
 object AppSpacing {
     val xxs = 4.dp
     val xs = 8.dp
@@ -12,7 +12,7 @@ object AppSpacing {
     val base = 20.dp
     val lg = 24.dp
     val xl = 32.dp
-    val xxl = 48.dp
+    val xxl = 40.dp
     val xxxl = 64.dp
 }
 
@@ -26,7 +26,7 @@ object AppIconSize {
 
 object AppRadius {
     val xs = 4.dp
-    val sm = 8.dp
+    val sm = 6.dp
     val md = 10.dp
     /** Primary content cards */
     val card = 16.dp
@@ -36,10 +36,10 @@ object AppRadius {
     /** Dropdown menus */
     val lg = 14.dp
     /** Bottom sheets and modals */
-    val xl = 28.dp
+    val xl = 24.dp
     /** Bottom sheets */
     val sheet = 24.dp
-    val pill = 100.dp
+    val pill = 999.dp
 }
 
 object AppElevation {

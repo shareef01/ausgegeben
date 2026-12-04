@@ -152,13 +152,14 @@ internal class BackupRestoreRepository(
             val batch = firestore.batch()
             for (c in chunk) {
                 val ref = catDoc(u, c.id)
+                val existingUpdatedAt = existingCatsById[c.id]?.getLong("updatedAt")
                 val payload = buildMap<String, Any> {
                     put("name", c.name.trim().take(80))
                     put("iconName", c.iconName.take(63))
                     put("colorInt", c.colorInt.toLong())
                     put("transactionType", c.transactionType)
                     put("sortOrder", c.sortOrder)
-                    put("updatedAt", BackupFormat.restoredCategoryRevision(c.updatedAt))
+                    put("updatedAt", BackupFormat.restoredCategoryRevision(c.updatedAt, existingRevision = existingUpdatedAt))
                     put("id", c.id)
                 }
                 batch.set(ref, payload, SetOptions.merge())
@@ -1125,18 +1126,20 @@ internal class BackupRestoreRepository(
             val categoryChunks = RestoreBatches.chunkByBudgetCheck(plan.categoriesToUpsert, 400) {
                 it.transactionType != "expense"
             }
+            val currentCategoryUpdatedAtById = catSnap.documents.associate { it.id to it.getLong("updatedAt") }
             var categoryBatchIndex = 0
             for (chunk in categoryChunks) {
                 val batch = firestore.batch()
                 for (c in chunk) {
                     val ref = catDoc(expectedUid, c.id)
+                    val existingUpdatedAt = currentCategoryUpdatedAtById[c.id]
                     val payload = buildMap<String, Any> {
                         put("name", c.name.trim().take(80))
                         put("iconName", c.iconName.take(63))
                         put("colorInt", c.colorInt.toLong())
                         put("transactionType", c.transactionType)
                         put("sortOrder", c.sortOrder)
-                        put("updatedAt", BackupFormat.restoredCategoryRevision(c.updatedAt))
+                        put("updatedAt", BackupFormat.restoredCategoryRevision(c.updatedAt, existingRevision = existingUpdatedAt))
                         put("id", c.id)
                     }
                     batch.set(ref, payload, SetOptions.merge())

@@ -1485,8 +1485,9 @@
 
 .insights-movers-card__row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 6px 12px;
   padding: 10px 14px;
 }
 
@@ -2502,7 +2503,7 @@
   display: grid;
   place-items: center;
   cursor: pointer;
-  color: #1c1c22;
+  color: var(--swatch-ink, #1c1c22);
   background: var(--swatch-color, var(--color-outline));
   transition: transform 0.1s ease, border-color 0.15s ease;
 }
@@ -3386,8 +3387,9 @@
 }
 
 .add-txn__amount:focus-within {
-  border-color: var(--color-primary);
-  outline: 2px solid color-mix(in srgb, var(--color-primary) 25%, transparent);
+  border-color: var(--color-focus);
+  outline: 2px solid color-mix(in srgb, var(--color-focus) 32%, transparent);
+  outline-offset: 1px;
 }
 
 .add-txn__amount:has(:disabled) {
@@ -4702,17 +4704,20 @@
 }
 
 .settings-row__label {
+  display: block;
   flex: 1;
   min-width: 0;
 }
 
 .settings-row__title {
+  display: block;
   font-size: 0.9375rem;
   font-weight: 600;
   color: var(--color-on-background);
 }
 
 .settings-row__sub {
+  display: block;
   margin-top: 2px;
   font-size: 0.8125rem;
 }
@@ -4816,7 +4821,7 @@
 }
 
 .toast-host {
-  z-index: 190;
+  z-index: 260;
 }
 
 /* ═══════════════════════════════════════════════════

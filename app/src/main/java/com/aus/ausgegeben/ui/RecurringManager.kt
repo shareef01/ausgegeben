@@ -82,12 +82,16 @@ fun RecurringManagerSheet(
     if (isOpen && owner != null) {
         ModalBottomSheet(
             onDismissRequest = { if (!busy) onDismissRequest() },
-            containerColor = MaterialTheme.colorScheme.surface,
-            dragHandle = { BottomSheetDefaults.DragHandle() },
+            containerColor = appSheetContainerColor(),
+            scrimColor = appSheetScrimColor(),
+            dragHandle = { AppSheetDragHandle() },
+            shape = AppSheetShape,
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -121,7 +125,7 @@ fun RecurringManagerSheet(
                         IconButton(onClick = onDismissRequest) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
-                                contentDescription = stringResource(R.string.action_cancel),
+                                contentDescription = stringResource(R.string.action_close),
                                 tint = MaterialTheme.colorScheme.onSurface,
                             )
                         }
@@ -216,14 +220,25 @@ fun RecurringManagerSheet(
                 } else {
                     rows.forEach { row ->
                         val cat = categories.firstOrNull { it.id == row.categoryId }
-                        val catName = cat?.name ?: stringResource(R.string.recurring_title)
-                        val frequencyRes = when (row.frequency) {
-                            "daily" -> R.string.recurring_daily
-                            "weekly" -> R.string.recurring_weekly
-                            "monthly" -> R.string.recurring_monthly
-                            else -> R.string.recurring_yearly
+                        val catName = cat?.name ?: stringResource(R.string.record_unknown_category)
+                        val frequencyText = if (row.interval <= 1) {
+                            stringResource(
+                                when (row.frequency) {
+                                    "daily" -> R.string.recurring_every_daily_one
+                                    "weekly" -> R.string.recurring_every_weekly_one
+                                    "monthly" -> R.string.recurring_every_monthly_one
+                                    else -> R.string.recurring_every_yearly_one
+                                }
+                            )
+                        } else {
+                            val frequencyRes = when (row.frequency) {
+                                "daily" -> R.string.recurring_daily
+                                "weekly" -> R.string.recurring_weekly
+                                "monthly" -> R.string.recurring_monthly
+                                else -> R.string.recurring_yearly
+                            }
+                            "${stringResource(R.string.recurring_every)} ${row.interval} ${stringResource(frequencyRes)}"
                         }
-                        val frequencyText = "${stringResource(R.string.recurring_every)} ${row.interval} ${stringResource(frequencyRes)}"
                         val statusText = when {
                             !row.enabled -> stringResource(R.string.recurring_paused)
                             row.nextDate == null -> stringResource(R.string.recurring_ended)
@@ -356,7 +371,7 @@ fun RecurringManagerSheet(
                     }
                 }
 
-                Spacer(Modifier.height(48.dp).navigationBarsPadding())
+                Spacer(Modifier.height(24.dp))
             }
         }
     }

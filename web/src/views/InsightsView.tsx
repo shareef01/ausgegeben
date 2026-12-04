@@ -1,6 +1,6 @@
 import { CategoryBudgetInsights } from '@/components/CategoryBudgets';
 import { useMemo } from 'react';
-import { EmptyState, LoadingListSkeleton, PageTitle } from '@/components/ui';
+import { EmptyState, LoadingListSkeleton, PageTitle, maskAmount } from '@/components/ui';
 import { segmentColor } from '@/theme/chartPalette';
 import { CashFlowChart, CashFlowLegend } from '@/components/CashFlowChart';
 import { AnalyticsPeriodPicker } from '@/components/PeriodSelector';
@@ -22,7 +22,15 @@ import { IconInsights } from '@/components/Icons';
 import { useCssProps } from '@/utils/cssVars';
 import { useThemeRevision } from '@/hooks/useThemeRevision';
 
-export function InsightsView({ onAdd, onManageBudgets }: { onAdd?: () => void; onManageBudgets?: () => void }) {
+export function InsightsView({
+  onAdd,
+  onManageBudgets,
+  onDrillDownCategory,
+}: {
+  onAdd?: () => void;
+  onManageBudgets?: () => void;
+  onDrillDownCategory?: (categoryId: string, periodKey: string, typeFilter?: 'expense' | 'income' | 'transfer') => void;
+}) {
   const { t } = useTranslation();
   const currency = usePreferencesStore((s) => s.currency);
   const { uiState, categories, budgetExpenses, budgetIncomplete, showCategoryBudgets, budgetCutoffMillis, actualExpense, upcomingExpense, upcomingIncome, periodOptions, setAnalyticsPeriod, reload } = useInsightsViewModel();
@@ -144,18 +152,44 @@ export function InsightsView({ onAdd, onManageBudgets }: { onAdd?: () => void; o
               ) : null}
 
               {uiState.categoryMovers && uiState.categoryMovers.length > 0 ? (
-                <CategoryMoversCard movers={uiState.categoryMovers} currency={currency} toDate={uiState.comparisonToDate ?? false} />
+                <CategoryMoversCard
+                  movers={uiState.categoryMovers}
+                  currency={currency}
+                  toDate={uiState.comparisonToDate ?? false}
+                  onSelectCategory={onDrillDownCategory ? (categoryId) => onDrillDownCategory(categoryId, uiState.periodKey, 'expense') : undefined}
+                />
               ) : null}
 
               <div className="insights-breakdown">
                 {uiState.expensesByCategory.size > 0 ? (
-                  <CategoryCard title={t('filterExpense')} map={uiState.expensesByCategory} categories={categories} currency={currency} accent="var(--color-expense-text)" />
+                  <CategoryCard
+                    title={t('filterExpense')}
+                    map={uiState.expensesByCategory}
+                    categories={categories}
+                    currency={currency}
+                    accent="var(--color-expense-text)"
+                    onSelectCategory={onDrillDownCategory ? (categoryId) => onDrillDownCategory(categoryId, uiState.periodKey, 'expense') : undefined}
+                  />
                 ) : null}
                 {uiState.incomeByCategory.size > 0 ? (
-                  <CategoryCard title={t('filterIncome')} map={uiState.incomeByCategory} categories={categories} currency={currency} accent="var(--color-income-text)" />
+                  <CategoryCard
+                    title={t('filterIncome')}
+                    map={uiState.incomeByCategory}
+                    categories={categories}
+                    currency={currency}
+                    accent="var(--color-income-text)"
+                    onSelectCategory={onDrillDownCategory ? (categoryId) => onDrillDownCategory(categoryId, uiState.periodKey, 'income') : undefined}
+                  />
                 ) : null}
                 {uiState.transfersByCategory.size > 0 ? (
-                  <CategoryCard title={t('filterTransfer')} map={uiState.transfersByCategory} categories={categories} currency={currency} accent="var(--color-transfer-text, var(--color-outline))" />
+                  <CategoryCard
+                    title={t('filterTransfer')}
+                    map={uiState.transfersByCategory}
+                    categories={categories}
+                    currency={currency}
+                    accent="var(--color-transfer-text, var(--color-outline))"
+                    onSelectCategory={onDrillDownCategory ? (categoryId) => onDrillDownCategory(categoryId, uiState.periodKey, 'transfer') : undefined}
+                  />
                 ) : null}
               </div>
 
@@ -208,16 +242,22 @@ function InsightsStatGrid({
   upcomingIncome: number;
   currency: string;
 }) {
-  const { t } = useTranslation();
-  const net = fromMinorUnits(toMinorUnits(income) - toMinorUnits(expense));
-  const netTone = net >= 0 ? 'net-positive' : 'net-negative';
+  const { t, locale } = useTranslation();
+  const privacyMode = usePreferencesStore((s) => s.privacyMode);
+  const fmt = (value: number) => maskAmount(formatAmount(value, currency, true, locale), privacyMode);
+  const incomeMinor = toMinorUnits(income);
+  const expenseMinor = toMinorUnits(expense);
+  const netMinor = incomeMinor - expenseMinor;
+  const net = fromMinorUnits(netMinor);
+  const netTone = netMinor >= 0 ? 'net-positive' : 'net-negative';
+  const savingsRate = incomeMinor > 0 ? netMinor / incomeMinor : null;
   // The expense total is "anticipated" only when a future-dated expense is counted; the net
   // is anticipated when either side contributes one.
   const disclosure = totalsDisclosure(upcomingExpense, upcomingIncome);
   const hasUpcoming = disclosure.expenseIsAnticipated;
   // One size for all three totals, set by the longest (see .insights-summary-dock__value).
   const dockRef = useCssProps<HTMLDivElement>({
-    '--group-money-chars': Math.max(...[expense, income, net].map((v) => formatAmount(v, currency).length), 4),
+    '--group-money-chars': Math.max(...[expense, income, net].map((v) => fmt(v).length), 4),
   });
 
   return (
@@ -229,19 +269,26 @@ function InsightsStatGrid({
           </div>
           {hasUpcoming ? (
             <div className="insights-summary-dock__detail">
-              {t('categoryBudgetSpentToDate')}: {formatAmount(actualExpense, currency)} · {t('categoryBudgetUpcoming')}: {formatAmount(upcomingExpense, currency)}
+              {t('categoryBudgetSpentToDate')}: {fmt(actualExpense)} · {t('categoryBudgetUpcoming')}: {fmt(upcomingExpense)}
             </div>
           ) : null}
         </div>
-        <div className="insights-summary-dock__value">{formatAmount(expense, currency)}</div>
+        <div className="insights-summary-dock__value">{fmt(expense)}</div>
       </div>
       <div className="insights-summary-dock__row insights-summary-dock__row--income">
         <div className="insights-summary-dock__label">{t('summaryEarned')}</div>
-        <div className="insights-summary-dock__value">{formatAmount(income, currency)}</div>
+        <div className="insights-summary-dock__value">{fmt(income)}</div>
       </div>
       <div className={`insights-summary-dock__row insights-summary-dock__row--${netTone}`}>
-        <div className="insights-summary-dock__label">{t(disclosure.netIsAnticipated ? 'insightsAnticipatedNet' : 'billsNet')}</div>
-        <div className="insights-summary-dock__value">{formatAmount(net, currency)}</div>
+        <div className="insights-summary-dock__copy">
+          <div className="insights-summary-dock__label">{t(disclosure.netIsAnticipated ? 'insightsAnticipatedNet' : 'billsNet')}</div>
+          {savingsRate !== null ? (
+            <div className="insights-summary-dock__detail">
+              {t('insightsSavingsRate')}: {new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 1 }).format(savingsRate)}
+            </div>
+          ) : null}
+        </div>
+        <div className="insights-summary-dock__value">{fmt(net)}</div>
       </div>
     </div>
   );
@@ -253,12 +300,15 @@ interface CategoryCardProps {
   categories: Category[];
   currency: string;
   accent: string;
+  onSelectCategory?: (categoryId: string) => void;
 }
 
 const TOP_CATEGORY_COUNT = 6;
 
-export function CategoryCard({ title, map, categories, currency, accent }: CategoryCardProps) {
+export function CategoryCard({ title, map, categories, currency, accent, onSelectCategory }: CategoryCardProps) {
   const { t, locale } = useTranslation();
+  const privacyMode = usePreferencesStore((s) => s.privacyMode);
+  const fmt = (value: number) => maskAmount(formatAmount(value, currency, true, locale), privacyMode);
   // segmentColor() and the "other" swatch resolve against the live palette.
   const themeRevision = useThemeRevision();
   const entries = useMemo(() => [...map.entries()].sort((a, b) => b[1] - a[1]), [map]);
@@ -273,13 +323,14 @@ export function CategoryCard({ title, map, categories, currency, accent }: Categ
     const restTotal = fromMinorUnits(
       entries.slice(TOP_CATEGORY_COUNT).reduce((s, [, v]) => s + toMinorUnits(v), 0),
     );
-    const rows: { key: string; name: string; value: number; color: string }[] = top.map(([catId, value], i) => {
+    const rows: { key: string; name: string; value: number; color: string; clickable: boolean }[] = top.map(([catId, value], i) => {
       const cat = categories.find((c) => c.id === catId);
       return {
         key: catId,
-        name: cat?.name ?? '?',
+        name: cat?.name ?? t('recordUnknownCategory'),
         value,
         color: cat ? segmentColor(cat.colorInt, i) : segmentColor(0xff7eb0e8, i),
+        clickable: Boolean(onSelectCategory),
       };
     });
     if (restTotal > 0) {
@@ -291,11 +342,12 @@ export function CategoryCard({ title, map, categories, currency, accent }: Categ
           getComputedStyle(document.documentElement)
             .getPropertyValue('--color-on-surface-variant')
             .trim() || '#8B8B96',
+        clickable: false,
       });
     }
     return rows;
     // eslint-disable-next-line react-hooks/exhaustive-deps -- themeRevision invalidates resolved colours
-  }, [entries, categories, t, themeRevision]);
+  }, [entries, categories, t, themeRevision, onSelectCategory]);
 
   if (total <= 0) return null;
   const percentFormat = new Intl.NumberFormat(locale, { style: 'percent' });
@@ -303,27 +355,34 @@ export function CategoryCard({ title, map, categories, currency, accent }: Categ
   return (
     <div className="insights-category-card card">
       <AccentTitle accent={accent}>{title}</AccentTitle>
-      <p className="insights-category-card__total">{formatAmount(total, currency)}</p>
+      <p className="insights-category-card__total">{fmt(total)}</p>
       <ul className="insights-category-card__list" aria-label={title}>
-        {displayEntries.map(({ key, name, value, color }) => {
+        {displayEntries.map(({ key, name, value, color, clickable }) => {
           const share = value / total;
           const percent = percentFormat.format(share);
-          return (
-            <li
-              key={key}
-              className="insights-category-card__row"
-              aria-label={t('insightsCategoryRowDesc', {
-                category: name,
-                amount: formatAmount(value, currency),
-                percent,
-                total: formatAmount(total, currency),
-              })}
-            >
+          const rowContent = (
+            <>
               <AccentDot color={color} />
-              <span className="insights-category-card__name" aria-hidden>{name}</span>
-              <span className="insights-category-card__amount" aria-hidden>{formatAmount(value, currency)}</span>
-              <span className="insights-category-card__pct" aria-hidden>{percent}</span>
+              <span className="insights-category-card__name">{name}</span>
+              <span className="insights-category-card__amount tabular-nums">{fmt(value)}</span>
+              <span className="insights-category-card__pct tabular-nums">{percent}</span>
               {displayEntries.length > 1 ? <CategoryShareBar share={share} color={color} /> : null}
+            </>
+          );
+          return (
+            <li key={key} className="insights-category-card__item">
+              {clickable && onSelectCategory ? (
+                <button
+                  type="button"
+                  className="insights-category-card__row insights-category-card__row--interactive"
+                  onClick={() => onSelectCategory(key)}
+                  title={t('insightsFilterByCategory', { category: name })}
+                >
+                  {rowContent}
+                </button>
+              ) : (
+                <div className="insights-category-card__row">{rowContent}</div>
+              )}
             </li>
           );
         })}
@@ -356,7 +415,8 @@ function AccentDot({ color }: { color: string }) {
 }
 
 function CashFlowCard({ trend, currency }: { trend: { label: string; income: number; expense: number }[]; currency: string }) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
+  const privacyMode = usePreferencesStore((s) => s.privacyMode);
   const totalIncome = useMemo(
     () => fromMinorUnits(trend.reduce((s, p) => s + toMinorUnits(p.income), 0)),
     [trend],
@@ -373,8 +433,8 @@ function CashFlowCard({ trend, currency }: { trend: { label: string; income: num
           <div className="insights-cashflow-card__label">{t('billsCashFlow')}</div>
           <div className="insights-cashflow-card__subtitle tabular-nums">
             {t('billsCashFlowSubtitle', {
-              income: formatAmount(totalIncome, currency),
-              expense: formatAmount(totalExpense, currency),
+              income: maskAmount(formatAmount(totalIncome, currency, true, locale), privacyMode),
+              expense: maskAmount(formatAmount(totalExpense, currency, true, locale), privacyMode),
             })}
           </div>
         </div>
@@ -386,7 +446,9 @@ function CashFlowCard({ trend, currency }: { trend: { label: string; income: num
 }
 
 function SpendingPaceCard({ pace, currency }: { pace: SpendingPace; currency: string }) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
+  const privacyMode = usePreferencesStore((s) => s.privacyMode);
+  const fmt = (value: number) => maskAmount(formatAmount(value, currency, true, locale), privacyMode);
   const pct = Math.min(Math.round((pace.daysElapsed / pace.daysInMonth) * 100), 100);
   const isOverBudget = pace.projectedOverBudget !== null && pace.projectedOverBudget > 0;
   const isCompleted = pace.daysElapsed >= pace.daysInMonth;
@@ -402,7 +464,7 @@ function SpendingPaceCard({ pace, currency }: { pace: SpendingPace; currency: st
           <span className="insights-badge insights-badge--neutral">{t('insightsMonthCompleted')}</span>
         ) : isOverBudget ? (
           <span className={`insights-badge ${alertClass}`}>
-            {t('insightsProjectedOverBudget', { amount: formatAmount(pace.projectedOverBudget!, currency) })}
+            {t('insightsProjectedOverBudget', { amount: fmt(pace.projectedOverBudget!) })}
           </span>
         ) : pace.budget ? (
           <span className="insights-badge insights-badge--success">{t('insightsOnTrackBudget')}</span>
@@ -416,12 +478,12 @@ function SpendingPaceCard({ pace, currency }: { pace: SpendingPace; currency: st
       <div className="insights-metric-card__grid">
         <div className="insights-metric-card__stat">
           <span className="insights-metric-card__stat-label">{t('insightsDailyAverage')}</span>
-          <span className="insights-metric-card__stat-val">{formatAmount(pace.dailyAverage, currency)}</span>
+          <span className="insights-metric-card__stat-val">{fmt(pace.dailyAverage)}</span>
         </div>
         <div className="insights-metric-card__stat">
           <span className="insights-metric-card__stat-label">{t('insightsProjectedTotal')}</span>
           <span className="insights-metric-card__stat-val insights-metric-card__stat-val--accent">
-            {formatAmount(pace.projectedTotal, currency)}
+            {fmt(pace.projectedTotal)}
           </span>
         </div>
       </div>
@@ -442,7 +504,9 @@ function SpendingPaceCard({ pace, currency }: { pace: SpendingPace; currency: st
 }
 
 function PeriodComparisonCard({ comparison, currency, toDate }: { comparison: PeriodComparison; currency: string; toDate: boolean }) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
+  const privacyMode = usePreferencesStore((s) => s.privacyMode);
+  const fmt = (value: number) => maskAmount(formatAmount(value, currency, true, locale), privacyMode);
   const title = t(toDate ? 'insightsComparisonTitleToDate' : 'insightsComparisonTitle');
 
   if (!comparison.hasPriorData) {
@@ -461,10 +525,11 @@ function PeriodComparisonCard({ comparison, currency, toDate }: { comparison: Pe
   const isExpLess = expDelta < 0;
   const isExpMore = expDelta > 0;
   const expTone = isExpLess ? 'success' : isExpMore ? 'alert' : 'neutral';
-  const expSign = isExpMore ? '+' : isExpLess ? '-' : '';
+  const expSign = isExpMore ? '+' : isExpLess ? '−' : '';
+  const pctFmt = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
   const expPctStr =
     comparison.expensePercentageDelta != null
-      ? ` (${comparison.expensePercentageDelta > 0 ? '+' : ''}${comparison.expensePercentageDelta}%)`
+      ? ` (${comparison.expensePercentageDelta > 0 ? '+' : ''}${pctFmt.format(comparison.expensePercentageDelta)}%)`
       : '';
 
   const netDelta = comparison.netDelta;
@@ -488,31 +553,42 @@ function PeriodComparisonCard({ comparison, currency, toDate }: { comparison: Pe
         <div className="insights-metric-card__stat">
           <span className="insights-metric-card__stat-label">{t('summarySpent')}</span>
           <span className={`insights-metric-card__stat-val insights-metric-card__stat-val--${expTone}`}>
-            {expSign}
-            {formatAmount(Math.abs(expDelta), currency)}
+            {privacyMode ? fmt(0) : `${expSign}${fmt(Math.abs(expDelta))}`}
           </span>
         </div>
 
         <div className="insights-metric-card__stat">
           <span className="insights-metric-card__stat-label">{t('billsNet')}</span>
           <span className={`insights-metric-card__stat-val insights-metric-card__stat-val--${netTone}`}>
-            {netDelta >= 0 ? '+' : '-'}
-            {formatAmount(Math.abs(netDelta), currency)}
+            {privacyMode ? fmt(0) : `${netDelta >= 0 ? '+' : '−'}${fmt(Math.abs(netDelta))}`}
           </span>
         </div>
       </div>
 
       <div className="insights-metric-card__footnote">
         {netDelta >= 0
-          ? t('insightsNetImprovement', { amount: formatAmount(Math.abs(netDelta), currency) })
-          : t('insightsNetDecline', { amount: formatAmount(Math.abs(netDelta), currency) })}
+          ? t('insightsNetImprovement', { amount: fmt(Math.abs(netDelta)) })
+          : t('insightsNetDecline', { amount: fmt(Math.abs(netDelta)) })}
       </div>
     </div>
   );
 }
 
-function CategoryMoversCard({ movers, currency, toDate }: { movers: CategoryMover[]; currency: string; toDate: boolean }) {
-  const { t } = useTranslation();
+function CategoryMoversCard({
+  movers,
+  currency,
+  toDate,
+  onSelectCategory,
+}: {
+  movers: CategoryMover[];
+  currency: string;
+  toDate: boolean;
+  onSelectCategory?: (categoryId: string) => void;
+}) {
+  const { t, locale } = useTranslation();
+  const privacyMode = usePreferencesStore((s) => s.privacyMode);
+  const fmt = (value: number) => maskAmount(formatAmount(value, currency, true, locale), privacyMode);
+  const pctFmt = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
   // Re-render on palette changes: segmentColor() below reads the live theme.
   useThemeRevision();
 
@@ -530,28 +606,42 @@ function CategoryMoversCard({ movers, currency, toDate }: { movers: CategoryMove
         {movers.map((m) => {
           const isDecrease = m.delta < 0;
           const tone = isDecrease ? 'success' : 'alert';
-          const sign = m.delta > 0 ? '+' : '-';
+          const sign = m.delta > 0 ? '+' : '−';
           const pctStr =
             m.percentageDelta != null
-              ? ` (${m.percentageDelta > 0 ? '+' : ''}${m.percentageDelta}%)`
+              ? ` (${m.percentageDelta > 0 ? '+' : ''}${pctFmt.format(m.percentageDelta)}%)`
               : '';
-
-          return (
-            <li key={m.categoryId} className="insights-movers-card__row">
+          const body = (
+            <>
               <span
                 className="insights-category-card__dot"
                 style={{ '--dot-color': segmentColor(m.colorInt, 0) } as React.CSSProperties}
                 aria-hidden
               />
               <span className="insights-movers-card__name">{m.categoryName}</span>
-              <span className="insights-movers-card__shift">
-                {formatAmount(m.priorAmount, currency)} → {formatAmount(m.currentAmount, currency)}
+              <span className="insights-movers-card__shift tabular-nums">
+                {fmt(m.priorAmount)} → {fmt(m.currentAmount)}
               </span>
-              <span className={`insights-badge insights-badge--${tone}`}>
-                {sign}
-                {formatAmount(Math.abs(m.delta), currency)}
-                {pctStr}
+              <span className={`insights-badge insights-badge--${tone} tabular-nums`}>
+                {privacyMode ? fmt(0) : `${sign}${fmt(Math.abs(m.delta))}${pctStr}`}
               </span>
+            </>
+          );
+
+          return (
+            <li key={m.categoryId} className="insights-movers-card__item">
+              {onSelectCategory ? (
+                <button
+                  type="button"
+                  className="insights-movers-card__row insights-movers-card__row--interactive"
+                  onClick={() => onSelectCategory(m.categoryId)}
+                  title={t('insightsFilterByCategory', { category: m.categoryName })}
+                >
+                  {body}
+                </button>
+              ) : (
+                <div className="insights-movers-card__row">{body}</div>
+              )}
             </li>
           );
         })}
@@ -561,7 +651,9 @@ function CategoryMoversCard({ movers, currency, toDate }: { movers: CategoryMove
 }
 
 function AllTimeAveragesCard({ averages, currency }: { averages: AllTimeAverages; currency: string }) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
+  const privacyMode = usePreferencesStore((s) => s.privacyMode);
+  const fmt = (value: number) => maskAmount(formatAmount(value, currency, true, locale), privacyMode);
 
   return (
     <div className="insights-averages-card card">
@@ -576,11 +668,11 @@ function AllTimeAveragesCard({ averages, currency }: { averages: AllTimeAverages
       <div className="insights-averages-card__grid">
         <div className="insights-metric-card__stat">
           <span className="insights-metric-card__stat-label">{t('insightsAvgMonthlyExpenses')}</span>
-          <span className="insights-metric-card__stat-val">{formatAmount(averages.averageMonthlyExpenses, currency)}</span>
+          <span className="insights-metric-card__stat-val">{fmt(averages.averageMonthlyExpenses)}</span>
         </div>
         <div className="insights-metric-card__stat">
           <span className="insights-metric-card__stat-label">{t('insightsAvgMonthlyIncome')}</span>
-          <span className="insights-metric-card__stat-val">{formatAmount(averages.averageMonthlyIncome, currency)}</span>
+          <span className="insights-metric-card__stat-val">{fmt(averages.averageMonthlyIncome)}</span>
         </div>
         <div className="insights-metric-card__stat">
           <span className="insights-metric-card__stat-label">{t('insightsAvgMonthlyNet')}</span>
@@ -591,7 +683,7 @@ function AllTimeAveragesCard({ averages, currency }: { averages: AllTimeAverages
                 : 'insights-metric-card__stat-val--alert'
             }`}
           >
-            {formatAmount(averages.averageMonthlyNet, currency)}
+            {fmt(averages.averageMonthlyNet)}
           </span>
         </div>
       </div>

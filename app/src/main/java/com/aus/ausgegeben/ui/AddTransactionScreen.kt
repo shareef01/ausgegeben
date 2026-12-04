@@ -40,6 +40,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -94,12 +95,7 @@ private object ObsidianTokens {
     fun transfer() = financeTransferColor()
 
     @Composable
-    fun labelStyle() = TextStyle(
-        fontSize = 12.sp,
-        fontWeight = FontWeight.SemiBold,
-        letterSpacing = 1.sp,
-        color = slate()
-    )
+    fun labelStyle() = sectionLabelStyle()
 
     val TabularValueStyle = TextStyle(
         fontFeatureSettings = "tnum",
@@ -243,6 +239,7 @@ fun AddTransactionScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(innerPadding)
+                            .imePadding()
                     ) {
                     // The keypad is pinned under a scrolling form. At large text or on a short
                     // phone the keypad alone filled the screen and squeezed the form (type,
@@ -510,7 +507,6 @@ private fun ObsidianTopBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .statusBarsPadding()
             .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -569,7 +565,7 @@ private fun DatePickerRow(dateMillis: Long, accentColor: Color, onClick: () -> U
         }
         Spacer(modifier = Modifier.width(16.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(stringResource(R.string.add_date_label).uppercase(), style = ObsidianTokens.labelStyle())
+            Text(stringResource(R.string.add_date_label), style = ObsidianTokens.labelStyle())
             Text(
                 dateLabel,
                 style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
@@ -602,7 +598,7 @@ private fun ObsidianNoteField(
         Column(modifier = Modifier.weight(1f)) {
             val noteLabel = stringResource(R.string.add_note_label)
             Text(
-                text = noteLabel.uppercase(),
+                text = noteLabel,
                 modifier = Modifier.semantics { hideFromAccessibility() },
                 style = ObsidianTokens.labelStyle(),
             )
@@ -739,12 +735,20 @@ private fun TransactionCategorySearch(
         dragHandle = { AppSheetDragHandle() },
         shape = AppSheetShape,
     ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = AppSpacing.md)) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = AppSpacing.md)
+                .padding(bottom = AppSpacing.md),
+        ) {
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
                 label = { Text(stringResource(R.string.add_search_categories)) },
                 modifier = Modifier.fillMaxWidth(),
+                colors = appTextFieldColors(),
                 singleLine = true,
             )
             if (results.isEmpty()) {
@@ -967,36 +971,34 @@ private fun ObsidianNumpadContainer(
             label = "amountColor",
         )
 
+        val isGerman = LocalConfiguration.current.locales[0].language == "de"
+        val symbol = CurrencyUtils.symbolFor(currencyCode)
+        val accessibleAmount = if (isGerman) "$amountText $symbol" else "$symbol$amountText"
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 14.dp)
+                .padding(horizontal = 16.dp, vertical = 14.dp)
                 .graphicsLayer {
                     scaleX = amountScale
                     scaleY = amountScale
                 }
-                .clickable(
-                    interactionSource = amountInteractionSource,
-                    indication = null,
-                    onClick = {
-                        haptics.medium()
-                        onClear()
-                    }
-                )
-                .semantics {
-                    contentDescription = "$amountText ${CurrencyUtils.symbolFor(currencyCode)}"
+                .semantics(mergeDescendants = true) {
+                    contentDescription = accessibleAmount
                 },
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = CurrencyUtils.symbolFor(currencyCode),
-                style = MaterialTheme.typography.titleLarge.copy(
-                    fontWeight = FontWeight.SemiBold,
-                    color = amountColor.copy(alpha = 0.6f),
-                ),
-                modifier = Modifier.padding(end = 6.dp)
-            )
+            if (!isGerman) {
+                Text(
+                    text = symbol,
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        color = amountColor.copy(alpha = 0.72f),
+                    ),
+                    modifier = Modifier.padding(end = 6.dp)
+                )
+            }
             // maxLines = 1 with no room to shrink clipped "1104064,70" to "110406" on a
             // narrow phone: the amount being entered must always show every digit.
             AutoScalingText(
@@ -1009,6 +1011,28 @@ private fun ObsidianNumpadContainer(
                 color = amountColor,
                 modifier = Modifier.weight(1f, fill = false),
             )
+            if (isGerman) {
+                Text(
+                    text = symbol,
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        color = amountColor.copy(alpha = 0.72f),
+                    ),
+                    modifier = Modifier.padding(start = 6.dp)
+                )
+            }
+            if (hasAmount) {
+                Spacer(modifier = Modifier.width(6.dp))
+                AppIconButton(
+                    onClick = {
+                        haptics.light()
+                        onClear()
+                    },
+                    icon = Icons.Rounded.Close,
+                    contentDescription = stringResource(R.string.add_clear_amount),
+                    tint = ObsidianTokens.slate(),
+                )
+            }
         }
 
         // The quick-add row, the amount and the keypad used to run together inside one
@@ -1072,9 +1096,9 @@ private fun ObsidianNumpadContainer(
             contentColor = contrastColorOn(accentColor),
         ) {
             AutoScalingText(
-                text = saveLabel.uppercase(),
-                style = TextStyle(fontWeight = FontWeight.ExtraBold, fontSize = 14.sp, letterSpacing = 1.2.sp),
-                minFontSize = 11.sp,
+                text = saveLabel,
+                style = TextStyle(fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = 0.2.sp),
+                minFontSize = 12.sp,
             )
         }
     }
@@ -1095,23 +1119,26 @@ private fun ObsidianKey(
     // chrome made the pad the loudest thing on the sheet, and each one ran its own
     // endless shine animation for as long as the sheet was open. The digits carry
     // themselves; clip only so the press ripple stays inside the key's corners.
-    val keyBg = if (isAppDarkTheme()) Color(0xFF141417) else Color(0xFFF1F1F4)
+    val keyBg = MaterialTheme.colorScheme.surfaceVariant
+    val clearAllLabel = stringResource(R.string.add_clear_all)
     Box(
         modifier = modifier
-            .heightIn(min = 46.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(AppRadius.interactive))
             .background(keyBg)
             .border(
                 0.5.dp,
-                if (isAppDarkTheme()) Color(0x18FFFFFF) else Color(0x0C000000),
+                ObsidianTokens.hairline(),
                 RoundedCornerShape(AppRadius.interactive)
             )
+            .semantics { role = Role.Button }
             .combinedClickable(
-                    onClick = {
-                        haptics.light()
-                        onPress()
-                    },
-                onLongClick = onLongPress?.let { 
+                onClick = {
+                    haptics.light()
+                    onPress()
+                },
+                onLongClickLabel = if (onLongPress != null) clearAllLabel else null,
+                onLongClick = onLongPress?.let {
                     {
                         haptics.medium()
                         it()

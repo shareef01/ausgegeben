@@ -106,8 +106,14 @@ class AuthRepository @Inject constructor(
                 }
             }
             firebaseAuth.signOut()
-            preferenceManager.clearAccountLocalState()
-            firestoreClient.clearOfflineCache()
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                var firstFailure: Throwable? = null
+                runSuspendCatching { preferenceManager.clearAccountLocalState() }
+                    .onFailure { if (firstFailure == null) firstFailure = it }
+                runSuspendCatching { firestoreClient.clearOfflineCache() }
+                    .onFailure { if (firstFailure == null) firstFailure = it }
+                firstFailure?.let { throw it }
+            }
         }
     }
 

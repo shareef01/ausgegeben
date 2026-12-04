@@ -112,6 +112,8 @@ class AddExpenseViewModel @Inject constructor(
     private var draftOwnerUid: String? = null
     /** Resolves a restored category id once the category list arrives; cancelled on reset. */
     private var categoryResolveJob: Job? = null
+    /** Preserves a restored category id while waiting for categories flow to emit (prevents persistDraft wipe). */
+    private var pendingRestoredCategoryId: String? = null
 
     private val _isSaving = MutableStateFlow(false)
     val isSaving = _isSaving.asStateFlow()
@@ -134,6 +136,20 @@ class AddExpenseViewModel @Inject constructor(
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = emptyList()
         )
+
+    /**
+     * Values the form opened with — blank for a new transaction, otherwise the loaded
+     * expense. Null only while an edit is loading, which reads as "not dirty".
+     *
+     * Declared BEFORE `init { restoreDraft() }` so property initialization never overwrites
+     * the restored baseline or `editingOriginal` after process death.
+     */
+    private var baseline: TransactionDraftSnapshot? = currentSnapshot(TransactionType.EXPENSE)
+
+    /** The in-flight [loadForEdit] amount load; cancelled when the form is reset or reloaded. */
+    private var editLoadJob: Job? = null
+    /** The stored transaction this editor loaded; an edit writes only what changed from it (AUS-104). */
+    private var editingOriginal: Expense? = null
 
     init {
         // Restore before the persistence collector starts, so it writes the restored form
@@ -162,25 +178,10 @@ class AddExpenseViewModel @Inject constructor(
     private fun currentSnapshot(type: TransactionType) = TransactionDraftSnapshot(
         amountText = _amount.value,
         transactionType = type,
-        categoryId = _selectedCategory.value?.id,
+        categoryId = _selectedCategory.value?.id ?: pendingRestoredCategoryId,
         note = _note.value,
         dateMillis = _dateMillis.value,
     )
-
-    /**
-     * Values the form opened with — blank for a new transaction, otherwise the loaded
-     * expense. Null only while an edit is loading, which reads as "not dirty".
-     *
-     * Starts as the blank draft rather than null: a view model created without
-     * resetForm() (e.g. the form restored after process death) must still guard what
-     * the user types, and null would have reported every draft as clean.
-     */
-    private var baseline: TransactionDraftSnapshot? = currentSnapshot(TransactionType.EXPENSE)
-
-    /** The in-flight [loadForEdit] amount load; cancelled when the form is reset or reloaded. */
-    private var editLoadJob: Job? = null
-    /** The stored transaction this editor loaded; an edit writes only what changed from it (AUS-104). */
-    private var editingOriginal: Expense? = null
 
     /**
      * Whether closing the form now would discard user input.
@@ -203,10 +204,12 @@ class AddExpenseViewModel @Inject constructor(
     }
 
     fun onCategorySelect(category: Category) {
+        pendingRestoredCategoryId = null
         _selectedCategory.value = category
     }
 
     fun clearCategorySelection() {
+        pendingRestoredCategoryId = null
         _selectedCategory.value = null
     }
 
@@ -281,7 +284,7 @@ class AddExpenseViewModel @Inject constructor(
             else -> viewModelScope.launch {
                 try {
                     val amt = CurrencyUtils.parseAmount(_amount.value) ?: 0.0
-                    if (amt <= 0) {
+                    if (amt <= 0 || amt >= 1e9) {
                         _isSaving.value = false
                         onError(app.getString(R.string.error_amount_required))
                         return@launch
@@ -484,6 +487,7 @@ class AddExpenseViewModel @Inject constructor(
             null
         }
 
+        pendingRestoredCategoryId = restoredCategoryId
         _isDraftLoading.value = false
         if (restoredCategoryId != null) resolveRestoredCategory(restoredCategoryId)
     }
@@ -503,7 +507,7 @@ class AddExpenseViewModel @Inject constructor(
         putString(KEY_OWNER, draftOwnerUid)
         savedStateHandle[KEY_AMOUNT] = _amount.value.take(40)
         savedStateHandle[KEY_NOTE] = _note.value.take(2000)
-        putString(KEY_CATEGORY_ID, _selectedCategory.value?.id)
+        putString(KEY_CATEGORY_ID, _selectedCategory.value?.id ?: pendingRestoredCategoryId)
         savedStateHandle[KEY_DATE] = _dateMillis.value
         putString(KEY_EDITING_ID, _editingExpenseId.value)
         putString(KEY_EDITING_OWNER, _editingOwnerUid.value)
@@ -553,11 +557,15 @@ class AddExpenseViewModel @Inject constructor(
     private fun resolveRestoredCategory(categoryId: String) {
         categoryResolveJob?.cancel()
         categoryResolveJob = viewModelScope.launch {
-            if (_selectedCategory.value != null) return@launch
+            if (_selectedCategory.value != null) {
+                pendingRestoredCategoryId = null
+                return@launch
+            }
             val list = categories.first { it.isNotEmpty() }
             if (_selectedCategory.value == null) {
                 _selectedCategory.value = list.firstOrNull { it.id == categoryId }
             }
+            pendingRestoredCategoryId = null
         }
     }
 }

@@ -124,7 +124,7 @@ export function topExpenseCategoryName(
  */
 export function topExpenseCategoryShare(
   expenses: Expense[],
-): { amount: number; share: number } | null {
+): { categoryId: string; amount: number; share: number } | null {
   const totals = new Map<string, number>();
   let allMinor = 0;
   for (const e of expenses) {
@@ -133,12 +133,16 @@ export function topExpenseCategoryShare(
     allMinor += minor;
     totals.set(e.categoryId, (totals.get(e.categoryId) ?? 0) + minor);
   }
+  let bestId: string | null = null;
   let bestAmount = 0;
-  for (const amount of totals.values()) {
-    if (amount > bestAmount) bestAmount = amount;
+  for (const [id, amount] of totals.entries()) {
+    if (amount > bestAmount) {
+      bestAmount = amount;
+      bestId = id;
+    }
   }
-  if (bestAmount <= 0 || allMinor <= 0) return null;
-  return { amount: fromMinorUnits(bestAmount), share: bestAmount / allMinor };
+  if (!bestId || bestAmount <= 0 || allMinor <= 0) return null;
+  return { categoryId: bestId, amount: fromMinorUnits(bestAmount), share: bestAmount / allMinor };
 }
 
 export function groupByCategory(expenses: Expense[], type: Expense['transactionType']): Map<string, number> {
@@ -492,7 +496,7 @@ export function computeAllTimeAverages(expenses: Expense[]): AllTimeAverages | n
  * file is opened in Excel/Sheets. Mirrors Android ExportUtils.
  */
 export function csvEscapeField(value: string): string {
-  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+  const safe = /^(?:[=+\-@\t\r\n]|[ \t]+[=+\-@])/.test(value) ? `'${value}` : value;
   // \r must quote as well as \n: a lone CR inside a note ends the record for most
   // parsers, so an unquoted one splits a row in half. Browsers normalise textarea
   // newlines to \n, but a note synced from Android can carry a bare CR, and this

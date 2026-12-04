@@ -195,7 +195,7 @@ private fun TitleAndSubtitle(title: String, subtitle: String?) {
     if (subtitle != null) {
         Spacer(Modifier.height(4.dp))
         Text(
-            text = subtitle.uppercase(),
+            text = subtitle,
             style = MaterialTheme.typography.labelSmall,
             color = readableSecondaryColor(),
             modifier = Modifier.padding(top = AppSpacing.xs),
@@ -259,12 +259,13 @@ fun IosSegmentedControl(
     val containerShape = RoundedCornerShape(AppRadius.pill)
     val iconOnly = icons != null && icons.size == options.size
 
+    val pillSurface = MaterialTheme.colorScheme.surface
     Box(
         modifier = modifier
             .fillMaxWidth()
             .clip(containerShape)
-            .background(if (isAppDarkTheme()) Color(0xFF09090B) else Color(0xFFF1F1F4))
-            .border(0.5.dp, Color.White.copy(alpha = 0.05f), containerShape)
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .border(1.dp, appDividerColor(), containerShape)
             .padding(2.dp)
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
@@ -282,22 +283,24 @@ fun IosSegmentedControl(
                     .fillMaxHeight()
                     .padding(2.dp)
                     .shadow(
-                        elevation = 4.dp,
+                        elevation = 2.dp,
                         shape = RoundedCornerShape(12.dp),
-                        spotColor = Color.Black,
-                        ambientColor = Color.Black.copy(alpha = 0.5f)
+                        spotColor = Color.Black.copy(alpha = 0.25f),
+                        ambientColor = Color.Black.copy(alpha = 0.15f)
                     )
                     .background(
                         if (accent != null) {
                             accent.copy(alpha = if (isAppDarkTheme()) 0.22f else 0.16f)
-                                .compositeOver(if (isAppDarkTheme()) Color(0xFF1C1C20) else Color.White)
-                        } else if (isAppDarkTheme()) Color(0xFF1C1C20) else Color.White,
+                                .compositeOver(pillSurface)
+                        } else pillSurface,
                         RoundedCornerShape(12.dp),
                     )
                     .then(
                         if (accent != null) {
                             Modifier.border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
-                        } else Modifier
+                        } else {
+                            Modifier.border(0.5.dp, appDividerColor(), RoundedCornerShape(12.dp))
+                        }
                     )
             )
         }

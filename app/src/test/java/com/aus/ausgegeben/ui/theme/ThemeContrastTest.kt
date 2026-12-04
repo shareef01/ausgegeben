@@ -93,14 +93,13 @@ class ThemeContrastTest {
     }
 
     @Test
-    fun lightTheme_expenseText_isDarkenedButKeepsTheHue() {
+    fun lightTheme_expenseText_clearsAaAndKeepsTheHue() {
         val lightScheme = colorSchemeFor(ThemeMode.LIGHT, systemDark = false)
         val ink = ensureAaTextColor(
             lightScheme.error,
             listOf(lightScheme.surface, lightScheme.surfaceVariant, lightScheme.background),
         )
-        assertTrue("light expense ink should differ from the fill", ink != lightScheme.error)
-        // Still a rose: red dominates, so the brand hue survives the adjustment.
+        assertTrue("light expense ink must clear AA on surface", contrastRatio(ink, lightScheme.surface) >= AA_TEXT_CONTRAST)
         assertTrue("expected a red-dominant ink, was $ink", ink.red > ink.green && ink.red > ink.blue)
     }
 
@@ -116,9 +115,40 @@ class ThemeContrastTest {
     }
 
     @Test
-    fun financeExpenseFill_isUnchangedSoChartsKeepTheBrandColor() {
-        assertTrue(colorSchemeFor(ThemeMode.LIGHT, false).error == AppColors.Expense)
-        assertTrue(colorSchemeFor(ThemeMode.DARK, true).error == AppColors.Expense)
+    fun financeExpenseFill_clearsNonTextContrastInLightAndDark() {
+        val light = colorSchemeFor(ThemeMode.LIGHT, false)
+        val dark = colorSchemeFor(ThemeMode.DARK, true)
+        assertTrue(light.error == AppColors.ExpenseLight)
+        assertTrue(dark.error == AppColors.Expense)
+        assertTrue(contrastRatio(light.error, light.surface) >= 3.0)
+        assertTrue(contrastRatio(dark.error, dark.surface) >= 3.0)
+    }
+
+    @Test
+    fun highContrastSchemes_clearAaaTextAndAaOutlines() {
+        for (systemDark in listOf(false, true)) {
+            val scheme = colorSchemeFor(ThemeMode.SYSTEM, systemDark, highContrast = true)
+            assertTrue(contrastRatio(scheme.onSurface, scheme.surface) >= 7.0)
+            assertTrue(contrastRatio(scheme.onSurfaceVariant, scheme.surface) >= 7.0)
+            assertTrue(contrastRatio(scheme.outline, scheme.surface) >= 4.5)
+            assertTrue(contrastRatio(incomeFillFor(scheme), scheme.surface) >= 7.0)
+            assertTrue(contrastRatio(scheme.error, scheme.surface) >= 7.0)
+        }
+    }
+
+    @Test
+    fun allSchemes_outlinesAndOnTertiary_clearWcagContrast() {
+        for (mode in ThemeMode.entries) {
+            for (systemDark in listOf(false, true)) {
+                val scheme = colorSchemeFor(mode, systemDark)
+                val outlineRatio = contrastRatio(scheme.outline, scheme.surface)
+                assertTrue("$mode outline on surface: $outlineRatio", outlineRatio >= 3.0)
+                val tertiaryRatio = contrastRatio(scheme.onTertiary, scheme.tertiary)
+                assertTrue("$mode onTertiary on tertiary: $tertiaryRatio", tertiaryRatio >= 3.0)
+                val errorRatio = contrastRatio(scheme.onError, scheme.error)
+                assertTrue("$mode onError on error: $errorRatio", errorRatio >= 4.5)
+            }
+        }
     }
 
     /**

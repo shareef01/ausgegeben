@@ -12,6 +12,7 @@ import {
   IconCheck,
   IconSettings,
   IconShield,
+  IconEyeOff,
 } from '@/components/Icons';
 import { usePreferencesStore } from '@/services/preferencesStore';
 import { useAuthStore } from '@/services/authStore';
@@ -69,12 +70,16 @@ export function SettingsView({ onManageCategories, isOnline = true, pendingChang
   const currency = usePreferencesStore((s) => s.currency);
   const locale = usePreferencesStore((s) => s.locale);
   const themeMode = usePreferencesStore((s) => s.themeMode);
+  const highContrast = usePreferencesStore((s) => s.highContrast);
+  const privacyMode = usePreferencesStore((s) => s.privacyMode);
   const monthlyBudget = usePreferencesStore((s) => s.monthlyBudget);
   const user = useAuthStore((s) => s.user);
   const syncError = useAuthStore((s) => s.syncError);
   const setCurrency = usePreferencesStore((s) => s.setCurrency);
   const setLocale = usePreferencesStore((s) => s.setLocale);
   const setThemeMode = usePreferencesStore((s) => s.setThemeMode);
+  const setHighContrast = usePreferencesStore((s) => s.setHighContrast);
+  const setPrivacyMode = usePreferencesStore((s) => s.setPrivacyMode);
   const setMonthlyBudget = usePreferencesStore((s) => s.setMonthlyBudget);
   const [showTheme, setShowTheme] = useState(false);
   const [showCurrency, setShowCurrency] = useState(false);
@@ -246,6 +251,38 @@ export function SettingsView({ onManageCategories, isOnline = true, pendingChang
         <div className="settings-grid">
           <Section title={t('settingsPreferences')}>
             <SettingsRow icon={IconMoon} iconTint="accent" title={t('settingsTheme')} subtitle={t(THEME_OPTIONS.find((opt) => opt.key === themeMode)?.labelKey ?? 'themeSystem')} onClick={() => setShowTheme(true)} />
+            <label className="settings-row settings-row--static settings-row--toggle">
+              <span className="settings-row__icon-tile" data-tint="accent">
+                <IconShield width={18} height={18} strokeWidth={2} />
+              </span>
+              <span className="settings-row__label">
+                <span className="settings-row__title">{t('settingsHighContrast')}</span>
+                <span className="settings-row__sub">{t('settingsHighContrastSub')}</span>
+              </span>
+              <input
+                type="checkbox"
+                className="settings-row__toggle"
+                checked={highContrast}
+                aria-label={t('settingsHighContrast')}
+                onChange={(event) => setHighContrast(event.target.checked)}
+              />
+            </label>
+            <label className="settings-row settings-row--static settings-row--toggle">
+              <span className="settings-row__icon-tile" data-tint="accent">
+                <IconEyeOff width={18} height={18} strokeWidth={2} />
+              </span>
+              <span className="settings-row__label">
+                <span className="settings-row__title">{t('privacyModeToggle')}</span>
+                <span className="settings-row__sub">{t('privacyModeSub')}</span>
+              </span>
+              <input
+                type="checkbox"
+                className="settings-row__toggle"
+                checked={privacyMode}
+                aria-label={t('privacyModeToggle')}
+                onChange={(event) => setPrivacyMode(event.target.checked)}
+              />
+            </label>
             <SettingsRow icon={IconGlobe} iconTint="accent" title={t('settingsLanguage')} subtitle={locale === 'de' ? t('langGerman') : t('langEnglish')} onClick={() => setShowLanguage(true)} />
             <SettingsRow icon={IconCurrency} iconTint="income" title={t('settingsCurrency')} subtitle={currencyLabel(currency)} onClick={() => setShowCurrency(true)} />
             {editBudget ? (
@@ -332,10 +369,10 @@ export function SettingsView({ onManageCategories, isOnline = true, pendingChang
               <span className="settings-row__icon-tile" data-tint="neutral">
                 <IconSettings width={18} height={18} strokeWidth={2} />
               </span>
-              <div className="settings-row__label">
-                <div className="settings-row__title">{t('settingsTrustedDevice')}</div>
-                <div className="settings-row__sub">{t('settingsTrustedDeviceSub')}</div>
-              </div>
+              <span className="settings-row__label">
+                <span className="settings-row__title">{t('settingsTrustedDevice')}</span>
+                <span className="settings-row__sub">{t('settingsTrustedDeviceSub')}</span>
+              </span>
               <input
                 type="checkbox"
                 className="settings-row__toggle"
@@ -360,10 +397,10 @@ export function SettingsView({ onManageCategories, isOnline = true, pendingChang
               <span className="settings-row__icon-tile" data-tint="accent">
                 <IconShield width={18} height={18} strokeWidth={2} />
               </span>
-              <div className="settings-row__label">
-                <div className="settings-row__title">{t('settingsPersistentAuth')}</div>
-                <div className="settings-row__sub">{t('settingsPersistentAuthSub')}</div>
-              </div>
+              <span className="settings-row__label">
+                <span className="settings-row__title">{t('settingsPersistentAuth')}</span>
+                <span className="settings-row__sub">{t('settingsPersistentAuthSub')}</span>
+              </span>
               <input
                 type="checkbox"
                 className="settings-row__toggle"
@@ -387,10 +424,10 @@ export function SettingsView({ onManageCategories, isOnline = true, pendingChang
                 <span className="settings-row__icon-tile" data-tint="neutral">
                   <IconSettings width={18} height={18} strokeWidth={2} />
                 </span>
-                <div className="settings-row__label">
-                  <div className="settings-row__title">{t('settingsErrorReporting')}</div>
-                  <div className="settings-row__sub">{t('settingsErrorReportingSub')}</div>
-                </div>
+                <span className="settings-row__label">
+                  <span className="settings-row__title">{t('settingsErrorReporting')}</span>
+                  <span className="settings-row__sub">{t('settingsErrorReportingSub')}</span>
+                </span>
                 <input
                   type="checkbox"
                   className="settings-row__toggle"

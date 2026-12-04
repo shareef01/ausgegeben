@@ -11,6 +11,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.aus.ausgegeben.R
 import com.aus.ausgegeben.ui.SettingsActionRow
+import com.aus.ausgegeben.ui.SettingsSwitchRow
 import com.aus.ausgegeben.ui.components.*
 import com.aus.ausgegeben.ui.label
 import com.aus.ausgegeben.ui.theme.*
@@ -21,6 +22,10 @@ fun SettingsAppearanceSection(
     themeMode: ThemeMode,
     language: String,
     currency: String,
+    highContrast: Boolean,
+    privacyMode: Boolean,
+    onHighContrastChange: (Boolean) -> Unit,
+    onPrivacyModeChange: (Boolean) -> Unit,
     onShowThemeSheet: () -> Unit,
     onShowLanguageSheet: () -> Unit,
     onShowCurrencySheet: () -> Unit,
@@ -40,6 +45,24 @@ fun SettingsAppearanceSection(
                     title = stringResource(R.string.settings_theme),
                     subtitle = themeMode.label(),
                     onClick = onShowThemeSheet,
+                )
+                IosSeparator(insetStart = 56.dp)
+                SettingsSwitchRow(
+                    icon = Icons.Rounded.Contrast,
+                    tint = settingsIconTintAccent(),
+                    title = stringResource(R.string.settings_high_contrast),
+                    subtitle = stringResource(R.string.settings_high_contrast_subtitle),
+                    checked = highContrast,
+                    onCheckedChange = onHighContrastChange,
+                )
+                IosSeparator(insetStart = 56.dp)
+                SettingsSwitchRow(
+                    icon = Icons.Rounded.VisibilityOff,
+                    tint = settingsIconTintAccent(),
+                    title = stringResource(R.string.privacy_mode_title),
+                    subtitle = stringResource(R.string.privacy_mode_subtitle),
+                    checked = privacyMode,
+                    onCheckedChange = onPrivacyModeChange,
                 )
                 IosSeparator(insetStart = 56.dp)
                 SettingsActionRow(

@@ -196,13 +196,17 @@ async function writeRemote(uid: string, prefs: SyncedPreferences): Promise<void>
   const inFlight: Promise<void> = runTransaction(fs, async (transaction) => {
     const ref = prefsRef(uid);
     const snapshot = await transaction.get(ref);
-    const remote = snapshot.exists()
-      ? parseRemote(snapshot.data() as Record<string, unknown>)
-      : null;
+    const rawData = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
+    const remote = rawData ? parseRemote(rawData) : null;
     // Strict first-writer-wins for equal clocks. Firestore retries this callback if
     // another device commits between the read and write, so stale payloads cannot win.
     if (remote && remote.updatedAt >= payload.updatedAt) {
       return remote;
+    }
+    // Forward-compatibility guard: if a newer client wrote an unrecognized enum value
+    // (causing parseRemote() to return null) with a newer/equal timestamp, do not clobber it.
+    if (!remote && rawData && typeof rawData.updatedAt === 'number' && rawData.updatedAt >= payload.updatedAt) {
+      return null;
     }
     transaction.set(ref, payload, { merge: true });
     return null;

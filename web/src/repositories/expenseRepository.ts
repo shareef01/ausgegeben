@@ -13,6 +13,7 @@ import { CategoryValidator, isRulesWritableCategory, type WritableCategoryShape 
 import type { Category, Expense } from '@/models/types';
 import { categoryWritePayload, expenseUpdatePatch, expenseWritePayload } from '@/utils/firestorePayloads';
 import { expenseDocumentId } from '@/utils/idempotency';
+import { fromMinorUnits, toMinorUnits } from '@/utils/money';
 import { KeyedSingleFlight } from '@/utils/keyedSingleFlight';
 import { reconcilePendingExpenseSubmissions } from '@/services/expenseSubmissionJournal';
 import { trackQueuedWrite } from '@/services/queuedWrites';
@@ -162,7 +163,6 @@ function emitDataChanged() {
 }
 
 /** 2-decimal precision for financial data */
-function roundAmount(amt: number) { return Math.round(amt * 100) / 100; }
 
 /**
  * SECURE: Guarantee the Uncategorized sentinel category (id '0') exists before anything
@@ -382,7 +382,7 @@ const QUEUED_WRITE_GRACE_MS = 4_000;
  * callers stop waiting on a server that is not there. A rejection inside the grace period
  * still throws, keeping online errors such as permission-denied visible to the caller.
  */
-async function settleOrQueue(ack: Promise<void>, graceMs = QUEUED_WRITE_GRACE_MS): Promise<'synced' | 'queued'> {
+async function settleOrQueue(ack: Promise<void>, graceMs = isKnownOffline() ? 0 : QUEUED_WRITE_GRACE_MS): Promise<'synced' | 'queued'> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const queued = new Promise<'queued'>((resolve) => {
     timer = setTimeout(() => resolve('queued'), graceMs);
@@ -398,8 +398,11 @@ async function settleOrQueue(ack: Promise<void>, graceMs = QUEUED_WRITE_GRACE_MS
 
 async function deleteCategoryInto(userId: string, id: string, targetId?: string): Promise<void> {
   const source = catDoc(userId, id);
-  if (((await getDocFromServer(source)).data()?.recurringTemplateCount ?? 0) > 0) throw new Error('CATEGORY_HAS_RECURRING');
-  await setDoc(source, { deletionState: 'deleting', updatedAt: now() }, { merge: true });
+  const sourceData = (await getDocFromServer(source)).data();
+  if ((sourceData?.recurringTemplateCount ?? 0) > 0) throw new Error('CATEGORY_HAS_RECURRING');
+  const storedAt = typeof sourceData?.updatedAt === 'number' ? sourceData.updatedAt : 0;
+  const barrierTs = Math.max(now(), storedAt);
+  await setDoc(source, { deletionState: 'deleting', updatedAt: barrierTs }, { merge: true });
   try {
     let linked = await expenseDocsForCategory(userId, id);
     if (!targetId) {
@@ -420,7 +423,7 @@ async function deleteCategoryInto(userId: string, id: string, targetId?: string)
     // Recovery is identity-safe: only this source document is reopened. If the cleanup
     // itself cannot reach Firestore, the next delete resumes from `deleting`.
     try {
-      await updateDoc(source, { deletionState: deleteField(), updatedAt: now() });
+      await updateDoc(source, { deletionState: deleteField(), updatedAt: Math.max(now(), barrierTs) });
     } catch {
       // Preserve the original failure. A stranded barrier is resumable by retrying delete.
     }
@@ -515,6 +518,12 @@ export const expenseRepository = {
   async getAllCategories(): Promise<Category[]> {
     const userId = uid(); if (!userId) return [];
     const snap = await getDocs(query(catCol(userId), orderBy('sortOrder')));
+    return snap.docs.map(d => ({ ...d.data(), id: d.id } as Category));
+  },
+
+  async getAllCategoriesFromServer(): Promise<Category[]> {
+    const userId = uid(); if (!userId) return [];
+    const snap = await getDocsFromServer(query(catCol(userId), orderBy('sortOrder')));
     return snap.docs.map(d => ({ ...d.data(), id: d.id } as Category));
   },
 
@@ -705,9 +714,10 @@ export const expenseRepository = {
     if (current && current.transactionType !== cat.transactionType && (current.recurringTemplateCount ?? 0) > 0) {
       throw new Error('CATEGORY_HAS_RECURRING');
     }
+    const storedAt = typeof current?.updatedAt === 'number' ? current.updatedAt : 0;
     await updateDoc(
       catDoc(userId, cat.id),
-      categoryWritePayload({ ...cat, name: sanitizedName }, now()) as Record<string, any>,
+      categoryWritePayload({ ...cat, name: sanitizedName }, Math.max(now(), storedAt)) as Record<string, any>,
     );
   },
 
@@ -730,7 +740,8 @@ export const expenseRepository = {
       .filter((cat) => cat.id)
       .map((cat) => {
         const name = CategoryValidator.sanitize(cat.name);
-        return categoryWritePayload({ ...cat, name: name || cat.name }, ts);
+        const storedAt = typeof cat.updatedAt === 'number' ? cat.updatedAt : 0;
+        return categoryWritePayload({ ...cat, name: name || cat.name }, Math.max(ts, storedAt));
       });
 
     const rejected = payloads.filter((p) => !isRulesWritableCategory(p as WritableCategoryShape));
@@ -962,10 +973,12 @@ export const expenseRepository = {
     if (!existing.exists() || (existing.data() as any)?.deleted === true) {
       throw new Error('EXPENSE_NOT_FOUND');
     }
+    const existingData = existing.data() as Record<string, unknown>;
+    const existingUpdatedAt = typeof existingData?.updatedAt === 'number' ? existingData.updatedAt : 0;
     const patch = expenseUpdatePatch(
       expenseWritePayload(expense),
       original ? expenseWritePayload(original) : null,
-      existing.data() as Record<string, unknown>,
+      existingData,
     );
     // Nothing changed: no write, so no new revision and the row keeps its key.
     if (Object.keys(patch).length === 0) return;
@@ -974,7 +987,7 @@ export const expenseRepository = {
         expDoc(userId, expense.id),
         {
           ...patch,
-          updatedAt: now(),
+          updatedAt: Math.max(now(), existingUpdatedAt),
           idempotencyKey: deleteField(),
         } as Record<string, any>,
       ));
@@ -1037,7 +1050,7 @@ export const expenseRepository = {
       getAggregateFromServer(scoped, { total: sum('amount') }),
       getAggregateFromServer(query(scoped, where('deleted', '==', true)), { total: sum('amount') }),
     ]);
-    let total = Number(allAgg.data().total ?? 0) - Number(deletedAgg.data().total ?? 0);
+    let totalMinor = toMinorUnits(Number(allAgg.data().total ?? 0)) - toMinorUnits(Number(deletedAgg.data().total ?? 0));
 
     if (excludeExpenseId) {
       const excluded = await getDoc(expDoc(userId, excludeExpenseId));
@@ -1052,11 +1065,11 @@ export const expenseRepository = {
         data.dateMillis >= start &&
         data.dateMillis < end
       ) {
-        total -= Number(data.amount ?? 0);
+        totalMinor -= toMinorUnits(Number(data.amount ?? 0));
       }
     }
 
-    return roundAmount(Math.max(0, total));
+    return fromMinorUnits(Math.max(0, totalMinor));
   },
 
   async deduplicateCategories(): Promise<void> {

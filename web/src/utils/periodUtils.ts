@@ -77,10 +77,15 @@ export function normalizeAnalyticsPeriodKey(storageKey: string, now = Date.now()
 export function analyticsDateRangeMillis(storageKey: string, now = Date.now()): [number, number] | null {
   if (storageKey === 'all_time') return null;
   if (storageKey === 'this_month') return thisMonthRange(now);
+  if (storageKey === 'last_month') {
+    const d = new Date(now);
+    const prev = new Date(d.getFullYear(), d.getMonth() - 1, 1);
+    return monthRange(prev.getFullYear(), prev.getMonth());
+  }
   if (storageKey.startsWith('month:')) {
     const [, ym] = storageKey.split('month:');
     const [y, m] = ym.split('-').map(Number);
-    if (!y || !m) return thisMonthRange(now);
+    if (!Number.isInteger(y) || !Number.isInteger(m) || m < 1 || m > 12) return thisMonthRange(now);
     return monthRange(y, m - 1);
   }
   return thisMonthRange(now);
@@ -95,7 +100,7 @@ export function previousPeriodRange(
   if (!normalized.startsWith('month:')) return null;
   const [, ym] = normalized.split('month:');
   const [y, m] = ym.split('-').map(Number);
-  if (!y || !m) return null;
+  if (!Number.isInteger(y) || !Number.isInteger(m) || m < 1 || m > 12) return null;
   const priorYear = m === 1 ? y - 1 : y;
   const priorMonth = m === 1 ? 12 : m - 1;
   const priorKey = monthStorageKey(priorYear, priorMonth - 1);
@@ -139,7 +144,7 @@ export function formatRelativeTimestamp(millis: number, locale?: Locale, now = D
   if (day === dayKey(yesterday.getTime())) return `${t('timeYesterday')}, ${time}`;
 
   const weekAgo = now - 7 * 86_400_000;
-  if (millis >= weekAgo) {
+  if (millis >= weekAgo && millis <= now) {
     const weekday = new Intl.DateTimeFormat(resolveLocale(locale), { weekday: 'short' }).format(new Date(millis));
     return `${weekday}, ${time}`;
   }

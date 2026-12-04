@@ -85,7 +85,7 @@ export function categoryBudgetProgress(
       spentToDate.set(e.categoryId, (spentToDate.get(e.categoryId) ?? 0) + minor);
     }
   }
-  return budgets.filter(b => cats.has(b.categoryId)).map(b => {
+  return budgets.filter(b => cats.has(b.categoryId) && toMinorUnits(b.monthlyLimit) > 0).map(b => {
     const limit = toMinorUnits(b.monthlyLimit), used = spent.get(b.categoryId) ?? 0;
     const actual = spentToDate.get(b.categoryId) ?? 0;
     return {

@@ -19,14 +19,17 @@ export const radius = {
   pill: 999,
 } as const;
 
-/** Shared semantic finance colors (Android AppColors / light overrides) */
+/** Shared semantic finance colors (synced with design-tokens.json & Android Color.kt) */
 const INCOME_DARK = '#10B981';
 const INCOME_LIGHT = '#157A3A';
-const EXPENSE = '#FB7185';
-const WARNING = '#F59E0B';
+const EXPENSE_DARK = '#FB7185';
+const EXPENSE_LIGHT = '#C81E45';
+const WARNING_DARK = '#F59E0B';
+const WARNING_LIGHT = '#B45309';
 const TRANSFER_DARK = '#94A3B8';
-const TRANSFER_LIGHT = '#52525B';
-const FOCUS_DARK = '#3B82F6';
+const TRANSFER_LIGHT = '#475569';
+const FOCUS_DARK = '#60A5FA';
+const FOCUS_LIGHT = '#1D4ED8';
 
 export interface ThemePalette {
   primary: string;
@@ -160,35 +163,35 @@ function applyReadableTextTokens(palette: ThemePalette): void {
 }
 
 const baseDark = (overrides: Partial<ThemePalette> = {}): ThemePalette => {
-  const primary = overrides.primary ?? '#FFFFFF';
+  const primary = overrides.primary ?? '#F8FAFC';
   const merged: ThemePalette = {
     primary,
-    onPrimary: '#000000',
-    background: '#000000',
-    onBackground: '#FFFFFF',
-    surface: '#09090B',
-    onSurface: '#FFFFFF',
-    surfaceVariant: '#121214',
-    onSurfaceVariant: '#B0B0B8',
-    outline: '#27272A',
-    error: EXPENSE,
+    onPrimary: '#0B0D10',
+    background: '#0B0D10',
+    onBackground: '#F8FAFC',
+    surface: '#12151A',
+    onSurface: '#F8FAFC',
+    surfaceVariant: '#1B2028',
+    onSurfaceVariant: '#A8B0BC',
+    outline: '#5E697D',
+    error: EXPENSE_DARK,
     income: INCOME_DARK,
     incomeLight: INCOME_DARK,
-    expense: EXPENSE,
+    expense: EXPENSE_DARK,
     transfer: TRANSFER_DARK,
     incomeText: INCOME_DARK,
-    expenseText: EXPENSE,
+    expenseText: EXPENSE_DARK,
     transferText: TRANSFER_DARK,
-    errorText: EXPENSE,
-    warning: WARNING,
-    warningText: WARNING,
+    errorText: EXPENSE_DARK,
+    warning: WARNING_DARK,
+    warningText: WARNING_DARK,
     focusRing: FOCUS_DARK,
     isDark: true,
     ...overrides,
   };
-  // Re-derive finance income after primary is known (Android AppTheme)
-  merged.income = resolveIncome(true, merged.primary);
-  merged.incomeLight = INCOME_DARK;
+  // Only fall back to resolveIncome when palette did not specify an explicit income hue
+  if (!overrides.income) merged.income = resolveIncome(true, merged.primary);
+  merged.incomeLight = merged.income;
   if (!overrides.expense) merged.expense = merged.error;
   if (!overrides.transfer) merged.transfer = TRANSFER_DARK;
   if (!overrides.focusRing) merged.focusRing = FOCUS_DARK;
@@ -198,129 +201,245 @@ const baseDark = (overrides: Partial<ThemePalette> = {}): ThemePalette => {
 
 const baseLight = (overrides: Partial<ThemePalette> = {}): ThemePalette => {
   const merged: ThemePalette = {
-    primary: '#09090B',
+    primary: '#0F172A',
     onPrimary: '#FFFFFF',
     background: '#FFFFFF',
-    onBackground: '#09090B',
+    onBackground: '#0F172A',
     surface: '#FFFFFF',
-    onSurface: '#09090B',
-    surfaceVariant: '#F8F8FA',
-    onSurfaceVariant: '#404044',
-    outline: '#D4D4D8',
-    error: EXPENSE,
+    onSurface: '#0F172A',
+    surfaceVariant: '#F4F5F7',
+    onSurfaceVariant: '#475569',
+    outline: '#8B93A1',
+    error: EXPENSE_LIGHT,
     income: INCOME_LIGHT,
     incomeLight: INCOME_LIGHT,
-    expense: EXPENSE,
+    expense: EXPENSE_LIGHT,
     transfer: TRANSFER_LIGHT,
     incomeText: INCOME_LIGHT,
-    expenseText: EXPENSE,
+    expenseText: EXPENSE_LIGHT,
     transferText: TRANSFER_LIGHT,
-    errorText: EXPENSE,
-    warning: WARNING,
-    warningText: WARNING,
-    focusRing: '#09090B',
+    errorText: EXPENSE_LIGHT,
+    warning: WARNING_LIGHT,
+    warningText: WARNING_LIGHT,
+    focusRing: FOCUS_LIGHT,
     isDark: false,
     ...overrides,
   };
-  merged.income = resolveIncome(false, merged.primary);
-  merged.incomeLight = INCOME_LIGHT;
+  if (!overrides.income) merged.income = resolveIncome(false, merged.primary);
+  merged.incomeLight = merged.income;
   if (!overrides.expense) merged.expense = merged.error;
   if (!overrides.transfer) merged.transfer = TRANSFER_LIGHT;
-  if (!overrides.focusRing) merged.focusRing = merged.primary;
+  if (!overrides.focusRing) merged.focusRing = FOCUS_LIGHT;
   applyReadableTextTokens(merged);
   return merged;
 };
 
-/** Exact mirrors of Android ThemePalettes.kt */
+/** Exact mirrors of design-tokens.json and Android ThemePalettes.kt */
 export const themePalettes: Record<string, ThemePalette> = {
-  dark: baseDark({ primary: '#FFFFFF' }),
+  dark: baseDark(),
   light: baseLight(),
   amoled: baseDark({
     primary: '#FFFFFF',
+    onPrimary: '#000000',
     background: '#000000',
-    surface: '#050505',
-    surfaceVariant: '#101010',
-    onSurfaceVariant: '#9A9A9A',
-    outline: '#242424',
+    onBackground: '#FFFFFF',
+    surface: '#070709',
+    onSurface: '#FFFFFF',
+    surfaceVariant: '#121216',
+    onSurfaceVariant: '#A5A5B0',
+    outline: '#5C5C68',
   }),
   midnight: baseDark({
     primary: '#8AB4FF',
-    onPrimary: '#000000',
+    onPrimary: '#070B1A',
     background: '#070B1A',
+    onBackground: '#F8FAFC',
     surface: '#0D1326',
+    onSurface: '#F8FAFC',
     surfaceVariant: '#17203A',
     onSurfaceVariant: '#AAB4CF',
-    outline: '#2B3657',
+    outline: '#546590',
     error: '#FF8A9A',
+    income: '#34D399',
+    warning: '#FBBF24',
+    focusRing: '#8AB4FF',
   }),
   ocean: baseDark({
     primary: '#56D6C9',
-    onPrimary: '#000000',
+    onPrimary: '#061412',
     background: '#061412',
+    onBackground: '#F4FBF9',
     surface: '#0B1F1D',
+    onSurface: '#F4FBF9',
     surfaceVariant: '#12332F',
     onSurfaceVariant: '#A0C7C1',
-    outline: '#24504B',
+    outline: '#487E77',
     error: '#FF8F80',
+    income: '#56D6C9',
+    warning: '#FBBF24',
+    transfer: '#94B8B4',
+    focusRing: '#56D6C9',
   }),
   forest: baseDark({
     primary: '#22C55E',
-    onPrimary: '#000000',
+    onPrimary: '#040F0A',
     background: '#040F0A',
+    onBackground: '#F2FBF5',
     surface: '#0B2416',
+    onSurface: '#F2FBF5',
     surfaceVariant: '#11321F',
     onSurfaceVariant: '#9ABFA4',
-    outline: '#1A4D2E',
+    outline: '#3D7A53',
     error: '#F97373',
+    income: '#22C55E',
+    warning: '#FBBF24',
+    transfer: '#94B8A1',
+    focusRing: '#4ADE80',
   }),
   sunset: baseDark({
     primary: '#FF9F6E',
-    onPrimary: '#000000',
+    onPrimary: '#190B10',
     background: '#190B10',
+    onBackground: '#FFF7F5',
     surface: '#271119',
+    onSurface: '#FFF7F5',
     surfaceVariant: '#3B1A23',
     onSurfaceVariant: '#E6B2A8',
-    outline: '#6D3440',
-    error: '#FF6B6B',
+    outline: '#9A5B67',
+    error: '#FF7A85',
+    // Keep income distinctly emerald-teal so it never collides with warm coral expenses.
+    income: '#34D399',
+    warning: '#FBBF24',
+    transfer: '#C7A6B0',
+    focusRing: '#FF9F6E',
   }),
   lavender: baseLight({
-    primary: '#7C3AED',
+    primary: '#6D28D9',
     onPrimary: '#FFFFFF',
     background: '#FCFAFF',
     onBackground: '#1E1B2E',
     surface: '#FFFFFF',
     onSurface: '#1E1B2E',
     surfaceVariant: '#F3EEFF',
-    onSurfaceVariant: '#574F68',
-    outline: '#E2D8F4',
-    error: '#E11D48',
+    onSurfaceVariant: '#514766',
+    outline: '#8C7FAE',
+    error: '#C81E45',
+    transfer: '#514766',
+    focusRing: '#6D28D9',
   }),
   soft_light: baseLight({
-    primary: '#7C5E44',
+    primary: '#73553C',
     onPrimary: '#FFFFFF',
     background: '#FAF7F2',
     onBackground: '#1D1A17',
     surface: '#FFFCF7',
     onSurface: '#1D1A17',
-    surfaceVariant: '#F0E8DC',
-    onSurfaceVariant: '#5C4F42',
-    outline: '#E0D5C8',
-    error: '#C2410C',
+    surfaceVariant: '#EFE7DA',
+    onSurfaceVariant: '#55483B',
+    outline: '#8E7E6E',
+    error: '#B91C1C',
+    transfer: '#55483B',
+    focusRing: '#73553C',
+  }),
+  high_contrast_light: baseLight({
+    primary: '#000000',
+    onPrimary: '#FFFFFF',
+    background: '#FFFFFF',
+    onBackground: '#000000',
+    surface: '#FFFFFF',
+    onSurface: '#000000',
+    surfaceVariant: '#EFEFF2',
+    onSurfaceVariant: '#1C1C21',
+    outline: '#40404A',
+    error: '#9B0022',
+    income: '#005A2B',
+    expense: '#9B0022',
+    warning: '#8A3C00',
+    transfer: '#27272E',
+    focusRing: '#0038A8',
+  }),
+  high_contrast_dark: baseDark({
+    primary: '#FFFFFF',
+    onPrimary: '#000000',
+    background: '#000000',
+    onBackground: '#FFFFFF',
+    surface: '#000000',
+    onSurface: '#FFFFFF',
+    surfaceVariant: '#141418',
+    onSurfaceVariant: '#E8E8EE',
+    outline: '#A8A8B8',
+    error: '#FF8FA3',
+    income: '#4ADE80',
+    expense: '#FF8FA3',
+    warning: '#FCD34D',
+    transfer: '#D4D4DE',
+    focusRing: '#60A5FA',
   }),
 };
 
-export function resolveTheme(mode: string, systemDark: boolean): ThemePalette {
-  if (mode === 'system') return systemDark ? themePalettes.dark : themePalettes.light;
-  return themePalettes[mode] ?? themePalettes.dark;
+export function resolveTheme(mode: string, systemDark: boolean, highContrast = false): ThemePalette {
+  const base = mode === 'system'
+    ? (systemDark ? themePalettes.dark : themePalettes.light)
+    : (themePalettes[mode] ?? themePalettes.dark);
+  if (highContrast) {
+    return base.isDark ? themePalettes.high_contrast_dark : themePalettes.high_contrast_light;
+  }
+  return base;
 }
 
 /** Last chosen theme mode — applied before React mounts so light UI doesn’t FOUC dark. */
 export const THEME_STORAGE_KEY = 'ausgegeben-theme-mode';
+/** Local-device accessibility preference (does not alter cloud-synced themeMode). */
+export const HIGH_CONTRAST_STORAGE_KEY = 'ausgegeben-high-contrast';
+/** Local-device visual privacy preference for concealing sensitive monetary amounts. */
+export const PRIVACY_MODE_STORAGE_KEY = 'ausgegeben-privacy-mode';
 
 const VALID_STORED_THEMES = new Set([
   'system',
-  ...Object.keys(themePalettes),
+  'light',
+  'dark',
+  'amoled',
+  'midnight',
+  'ocean',
+  'forest',
+  'sunset',
+  'lavender',
+  'soft_light',
 ]);
+
+export function readStoredHighContrast(): boolean {
+  try {
+    return localStorage.getItem(HIGH_CONTRAST_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function writeStoredHighContrast(enabled: boolean): void {
+  try {
+    if (enabled) localStorage.setItem(HIGH_CONTRAST_STORAGE_KEY, 'true');
+    else localStorage.removeItem(HIGH_CONTRAST_STORAGE_KEY);
+  } catch {
+    // Ignore quota / private-mode failures
+  }
+}
+
+export function readStoredPrivacyMode(): boolean {
+  try {
+    return localStorage.getItem(PRIVACY_MODE_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function writeStoredPrivacyMode(enabled: boolean): void {
+  try {
+    if (enabled) localStorage.setItem(PRIVACY_MODE_STORAGE_KEY, 'true');
+    else localStorage.removeItem(PRIVACY_MODE_STORAGE_KEY);
+  } catch {
+    // Ignore quota / private-mode failures
+  }
+}
 
 export function readStoredThemeMode(): string {
   try {
@@ -349,7 +468,9 @@ export function resolvedThemeName(mode: string, systemDark: boolean): string {
 export function bootstrapTheme(): void {
   const mode = readStoredThemeMode();
   const systemDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-  applyTheme(resolveTheme(mode, systemDark));
+  const prefersMoreContrast = window.matchMedia('(prefers-contrast: more)').matches;
+  const highContrast = readStoredHighContrast() || prefersMoreContrast;
+  applyTheme(resolveTheme(mode, systemDark, highContrast), highContrast);
   document.documentElement.dataset.themeName = resolvedThemeName(mode, systemDark);
 }
 
@@ -377,7 +498,7 @@ export function getThemeRevision(): number {
   return themeRevision;
 }
 
-export function applyTheme(palette: ThemePalette): void {
+export function applyTheme(palette: ThemePalette, highContrast = false): void {
   const root = document.documentElement;
   const accent = brandAccent(palette);
   const onIncome = contrastOn(palette.income);
@@ -418,45 +539,59 @@ export function applyTheme(palette: ThemePalette): void {
   root.style.setProperty('--color-on-income', onIncome);
   root.style.setProperty('--color-on-expense', onExpense);
   root.style.setProperty('--color-on-transfer', onTransfer);
+  root.style.setProperty('--surface-raised', palette.surfaceVariant);
+  root.style.setProperty('--state-hover', `color-mix(in srgb, ${palette.onSurface} 5%, transparent)`);
+  root.style.setProperty('--state-pressed', `color-mix(in srgb, ${palette.onSurface} 9%, transparent)`);
+  root.style.setProperty('--border-control', palette.outline);
 
-  if (palette.isDark) {
-    root.style.setProperty('--glass-bg', 'rgba(255, 255, 255, 0.05)');
-    root.style.setProperty('--glass-border', 'rgba(255, 255, 255, 0.1)');
-    root.style.setProperty('--glass-bg-elevated', 'rgba(9, 9, 11, 0.85)');
-    root.style.setProperty('--surface-border', 'rgba(255, 255, 255, 0.08)');
-    root.style.setProperty('--hairline-border', 'rgba(255, 255, 255, 0.08)');
-    root.style.setProperty('--hairline-divider', 'rgba(255, 255, 255, 0.08)');
-    root.style.setProperty('--overlay-scrim', 'rgba(0, 0, 0, 0.8)');
-    root.style.setProperty('--shadow-elevated', '0 12px 48px rgba(0, 0, 0, 0.6)');
-    root.style.setProperty('--shadow-nav-pill', '0 0 0 1px rgba(255, 255, 255, 0.06), 0 12px 32px rgba(0, 0, 0, 0.55)');
+  if (highContrast) {
+    root.style.setProperty('--glass-bg', palette.surface);
+    root.style.setProperty('--glass-border', palette.outline);
+    root.style.setProperty('--glass-bg-elevated', palette.surface);
+    root.style.setProperty('--surface-border', palette.outline);
+    root.style.setProperty('--hairline-border', palette.outline);
+    root.style.setProperty('--hairline-divider', palette.outline);
+    root.style.setProperty('--overlay-scrim', palette.isDark ? 'rgba(0, 0, 0, 0.88)' : 'rgba(0, 0, 0, 0.62)');
+    root.style.setProperty('--shadow-elevated', `0 0 0 1.5px ${palette.outline}`);
+    root.style.setProperty('--shadow-nav-pill', `0 0 0 1.5px ${palette.outline}`);
+  } else if (palette.isDark) {
+    root.style.setProperty('--glass-bg', palette.surface);
+    root.style.setProperty('--glass-border', `color-mix(in srgb, ${palette.outline} 42%, transparent)`);
+    root.style.setProperty('--glass-bg-elevated', palette.surface);
+    root.style.setProperty('--surface-border', `color-mix(in srgb, ${palette.outline} 38%, transparent)`);
+    root.style.setProperty('--hairline-border', `color-mix(in srgb, ${palette.outline} 34%, transparent)`);
+    root.style.setProperty('--hairline-divider', `color-mix(in srgb, ${palette.outline} 26%, transparent)`);
+    root.style.setProperty('--overlay-scrim', 'rgba(0, 0, 0, 0.78)');
+    root.style.setProperty('--shadow-elevated', '0 10px 32px rgba(0, 0, 0, 0.45)');
+    root.style.setProperty('--shadow-nav-pill', '0 0 0 1px rgba(255, 255, 255, 0.08), 0 8px 24px rgba(0, 0, 0, 0.45)');
   } else {
-    // Solid fills — translucent black wash left light UIs looking half-themed
-    root.style.setProperty('--glass-bg', 'color-mix(in srgb, ' + palette.surface + ' 85%, transparent)');
-    root.style.setProperty('--glass-border', 'rgba(0, 0, 0, 0.08)');
-    root.style.setProperty('--glass-bg-elevated', 'color-mix(in srgb, ' + palette.surface + ' 95%, transparent)');
-    root.style.setProperty('--surface-border', 'rgba(0, 0, 0, 0.08)');
-    root.style.setProperty('--hairline-border', 'rgba(0, 0, 0, 0.08)');
-    root.style.setProperty('--hairline-divider', 'rgba(0, 0, 0, 0.06)');
-    root.style.setProperty('--overlay-scrim', 'rgba(15, 15, 20, 0.45)');
+    root.style.setProperty('--glass-bg', palette.surface);
+    root.style.setProperty('--glass-border', `color-mix(in srgb, ${palette.outline} 42%, transparent)`);
+    root.style.setProperty('--glass-bg-elevated', palette.surface);
+    root.style.setProperty('--surface-border', `color-mix(in srgb, ${palette.outline} 38%, transparent)`);
+    root.style.setProperty('--hairline-border', `color-mix(in srgb, ${palette.outline} 34%, transparent)`);
+    root.style.setProperty('--hairline-divider', `color-mix(in srgb, ${palette.outline} 24%, transparent)`);
+    root.style.setProperty('--overlay-scrim', 'rgba(15, 23, 42, 0.45)');
     root.style.setProperty(
       '--shadow-elevated',
-      '0 12px 32px rgba(0, 0, 0, 0.06), 0 0 0 1px rgba(0, 0, 0, 0.03)',
+      '0 8px 24px rgba(15, 23, 42, 0.07), 0 0 0 1px rgba(15, 23, 42, 0.05)',
     );
     root.style.setProperty(
       '--shadow-nav-pill',
-      '0 0 0 1px rgba(0, 0, 0, 0.04), 0 12px 32px rgba(0, 0, 0, 0.08)',
+      '0 0 0 1px rgba(15, 23, 42, 0.06), 0 8px 24px rgba(15, 23, 42, 0.08)',
     );
   }
 
-  root.style.setProperty('--gradient-income', `linear-gradient(180deg, color-mix(in srgb, ${palette.income} 40%, white) 0%, ${palette.income} 100%)`);
-  root.style.setProperty('--gradient-expense', `linear-gradient(180deg, color-mix(in srgb, ${palette.expense} 40%, white) 0%, ${palette.expense} 100%)`);
-  root.style.setProperty('--gradient-warning', `linear-gradient(180deg, color-mix(in srgb, ${palette.warning} 40%, white) 0%, ${palette.warning} 100%)`);
-  root.style.setProperty('--hero-balance-gradient', `linear-gradient(180deg, ${palette.onBackground} 0%, color-mix(in srgb, ${palette.onBackground} 78%, ${palette.onSurfaceVariant}) 100%)`);
-  root.style.setProperty('--hero-balance-glow', `color-mix(in srgb, ${palette.onBackground} 12%, transparent)`);
-
-  root.style.setProperty('--shadow-accent-glow', `0 12px 40px color-mix(in srgb, ${accent} 28%, transparent)`);
+  root.style.setProperty('--gradient-income', palette.income);
+  root.style.setProperty('--gradient-expense', palette.expense);
+  root.style.setProperty('--gradient-warning', palette.warning);
+  root.style.setProperty('--hero-balance-gradient', palette.onBackground);
+  root.style.setProperty('--hero-balance-glow', 'transparent');
+  root.style.setProperty('--shadow-accent-glow', 'none');
 
   root.dataset.theme = palette.isDark ? 'dark' : 'light';
+  if (highContrast) root.dataset.highContrast = 'true';
+  else delete root.dataset.highContrast;
   // Paint html/#root/body — cold-start CSS can leave #root black when OS is dark
   // even after the user picks a light theme.
   root.style.backgroundColor = palette.background;

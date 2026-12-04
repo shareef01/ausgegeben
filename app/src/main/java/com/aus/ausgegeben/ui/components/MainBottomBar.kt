@@ -31,11 +31,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.List
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -59,7 +64,7 @@ import com.aus.ausgegeben.ui.theme.AppRadius
 import com.aus.ausgegeben.ui.theme.AppSpacing
 import com.aus.ausgegeben.ui.theme.navigationInactiveColor
 
-val MainBottomBarHeight = 64.dp
+val MainBottomBarHeight = 72.dp
 
 private data class NavDestination(
     val route: Route,
@@ -136,7 +141,7 @@ fun MainBottomBar(
                 destination = destination,
                 selected = destination.isSelected(currentRoute),
                 onClick = { onNavigate(destination.route) },
-                modifier = Modifier.weight(1f).height(52.dp),
+                modifier = Modifier.weight(1f).height(58.dp),
             )
         }
     }
@@ -153,6 +158,7 @@ fun MainBottomBar(
 fun MainNavigationRail(
     currentRoute: Route?,
     onNavigate: (Route) -> Unit,
+    onAddTransaction: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val destinations = rememberMainNavDestinations()
@@ -166,19 +172,28 @@ fun MainNavigationRail(
                     .union(WindowInsets.displayCutout)
                     .only(WindowInsetsSides.Start + WindowInsetsSides.Vertical),
             )
-            .width(80.dp)
+            .width(88.dp)
             .selectableGroup()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = AppSpacing.sm, vertical = AppSpacing.md),
+            .padding(horizontal = AppSpacing.xs, vertical = AppSpacing.md),
         verticalArrangement = Arrangement.spacedBy(AppSpacing.sm),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        if (onAddTransaction != null) {
+            AppFab(
+                onClick = onAddTransaction,
+                icon = Icons.Rounded.Add,
+                contentDescription = stringResource(R.string.nav_add_transaction),
+                containerColor = com.aus.ausgegeben.ui.theme.financeIncomeColor(),
+            )
+            Spacer(modifier = Modifier.height(AppSpacing.xs))
+        }
         destinations.forEach { destination ->
             MainBottomBarItem(
                 destination = destination,
                 selected = destination.isSelected(currentRoute),
                 onClick = { onNavigate(destination.route) },
-                modifier = Modifier.fillMaxWidth().height(56.dp),
+                modifier = Modifier.fillMaxWidth().height(60.dp),
             )
         }
     }
@@ -210,17 +225,17 @@ private fun MainBottomBarItem(
         label = "navItemTint",
     )
     val iconSize by animateDpAsState(
-        targetValue = if (selected) 26.dp else 24.dp,
+        targetValue = if (selected) 23.dp else 22.dp,
         animationSpec = AppDpSpring,
         label = "navIconSize",
     )
     val interactionSource = remember { MutableInteractionSource() }
 
-    Box(
+    Column(
         modifier = modifier
-            .clip(RoundedCornerShape(AppRadius.pill))
+            .clip(RoundedCornerShape(AppRadius.card))
             .background(containerColor)
-            .semantics {
+            .semantics(mergeDescendants = true) {
                 role = Role.Tab
                 contentDescription = destination.label
                 this.selected = selected
@@ -229,14 +244,26 @@ private fun MainBottomBarItem(
                 interactionSource = interactionSource,
                 indication = ripple(bounded = true),
                 onClick = onClick,
-            ),
-        contentAlignment = Alignment.Center,
+            )
+            .padding(horizontal = 4.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
     ) {
         Icon(
             imageVector = destination.icon,
             contentDescription = null,
             tint = contentColor,
             modifier = Modifier.size(iconSize),
+        )
+        Text(
+            text = destination.label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 11.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            ),
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

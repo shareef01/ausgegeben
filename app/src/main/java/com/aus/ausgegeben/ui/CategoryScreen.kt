@@ -20,6 +20,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -81,6 +82,7 @@ fun CategoryScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
+                .navigationBarsPadding()
         ) {
             Row(
                 modifier = Modifier
@@ -132,7 +134,7 @@ fun CategoryScreen(
                 color = appDividerColor(),
             )
 
-            if (categories.isEmpty()) {
+            if (categoriesByType.isEmpty()) {
                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
                     EmptyStateMessage(
                         icon = Icons.Rounded.Category,
@@ -294,7 +296,9 @@ private fun CategoryListItem(
                 Text(
                     text = category.name,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = typeLabel,
@@ -308,26 +312,26 @@ private fun CategoryListItem(
                     onClick = onMoveUp,
                     enabled = canMoveUp,
                     icon = Icons.Rounded.KeyboardArrowUp,
-                    contentDescription = stringResource(R.string.category_move_up),
+                    contentDescription = "${stringResource(R.string.category_move_up)}: ${category.name}",
                     tint = if (canMoveUp) MaterialTheme.colorScheme.onSurface else navigationInactiveColor(),
                 )
                 AppIconButton(
                     onClick = onMoveDown,
                     enabled = canMoveDown,
                     icon = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = stringResource(R.string.category_move_down),
+                    contentDescription = "${stringResource(R.string.category_move_down)}: ${category.name}",
                     tint = if (canMoveDown) MaterialTheme.colorScheme.onSurface else navigationInactiveColor(),
                 )
                 AppIconButton(
                     onClick = onEdit,
                     icon = Icons.Rounded.Edit,
-                    contentDescription = stringResource(R.string.category_edit),
+                    contentDescription = "${stringResource(R.string.category_edit)}: ${category.name}",
                     tint = MaterialTheme.colorScheme.primary,
                 )
                 AppIconButton(
                     onClick = onDelete,
                     icon = Icons.Rounded.DeleteOutline,
-                    contentDescription = stringResource(R.string.action_delete),
+                    contentDescription = "${stringResource(R.string.action_delete)}: ${category.name}",
                     tint = financeExpenseTextColor(),
                 )
             }

@@ -1,0 +1,17 @@
+# Implementation Plan & Delivery Status
+
+## Execution Phases
+
+| Phase | Scope | Status |
+|---|---|---|
+| **Phase A — Discovery & Baselines** | Repo architecture mapping, git status check, baseline Web & Android builds/tests, 3 parallel source-level audits (Web UI/UX, Android UI/UX, Finance/Firebase/Security), baseline screenshot inspection | **Completed** |
+| **Phase B — Shared Design System & P0 Foundations** | Created `design-tokens.json`; aligned Web (`tokens.ts`, CSS) & Android (`DesignTokens.kt`, `ThemePalettes.kt`, `AppTheme.kt`) across all 11 palettes + High Contrast AAA; fixed P0 monetary minor-unit sums, backup revision monotonicity, Android `PreferencesCloudSync` `MetadataChanges.INCLUDE` deadlock, forward-compat prefs guards, sign-out `NonCancellable` cleanup, Android invisible Switch thumb, missing currency symbols, and `AddExpenseViewModel` process-death restoration | **Completed** |
+| **Phase C — Primary Experience (Dashboard, Entry, History, Insights)** | Web: math expression input, `sessionStorage` draft persistence, Today/Yesterday chips, Recent categories & notes, duplicate warning, Save & add another, Undo toast, Upcoming scheduled bills card, active-filter summary chips, Privacy Mode, Savings Rate, interactive category drill-down, CashFlowChart series filters, global shortcuts & per-tab scroll restore. Android: visible nav bar/rail labels, Privacy Mode, unified overview donut with Savings Rate, CashFlowChart 0-baseline + series filters, interactive category drill-down, 48dp keypad + explicit Clear, styled Filter sheet, flat Amount sort, `"Pending sync"` badge & failed-write snackbar | **Completed** |
+| **Phase D — Secondary Flows, PWA & CI/CD** | Web: High Contrast & Privacy toggles in Settings, valid `<label>` markup, localized backup errors, `RecurringEditor` `<form>`, `PreferencesRecoveryView` `<main>`, `AuthView` `aria-pressed`, `CategoriesView` contrast checkmarks, `PwaUpdateBanner` + manifest cleanup (`id`, `shortcuts`, no portrait lock, splash glob ignore). Android: `CategoryBudgetSection` styled sheet + touched validation, `SettingsScreen` scrollable sheets + High Contrast/Privacy toggles, `IosSurfaces` theme tokens, `CategoryEditor`/`CategoryScreen` filter & TalkBack fixes, `AuthScreen` `BackHandler`/IME, `OnboardingScreen` insets/scroll, `RecurringManager` singular cadence & insets, `values-night/themes.xml`, predictive back. CI: `release.yml` `--integration` gate parity | **Completed** |
+| **Phase E — Regression Tests, Visual Verification & Documentation** | Added Web & Android regression tests, executed full unit/rules/emulator/E2E/recovery/telemetry/lint/build suites, captured and visually inspected Web screenshots via local Firebase emulator + Playwright, authored all 12 audit/design/verification docs | **In Progress / Completing** |
+
+## Scope Boundaries & Deferred Items (Require Authorization or Schema Migration)
+
+- **Firestore Security Rules (`firestore.rules`):** Intentionally left unmodified so live production rules and older deployed mobile clients remain 100% compatible without unapproved production deployment.
+- **Multi-account/wallet balances & separate merchant field:** Deferred to a future versioned schema + rules migration (requires extending Firestore `hasOnly(...)` allowlists).
+- **Android on-device instrumentation (`connectedProdDebugAndroidTest`) & signed release APK:** Not executed locally due to absence of an attached AVD/physical Android device and release keystore in this workspace; covered by CI (`gate-instrumentation` / `release`).

@@ -188,7 +188,7 @@
     <string name="add_type_expense">Expense</string>
     <string name="add_type_income">Income</string>
     <string name="add_type_transfer">Transfer</string>
-    <string name="add_category_label">CATEGORY</string>
+    <string name="add_category_label">Category</string>
     <string name="add_manage">Manage</string>
     <string name="add_no_categories_title">No categories yet</string>
     <string name="add_no_categories_subtitle">Tap New below or Manage to create one</string>
@@ -288,11 +288,11 @@
     <string name="category_empty_subtitle">Tap New to create your first category</string>
     <string name="category_new_title">New category</string>
     <string name="category_edit_title">Edit category</string>
-    <string name="category_name_label">NAME</string>
+    <string name="category_name_label">Name</string>
     <string name="category_name_placeholder">e.g. Groceries, Rent, Salary…</string>
-    <string name="category_type_label">TYPE</string>
-    <string name="category_icon_label">ICON</string>
-    <string name="category_color_label">COLOR</string>
+    <string name="category_type_label">Type</string>
+    <string name="category_icon_label">Icon</string>
+    <string name="category_color_label">Color</string>
     <string name="category_color_option">Color %1$d of %2$d</string>
     <string name="category_preview_name">Category name</string>
     <string name="category_preview">Preview</string>
@@ -502,4 +502,27 @@
         <item quantity="one">Some recurring transactions need attention. Scheduled transactions for %1$d affected item may not have been recorded.</item>
         <item quantity="other">Some recurring transactions need attention. Scheduled transactions for %1$d affected items may not have been recorded.</item>
     </plurals>
+    <string name="record_pending_sync">Pending sync</string>
+    <string name="snackbar_queued_write_failed">An offline change could not sync and was reverted.</string>
+    <string name="settings_high_contrast">High contrast</string>
+    <string name="settings_high_contrast_subtitle">Increase text and border contrast on this device</string>
+    <string name="privacy_mode_title">Privacy mode</string>
+    <string name="privacy_mode_subtitle">Hide balances and amounts on screen (visual only)</string>
+    <string name="privacy_mode_hide">Hide amounts</string>
+    <string name="privacy_mode_show">Show amounts</string>
+    <string name="add_clear_amount">Clear amount</string>
+    <string name="add_clear_all">Clear all</string>
+    <string name="insights_savings_rate">Savings rate: %1$s</string>
+    <string name="insights_filter_by_category">Filter Record by %1$s</string>
+    <string name="chart_series_both">Both</string>
+    <string name="chart_series_expense">Expenses</string>
+    <string name="chart_series_income">Income</string>
+    <string name="chart_cashflow_summary">Cash flow chart. Income: %1$s. Expense: %2$s.</string>
+    <string name="chart_overview_summary">Net cash flow %1$s. Earned %2$s (%3$d%%), spent %4$s (%5$d%%).</string>
+    <string name="auth_show_password">Show password</string>
+    <string name="auth_hide_password">Hide password</string>
+    <string name="recurring_every_daily_one">Daily</string>
+    <string name="recurring_every_weekly_one">Weekly</string>
+    <string name="recurring_every_monthly_one">Monthly</string>
+    <string name="recurring_every_yearly_one">Yearly</string>
 </resources>

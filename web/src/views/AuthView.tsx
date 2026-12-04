@@ -189,6 +189,7 @@ export function AuthView() {
                 onClick={() => setShowPassword((v) => !v)}
                 disabled={!firebaseReady || busy}
                 aria-label={showPassword ? t('authHidePassword') : t('authShowPassword')}
+                aria-pressed={showPassword}
                 tabIndex={0}
               >
                 {showPassword ? <IconEyeOff width={18} height={18} aria-hidden /> : <IconEye width={18} height={18} aria-hidden />}

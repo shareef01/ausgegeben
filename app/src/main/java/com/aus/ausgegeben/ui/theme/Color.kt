@@ -3,36 +3,37 @@ package com.aus.ausgegeben.ui.theme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
-// ── DESIGN TOKENS ───────────────────────────────────────────────────────────
+// ── DESIGN TOKENS (synced with design-tokens.json) ──────────────────────────
 object AppColors {
-    /** Absolute Base Layer: Pure emissive OLED black */
-    val Background = Color(0xFF000000)
+    /** Default Dark slate obsidian canvas (distinct from pure black AMOLED) */
+    val Background = Color(0xFF0B0D10)
 
-    /** Primary Material Island — Deep obsidian */
-    val CardSurface = Color(0xFF09090B)
+    /** Primary Material Island — Deep slate surface */
+    val CardSurface = Color(0xFF12151A)
     
     /** Secondary Material — Inner blocks */
-    val InnerSurface = Color(0xFF121214)
+    val InnerSurface = Color(0xFF1B2028)
 
-    /** Micro-Border: Ultra-thin hairline stroke (7% White) */
-    val CardBorder = Color(0x12FFFFFF)
+    /** Hairline divider/border on dark surfaces */
+    val CardBorder = Color(0x2E5E697D)
 
-    /** High-voltage active accents */
-    val Expense = Color(0xFFFB7185) // Clean Coral
-    val Income = Color(0xFF10B981)  // Pure Emerald
+    /** Semantic financial accents */
+    val Expense = Color(0xFFFB7185) // Coral (dark)
+    val ExpenseLight = Color(0xFFC81E45) // Deep crimson-rose (light, >= 5.6:1 on white)
+    val Income = Color(0xFF10B981)  // Emerald (dark)
     val Transfer = Color(0xFF94A3B8)
 
-    val Accent = Color(0xFFFFFFFF)
-    val OnAccent = Color(0xFF000000)
+    val Accent = Color(0xFFF8FAFC)
+    val OnAccent = Color(0xFF0B0D10)
 
     /** Interactive Layer States */
     val NumpadPress = Color(0x1AFFFFFF)
     val DisabledSurface = Color(0xFF18181B)
     val DisabledContent = Color(0xFF52525B)
 
-    val OnBackground = Color(0xFFFFFFFF)
+    val OnBackground = Color(0xFFF8FAFC)
     /** Metadata / Secondary Labels: Muted Slate */
-    val OnSurfaceVariant = Color(0xFFD4D4D8)
+    val OnSurfaceVariant = Color(0xFFA8B0BC)
 }
 
 // ── Palette aliases ───────────────────────────────────────────────────────────
@@ -46,26 +47,28 @@ val IncomeGreen = AppColors.Income
 val TransferGray = AppColors.Transfer
 
 val OnBackgroundDark = AppColors.OnBackground
-val OnSurfaceDark = Color(0xFFFFFFFF)
+val OnSurfaceDark = Color(0xFFF8FAFC)
 val OnSurfaceVariantDark = AppColors.OnSurfaceVariant
 
-val BackgroundLight = Color(0xFFFAFAFA)
+val BackgroundLight = Color(0xFFFFFFFF)
 val SurfaceLight = Color(0xFFFFFFFF)
-val SurfaceVariantLight = Color(0xFFF4F4F5)
-val OutlineLight = Color(0xFFE4E4E7)
-val SurfaceBorderLight = Color(0xFFE5E5E7)
-val OnBackgroundLight = Color(0xFF09090B)
-val OnSurfaceLight = Color(0xFF09090B)
-val OnSurfaceVariantLight = Color(0xFF52525B)
+val SurfaceVariantLight = Color(0xFFF4F5F7)
+val OutlineLight = Color(0xFF8B93A1)
+val SurfaceBorderLight = Color(0xFFD5D9E0)
+val OnBackgroundLight = Color(0xFF0F172A)
+val OnSurfaceLight = Color(0xFF0F172A)
+val OnSurfaceVariantLight = Color(0xFF475569)
 
 val IncomeGreenLight = Color(0xFF157A3A)
-val TransferGrayLight = Color(0xFF52525B)
-/** Budget "approaching the limit" amber; a fill colour, see financeWarningTextColor for ink. */
+val TransferGrayLight = Color(0xFF475569)
+/** Budget "approaching the limit" amber; fill & light-surface AA sibling. */
 val WarningAmber = Color(0xFFF59E0B)
+val WarningAmberLight = Color(0xFFB45309)
 val SystemViolet = Color(0xFF8B5CF6)
 
 val ShadowDark = Color(0x80000000)
-val ShadowLight = Color(0x1A09090B)
+val ShadowLight = Color(0x1A0F172A)
 
-val FocusRing = Color(0xFF3B82F6)
+val FocusRing = Color(0xFF60A5FA)
+val FocusRingLight = Color(0xFF1D4ED8)
 val ChartStrokeWidth = 6.dp

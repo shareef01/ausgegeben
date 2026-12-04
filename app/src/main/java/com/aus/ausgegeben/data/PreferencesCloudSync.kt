@@ -5,6 +5,7 @@ import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.SetOptions
 import com.aus.ausgegeben.util.CurrencyUtils
 import kotlinx.coroutines.CoroutineScope
@@ -38,6 +39,7 @@ class PreferencesCloudSync @Inject constructor(
     private var activeScope: CoroutineScope? = null
     @Volatile private var suppressPush = false
     @Volatile private var lastWrittenAt = 0L
+    @Volatile private var authoritativeRead = false
     /**
      * Bumped by every [stop]. Snapshot handling and transactions run in coroutines that
      * outlive the listener which started them, so each one checks the generation it began
@@ -57,6 +59,10 @@ class PreferencesCloudSync @Inject constructor(
     private val _syncError = MutableStateFlow<String?>(null)
     /** Non-null when the last push/pull to `users/{uid}/settings/preferences` failed. */
     val syncError: StateFlow<String?> = _syncError.asStateFlow()
+
+    private val _syncing = MutableStateFlow(false)
+    /** True while a preferences write transaction is in flight. */
+    val syncing: StateFlow<Boolean> = _syncing.asStateFlow()
 
     private val _preferencesReady = MutableStateFlow(false)
     /**
@@ -95,7 +101,7 @@ class PreferencesCloudSync @Inject constructor(
             .collection(FirestorePaths.SETTINGS_COLLECTION)
             .document(FirestorePaths.PREFERENCES_DOC)
 
-        registration = ref.addSnapshotListener { snap, error ->
+        registration = ref.addSnapshotListener(MetadataChanges.INCLUDE) { snap, error ->
             if (!current()) return@addSnapshotListener
             if (error != null) {
                 Log.w(TAG, "preferences listener error", error)
@@ -116,13 +122,18 @@ class PreferencesCloudSync @Inject constructor(
                         // snapshot then lost last-write-wins to those defaults, overwriting
                         // the real cloud preferences. Web has the same rule (await_server).
                         if (shouldCreateFromLocal(exists = false, fromCache = snap.metadata.isFromCache)) {
+                            authoritativeRead = true
                             snapshotForPush()?.let { writeRemote(uid, it, session) }
                         } else {
                             readyAfterSnapshot = false
                         }
                         return@launch
                     }
+                    if (!snap.metadata.isFromCache) {
+                        authoritativeRead = true
+                    }
                     val remote = parseRemote(snap.data) ?: return@launch
+                    authoritativeRead = true
                     when (prefsLwwAction(remote.updatedAt, localAt)) {
                         PrefsLwwAction.APPLY_REMOTE -> applyRemote(remote)
                         PrefsLwwAction.PUSH_LOCAL -> snapshotForPush()?.let { writeRemote(uid, it, session) }
@@ -137,6 +148,7 @@ class PreferencesCloudSync @Inject constructor(
         pushJob = scope.launch(Dispatchers.IO) {
             preferenceManager.preferencesUpdatedAtFlow.collectLatest { at ->
                 if (suppressPush || activeUid != uid) return@collectLatest
+                if (!authoritativeRead) return@collectLatest
                 if (at <= lastWrittenAt) return@collectLatest
                 snapshotForPush()?.let { writeRemote(uid, it, session) }
             }
@@ -153,7 +165,9 @@ class PreferencesCloudSync @Inject constructor(
         activeScope = null
         suppressPush = false
         lastWrittenAt = 0L
+        authoritativeRead = false
         _syncError.value = null
+        _syncing.value = false
         _preferencesReady.value = false
     }
 
@@ -208,6 +222,7 @@ class PreferencesCloudSync @Inject constructor(
             payload = snapshotForPush()?.copy(updatedAt = stamped) ?: return
         }
         if (payload.updatedAt == lastWrittenAt) return
+        _syncing.value = true
         try {
             val ref = firestore
                 .collection("users")
@@ -215,12 +230,17 @@ class PreferencesCloudSync @Inject constructor(
                 .collection(FirestorePaths.SETTINGS_COLLECTION)
                 .document(FirestorePaths.PREFERENCES_DOC)
             val result = firestore.runTransaction { transaction ->
-                val remote = parseRemote(transaction.get(ref).data)
+                val rawDoc = transaction.get(ref).data
+                val remote = parseRemote(rawDoc)
+                val rawUpdatedAt = (rawDoc?.get("updatedAt") as? Number)?.toLong() ?: 0L
                 // Firestore retries this callback when another device commits first.
                 // Equal clocks are first-writer-wins, so the result is deterministic
                 // and a delayed stale write can never overwrite a newer document.
                 if (remote != null && remote.updatedAt >= payload.updatedAt) {
                     CommitResult(wrote = false, winner = remote)
+                } else if (remote == null && rawDoc != null && rawUpdatedAt >= payload.updatedAt) {
+                    // Forward-compat guard: newer client wrote an unrecognized enum value.
+                    CommitResult(wrote = false, winner = payload)
                 } else {
                     transaction.set(ref, payload.toFirestoreMap(), SetOptions.merge())
                     CommitResult(wrote = true, winner = payload)
@@ -231,7 +251,7 @@ class PreferencesCloudSync @Inject constructor(
             if (!current()) return
             if (result.wrote) {
                 lastWrittenAt = result.winner.updatedAt
-            } else if (result.winner.updatedAt >= preferenceManager.preferencesUpdatedAt()) {
+            } else if (result.winner != payload && result.winner.updatedAt >= preferenceManager.preferencesUpdatedAt()) {
                 applyRemote(result.winner)
             }
             preferenceManager.setLastCloudSyncAt(System.currentTimeMillis())
@@ -241,6 +261,8 @@ class PreferencesCloudSync @Inject constructor(
         } catch (e: Exception) {
             Log.w(TAG, "failed to write preferences", e)
             if (current()) _syncError.value = mapSyncFailure(e)
+        } finally {
+            if (current()) _syncing.value = false
         }
     }
 

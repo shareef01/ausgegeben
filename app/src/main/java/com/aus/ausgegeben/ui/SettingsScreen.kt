@@ -16,6 +16,8 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,6 +83,8 @@ fun SettingsScreen(
     val recurringCategories by repository.allCategories.collectAsStateWithLifecycle(initialValue = emptyList())
     val isWide = isWideScreen()
     val themeMode by preferenceManager.themeModeFlow.collectAsStateWithLifecycle(initialValue = ThemeMode.SYSTEM)
+    val highContrast by preferenceManager.highContrastFlow.collectAsStateWithLifecycle(initialValue = false)
+    val privacyMode by preferenceManager.privacyModeFlow.collectAsStateWithLifecycle(initialValue = false)
     val currency by preferenceManager.currencyFlow.collectAsStateWithLifecycle(initialValue = "EUR")
     val language by preferenceManager.languageFlow.collectAsStateWithLifecycle(initialValue = "en")
     val dailyReminder by preferenceManager.dailyReminderFlow.collectAsStateWithLifecycle(initialValue = true)
@@ -205,6 +209,14 @@ fun SettingsScreen(
                         themeMode = themeMode,
                         language = language,
                         currency = currency,
+                        highContrast = highContrast,
+                        privacyMode = privacyMode,
+                        onHighContrastChange = { checked ->
+                            scope.launch { preferenceManager.updateHighContrast(checked) }
+                        },
+                        onPrivacyModeChange = { checked ->
+                            scope.launch { preferenceManager.updatePrivacyMode(checked) }
+                        },
                         onShowThemeSheet = { showThemeSheet = true },
                         onShowLanguageSheet = { showLanguageSheet = true },
                         onShowCurrencySheet = { showCurrencySheet = true },
@@ -265,7 +277,7 @@ fun SettingsScreen(
                 }
 
                 if (isWide) {
-                    item {
+                    item(key = "wide_sections") {
                         @OptIn(ExperimentalLayoutApi::class)
                         FlowRow(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
@@ -293,12 +305,12 @@ fun SettingsScreen(
                         }
                     }
                 } else {
-                    item { StaggeredEntrance(index = 0) { appearanceSection() } }
-                    item { StaggeredEntrance(index = 1) { notificationSection() } }
-                    item { StaggeredEntrance(index = 2) { budgetSection() } }
-                    item { StaggeredEntrance(index = 3) { accountSection() } }
-                    item { StaggeredEntrance(index = 4) { managementSection() } }
-                    item { StaggeredEntrance(index = 5) { aboutSection() } }
+                    item(key = "appearance") { StaggeredEntrance(index = 0) { appearanceSection() } }
+                    item(key = "notifications") { StaggeredEntrance(index = 1) { notificationSection() } }
+                    item(key = "budget") { StaggeredEntrance(index = 2) { budgetSection() } }
+                    item(key = "account") { StaggeredEntrance(index = 3) { accountSection() } }
+                    item(key = "management") { StaggeredEntrance(index = 4) { managementSection() } }
+                    item(key = "about") { StaggeredEntrance(index = 5) { aboutSection() } }
                 }
 
                 if (currentUser != null) {
@@ -660,6 +672,7 @@ private fun ThemeSelectionSheet(
                         .size(24.dp)
                         .clip(CircleShape)
                         .background(brush)
+                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), CircleShape)
                 )
             },
             onSelect = onSelect,
@@ -737,6 +750,8 @@ private fun <T> SelectionSheetContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .navigationBarsPadding()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 24.dp)
             .padding(bottom = 32.dp)
     ) {
@@ -927,7 +942,8 @@ fun SettingsSwitchRow(
     tint: Color,
     title: String,
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    subtitle: String? = null,
 ) {
     Row(
         modifier = Modifier
@@ -954,20 +970,29 @@ fun SettingsSwitchRow(
                 modifier = Modifier.size(20.dp)
             )
         }
-        Text(
-            text = title,
-            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.weight(1f)
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            if (subtitle != null) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = readableSecondaryColor(),
+                )
+            }
+        }
         Switch(
             checked = checked,
             onCheckedChange = null,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
+                checkedThumbColor = contrastColorOn(MaterialTheme.colorScheme.primary),
                 checkedTrackColor = MaterialTheme.colorScheme.primary,
                 uncheckedThumbColor = readableSecondaryColor(),
-                uncheckedTrackColor = appGlassBase()
+                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
+                uncheckedBorderColor = MaterialTheme.colorScheme.outline,
             )
         )
     }

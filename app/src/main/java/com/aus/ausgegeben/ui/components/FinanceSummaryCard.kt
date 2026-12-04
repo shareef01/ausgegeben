@@ -53,6 +53,8 @@ fun FinanceSummaryCard(
     currencyCode: String,
     periodLabel: String,
     transferTotal: Double = 0.0,
+    privacyMode: Boolean = false,
+    footnote: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val incomeColor = financeIncomeTextColor()
@@ -62,10 +64,12 @@ fun FinanceSummaryCard(
         net < 0.0 -> expenseColor
         else -> MaterialTheme.colorScheme.onSurface
     }
+    val mask = "•••••"
     val earned = stringResource(R.string.summary_earned)
     val spent = stringResource(R.string.summary_spent)
-    val income = CurrencyUtils.formatAmount(incomeTotal, currencyCode)
-    val expenses = CurrencyUtils.formatAmount(expenseTotal, currencyCode)
+    val income = if (privacyMode) mask else CurrencyUtils.formatAmount(incomeTotal, currencyCode)
+    val expenses = if (privacyMode) mask else CurrencyUtils.formatAmount(expenseTotal, currencyCode)
+    val netDisplay = if (privacyMode) mask else CurrencyUtils.formatAmount(net, currencyCode)
 
     Column(
         modifier = modifier
@@ -77,14 +81,14 @@ fun FinanceSummaryCard(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
-            text = stringResource(R.string.summary_balance_period, "$periodLabel · $currencyCode"),
+            text = stringResource(R.string.summary_balance_period, periodLabel),
             modifier = Modifier.semantics { heading() },
             style = sectionLabelStyle(),
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(AppSpacing.sm))
         MoneyText(
-            text = CurrencyUtils.formatAmount(net, currencyCode),
+            text = netDisplay,
             modifier = Modifier.fillMaxWidth(),
             color = netColor,
             size = MoneySize.Display,
@@ -117,7 +121,7 @@ fun FinanceSummaryCard(
             HorizontalDivider(color = appDividerColor())
             Spacer(Modifier.height(AppSpacing.sm))
             val label = stringResource(R.string.bills_section_transfers)
-            val amount = CurrencyUtils.formatAmount(transferTotal, currencyCode)
+            val amount = if (privacyMode) mask else CurrencyUtils.formatAmount(transferTotal, currencyCode)
             FlowRow(
                 modifier = Modifier.fillMaxWidth().semantics { isTraversalGroup = true },
                 horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs, Alignment.CenterHorizontally),
@@ -126,6 +130,12 @@ fun FinanceSummaryCard(
                 Text(label, style = MaterialTheme.typography.bodySmall, color = readableSecondaryColor())
                 MoneyText(amount, color = MaterialTheme.colorScheme.onSurface)
             }
+        }
+        if (footnote != null) {
+            Spacer(Modifier.height(AppSpacing.md))
+            HorizontalDivider(color = appDividerColor())
+            Spacer(Modifier.height(AppSpacing.xs))
+            footnote()
         }
     }
 }
@@ -228,8 +238,8 @@ fun EmptyStateMessage(
         }
         Spacer(modifier = Modifier.height(24.dp))
         Text(
-            text = title.uppercase(),
-            style = AuroraTokens.labelStyle().copy(color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp),
+            text = title,
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface),
             textAlign = TextAlign.Center,
         )
         Spacer(modifier = Modifier.height(8.dp))
@@ -254,8 +264,8 @@ fun EmptyStateMessage(
             Spacer(modifier = Modifier.height(32.dp))
             AppButton(onClick = onAction) {
                 Text(
-                    text = actionLabel.uppercase(),
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    text = actionLabel,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                 )
             }
         }

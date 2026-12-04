@@ -20,12 +20,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -71,16 +75,41 @@ fun IncomeExpenseOverviewChart(
     expenseTotal: Double,
     incomeTotal: Double,
     currencyCode: String,
+    actualExpense: Double = 0.0,
+    upcomingExpense: Double = 0.0,
+    upcomingIncome: Double = 0.0,
+    privacyMode: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val combined = expenseTotal + incomeTotal
-    if (combined <= 0.0) return
+    val expenseMinor = CurrencyUtils.toMinorUnits(expenseTotal)
+    val incomeMinor = CurrencyUtils.toMinorUnits(incomeTotal)
+    val combinedMinor = expenseMinor + incomeMinor
+    if (combinedMinor <= 0L) return
 
-    val expenseRatio = (expenseTotal / combined).toFloat()
-    val incomeRatio = (incomeTotal / combined).toFloat()
-    val net = CurrencyUtils.fromMinorUnits(CurrencyUtils.toMinorUnits(incomeTotal) - CurrencyUtils.toMinorUnits(expenseTotal))
+    val expenseRatio = (expenseMinor.toDouble() / combinedMinor.toDouble()).toFloat()
+    val incomeRatio = (incomeMinor.toDouble() / combinedMinor.toDouble()).toFloat()
+    val expensePct = when {
+        expenseMinor <= 0L -> 0
+        incomeMinor <= 0L -> 100
+        else -> (expenseRatio * 100f).roundToInt().coerceIn(1, 99)
+    }
+    val incomePct = when {
+        incomeMinor <= 0L -> 0
+        expenseMinor <= 0L -> 100
+        else -> 100 - expensePct
+    }
+    val netMinor = incomeMinor - expenseMinor
+    val net = CurrencyUtils.fromMinorUnits(netMinor)
+    val savingsRate = if (incomeMinor > 0L) {
+        java.text.NumberFormat.getPercentInstance(CurrencyUtils.localeForDisplay())
+            .apply { maximumFractionDigits = 1 }
+            .format(netMinor.toDouble() / incomeMinor.toDouble())
+    } else null
+    val disclosure = com.aus.ausgegeben.util.totalsDisclosure(upcomingExpense, upcomingIncome)
+    fun fmt(v: Double) = if (privacyMode) "•••••" else CurrencyUtils.formatAmount(v, currencyCode)
+
     val reduceMotion = rememberReduceMotion()
-    val animationKey = expenseTotal to incomeTotal
+    val animationKey = expenseMinor to incomeMinor
     val progress = remember { Animatable(if (reduceMotion) 1f else 0f) }
 
     LaunchedEffect(animationKey, reduceMotion) {
@@ -92,17 +121,22 @@ fun IncomeExpenseOverviewChart(
         progress.animateTo(1f, AppChartRevealSpring)
     }
 
-    val cardShape = RoundedCornerShape(AppRadius.lg)
+    val cardShape = RoundedCornerShape(AppRadius.card)
     val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
     val onBackground = MaterialTheme.colorScheme.onBackground
     val chartTrack = appDividerColor().copy(alpha = 0.55f)
     val expenseColor = financeExpenseColor()
     val incomeColor = financeIncomeColor()
-    // Ink variants for the legend values and the centre label: the fill hues are tuned
-    // for arcs and do not clear AA as small text on a light surface.
     val expenseTextColor = financeExpenseTextColor()
     val incomeTextColor = financeIncomeTextColor()
-    val chartDescription = stringResource(R.string.chart_content_desc_income_expense)
+    val chartDescription = stringResource(
+        R.string.chart_overview_summary,
+        fmt(net),
+        fmt(incomeTotal),
+        incomePct,
+        fmt(expenseTotal),
+        expensePct,
+    )
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -112,12 +146,8 @@ fun IncomeExpenseOverviewChart(
             .padding(vertical = AppSpacing.md)
     ) {
         Text(
-            text = stringResource(R.string.chart_overview_title).uppercase(),
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 1.5.sp,
-                color = readableSecondaryColor(),
-            ),
+            text = stringResource(R.string.chart_overview_title),
+            style = com.aus.ausgegeben.ui.theme.sectionLabelStyle(),
             modifier = Modifier
                 .padding(horizontal = AppSpacing.md)
                 .padding(bottom = AppSpacing.sm)
@@ -135,7 +165,7 @@ fun IncomeExpenseOverviewChart(
                 val arcSize = size.minDimension - strokePx * 2f
                 val arcTopLeft = Offset(strokePx, strokePx)
                 val arcBoxSize = Size(arcSize, arcSize)
-                val gap = 3f
+                val gap = if (expenseMinor > 0L && incomeMinor > 0L) 3f else 0f
                 val reveal = progress.value
 
                 drawArc(
@@ -148,17 +178,8 @@ fun IncomeExpenseOverviewChart(
                     topLeft = arcTopLeft
                 )
 
-                val expenseSweep = ((expenseRatio * 360f) - gap).coerceAtLeast(0.5f) * reveal
-                if (expenseSweep > 0f) {
-                    drawArc(
-                        color = expenseColor.copy(alpha = 0.20f * reveal),
-                        startAngle = -90f + gap / 2f,
-                        sweepAngle = expenseSweep,
-                        useCenter = false,
-                        style = Stroke(width = strokePx * 1.7f, cap = StrokeCap.Round),
-                        size = arcBoxSize,
-                        topLeft = arcTopLeft
-                    )
+                if (expenseMinor > 0L) {
+                    val expenseSweep = ((expenseRatio * 360f) - gap).coerceAtLeast(1f) * reveal
                     drawArc(
                         color = expenseColor,
                         startAngle = -90f + gap / 2f,
@@ -170,18 +191,9 @@ fun IncomeExpenseOverviewChart(
                     )
                 }
 
-                val incomeSweep = ((incomeRatio * 360f) - gap).coerceAtLeast(0.5f) * reveal
-                if (incomeSweep > 0f) {
+                if (incomeMinor > 0L) {
+                    val incomeSweep = ((incomeRatio * 360f) - gap).coerceAtLeast(1f) * reveal
                     val incomeStart = -90f + expenseRatio * 360f * reveal + gap / 2f
-                    drawArc(
-                        color = incomeColor.copy(alpha = 0.22f * reveal),
-                        startAngle = incomeStart,
-                        sweepAngle = incomeSweep,
-                        useCenter = false,
-                        style = Stroke(width = strokePx * 1.7f, cap = StrokeCap.Round),
-                        size = arcBoxSize,
-                        topLeft = arcTopLeft
-                    )
                     drawArc(
                         color = incomeColor,
                         startAngle = incomeStart,
@@ -203,22 +215,31 @@ fun IncomeExpenseOverviewChart(
                     .alpha(((progress.value - 0.2f) / 0.8f).coerceIn(0f, 1f))
             ) {
                 MoneyText(
-                    text = CurrencyUtils.formatAmount(net, currencyCode),
+                    text = fmt(net),
                     size = MoneySize.Headline,
                     minFontScale = 0.4f,
                     color = when {
-                        net > 0 -> incomeTextColor
-                        net < 0 -> expenseTextColor
+                        netMinor > 0L -> incomeTextColor
+                        netMinor < 0L -> expenseTextColor
                         else -> onBackground
                     }
                 )
                 Text(
-                    text = stringResource(R.string.chart_net_label),
+                    text = stringResource(if (disclosure.netIsAnticipated) R.string.summary_anticipated_net else R.string.chart_net_label),
                     style = MaterialTheme.typography.labelSmall,
                     color = onSurfaceVariant,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(top = 2.dp)
                 )
+                if (savingsRate != null) {
+                    Text(
+                        text = stringResource(R.string.insights_savings_rate, savingsRate),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
             }
         }
 
@@ -231,9 +252,9 @@ fun IncomeExpenseOverviewChart(
             OverviewLegendItem(
                 color = expenseColor,
                 valueColor = expenseTextColor,
-                label = stringResource(R.string.summary_spent),
-                value = CurrencyUtils.formatAmount(expenseTotal, currencyCode),
-                percent = (expenseRatio * 100).toInt(),
+                label = stringResource(if (disclosure.expenseIsAnticipated) R.string.summary_anticipated else R.string.summary_spent),
+                value = fmt(expenseTotal),
+                percent = expensePct,
                 reveal = progress.value,
                 stagger = 0.1f,
                 modifier = Modifier.weight(1f),
@@ -242,11 +263,26 @@ fun IncomeExpenseOverviewChart(
                 color = incomeColor,
                 valueColor = incomeTextColor,
                 label = stringResource(R.string.summary_earned),
-                value = CurrencyUtils.formatAmount(incomeTotal, currencyCode),
-                percent = (incomeRatio * 100).toInt(),
+                value = fmt(incomeTotal),
+                percent = incomePct,
                 reveal = progress.value,
                 stagger = 0.25f,
                 modifier = Modifier.weight(1f),
+            )
+        }
+        if (disclosure.expenseIsAnticipated) {
+            Text(
+                text = stringResource(R.string.category_budget_spent_to_date) + ": " +
+                    fmt(actualExpense) + " · " +
+                    stringResource(R.string.category_budget_upcoming) + ": " +
+                    fmt(upcomingExpense),
+                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                color = onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = AppSpacing.md)
+                    .padding(top = AppSpacing.sm),
             )
         }
     }
@@ -517,19 +553,27 @@ fun AnimatedCategoryBar(
 
 private const val CASHFLOW_TOP_HEADROOM = 0.20f
 
+private enum class CashFlowSeriesMode { BOTH, EXPENSE, INCOME }
+
 @Composable
 fun CashFlowChart(
     trend: List<CashFlowPoint>,
     periodKey: String,
+    currencyCode: String = "EUR",
+    privacyMode: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     if (trend.isEmpty()) return
 
+    var seriesMode by remember(periodKey) { mutableStateOf(CashFlowSeriesMode.BOTH) }
+    val showIncome = seriesMode == CashFlowSeriesMode.BOTH || seriesMode == CashFlowSeriesMode.INCOME
+    val showExpense = seriesMode == CashFlowSeriesMode.BOTH || seriesMode == CashFlowSeriesMode.EXPENSE
+
     val incomeColor = financeIncomeColor()
     val expenseColor = financeExpenseColor()
-    val trackColor = appDividerColor().copy(alpha = 0.28f)
+    val trackColor = appDividerColor().copy(alpha = 0.35f)
     val reduceMotion = rememberReduceMotion()
-    val animationKey = remember(trend) { trend.hashCode() }
+    val animationKey = remember(trend, seriesMode) { trend.hashCode() * 31 + seriesMode.ordinal }
     val progress = remember { Animatable(if (reduceMotion) 1f else 0f) }
 
     LaunchedEffect(animationKey, reduceMotion) {
@@ -541,86 +585,133 @@ fun CashFlowChart(
         progress.animateTo(1f, AppChartRevealSpring)
     }
 
-    val chartHeight = 136.dp
-    val strokePx = 3.dp
-    val chartDescription = stringResource(R.string.chart_content_desc_cashflow)
+    val totalIncome = remember(trend) { trend.map { it.income }.sumMoney() }
+    val totalExpense = remember(trend) { trend.map { it.expense }.sumMoney() }
+    val chartDescription = stringResource(
+        R.string.chart_cashflow_summary,
+        if (privacyMode) "•••••" else CurrencyUtils.formatAmount(totalIncome, currencyCode),
+        if (privacyMode) "•••••" else CurrencyUtils.formatAmount(totalExpense, currencyCode),
+    )
+    val chartBounds = remember(trend, showIncome, showExpense) {
+        val visibleValues = buildList {
+            if (showIncome) trend.forEach { add(it.income) }
+            if (showExpense) trend.forEach { add(it.expense) }
+        }
+        // Always anchor baseline at 0 (or below if negative) so proportions are never distorted.
+        val minV = minOf(0.0, visibleValues.minOrNull() ?: 0.0)
+        val maxV = maxOf(0.0, visibleValues.maxOrNull() ?: 1.0)
+        val range = (maxV - minV).coerceAtLeast(1.0)
+        val paddedMax = maxV + range * CASHFLOW_TOP_HEADROOM
+        minV to (paddedMax - minV)
+    }
+    val incomePath = remember { Path() }
+    val expensePath = remember { Path() }
+    val chartHeight = 144.dp
+    val strokePx = 2.75.dp
 
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = AppSpacing.xs)
-            .height(chartHeight)
-            .semantics { contentDescription = chartDescription }
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            val padTop = 16.dp.toPx()
-            val padBottom = 16.dp.toPx()
-            val chartW = w - 16.dp.toPx()
-            val chartH = h - padTop - padBottom
-            val reveal = progress.value
-
-            val allValues = trend.flatMap { listOf(it.income, it.expense) }
-            val minV = allValues.minOrNull() ?: 0.0
-            val maxV = allValues.maxOrNull() ?: 1.0
-            val range = (maxV - minV).coerceAtLeast(1.0)
-            val paddedMax = maxV + range * CASHFLOW_TOP_HEADROOM
-            val paddedRange = paddedMax - minV
-
-            fun xFor(idx: Int): Float {
-                if (trend.size <= 1) return 8.dp.toPx() + chartW / 2f
-                return 8.dp.toPx() + (idx.toFloat() / (trend.size - 1)) * chartW
-            }
-
-            fun yFor(value: Double): Float {
-                val t = ((value - minV) / paddedRange).toFloat()
-                return padTop + chartH * (1f - t)
-            }
-
-            // Grid lines
-            for (i in 0..3) {
-                val gy = padTop + chartH * (i / 3f)
-                drawLine(
-                    color = trackColor,
-                    start = Offset(0f, gy),
-                    end = Offset(w, gy),
-                    strokeWidth = 1.dp.toPx()
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = AppSpacing.xs)
+                .padding(bottom = AppSpacing.xs),
+            horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs),
+        ) {
+            listOf(
+                CashFlowSeriesMode.BOTH to R.string.chart_series_both,
+                CashFlowSeriesMode.EXPENSE to R.string.chart_series_expense,
+                CashFlowSeriesMode.INCOME to R.string.chart_series_income,
+            ).forEach { (mode, labelRes) ->
+                FilterChip(
+                    selected = seriesMode == mode,
+                    onClick = { seriesMode = mode },
+                    label = { Text(stringResource(labelRes), style = MaterialTheme.typography.labelSmall) },
                 )
             }
+        }
 
-            // Income line
-            val incomePts = trend.mapIndexed { i, p -> Offset(xFor(i), yFor(p.income)) }
-            if (incomePts.size >= 2) {
-                val incomePath = Path().apply {
-                    moveTo(incomePts[0].x, incomePts[0].y)
-                    for (j in 0 until incomePts.size - 1) {
-                        val from = incomePts[j]; val to = incomePts[j + 1]
-                        val cpX = (from.x + to.x) / 2f
-                        cubicTo(cpX, from.y, cpX, to.y, to.x, to.y)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = AppSpacing.xs)
+                .height(chartHeight)
+                .semantics { contentDescription = chartDescription }
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                val padTop = 14.dp.toPx()
+                val padBottom = 14.dp.toPx()
+                val padX = 8.dp.toPx()
+                val chartW = (w - padX * 2f).coerceAtLeast(1f)
+                val chartH = (h - padTop - padBottom).coerceAtLeast(1f)
+                val reveal = progress.value
+                val (minV, paddedRange) = chartBounds
+
+                fun xFor(idx: Int): Float {
+                    if (trend.size <= 1) return padX + chartW / 2f
+                    return padX + (idx.toFloat() / (trend.size - 1)) * chartW
+                }
+
+                fun yFor(value: Double): Float {
+                    val t = ((value - minV) / paddedRange).toFloat().coerceIn(0f, 1f)
+                    return padTop + chartH * (1f - t)
+                }
+
+                // Grid lines
+                for (i in 0..3) {
+                    val gy = padTop + chartH * (i / 3f)
+                    drawLine(
+                        color = trackColor,
+                        start = Offset(0f, gy),
+                        end = Offset(w, gy),
+                        strokeWidth = 1.dp.toPx()
+                    )
+                }
+
+                // Income series
+                if (showIncome) {
+                    if (trend.size == 1) {
+                        val pt = Offset(xFor(0), yFor(trend[0].income))
+                        drawCircle(incomeColor.copy(alpha = reveal), radius = 4.5.dp.toPx(), center = pt)
+                    } else {
+                        incomePath.reset()
+                        incomePath.moveTo(xFor(0), yFor(trend[0].income))
+                        for (j in 0 until trend.size - 1) {
+                            val x0 = xFor(j); val y0 = yFor(trend[j].income)
+                            val x1 = xFor(j + 1); val y1 = yFor(trend[j + 1].income)
+                            val cpX = (x0 + x1) / 2f
+                            incomePath.cubicTo(cpX, y0, cpX, y1, x1, y1)
+                        }
+                        drawPath(
+                            incomePath,
+                            incomeColor.copy(alpha = reveal),
+                            style = Stroke(width = strokePx.toPx(), cap = StrokeCap.Round),
+                        )
                     }
                 }
-                drawPath(incomePath, incomeColor.copy(alpha = 0.22f * reveal),
-                    style = Stroke(width = strokePx.toPx() * 2.2f, cap = StrokeCap.Round))
-                drawPath(incomePath, incomeColor.copy(alpha = reveal),
-                    style = Stroke(width = strokePx.toPx(), cap = StrokeCap.Round))
-            }
 
-            // Expense line
-            val expensePts = trend.mapIndexed { i, p -> Offset(xFor(i), yFor(p.expense)) }
-            if (expensePts.size >= 2) {
-                val expensePath = Path().apply {
-                    moveTo(expensePts[0].x, expensePts[0].y)
-                    for (j in 0 until expensePts.size - 1) {
-                        val from = expensePts[j]; val to = expensePts[j + 1]
-                        val cpX = (from.x + to.x) / 2f
-                        cubicTo(cpX, from.y, cpX, to.y, to.x, to.y)
+                // Expense series
+                if (showExpense) {
+                    if (trend.size == 1) {
+                        val pt = Offset(xFor(0), yFor(trend[0].expense))
+                        drawCircle(expenseColor.copy(alpha = reveal), radius = 4.5.dp.toPx(), center = pt)
+                    } else {
+                        expensePath.reset()
+                        expensePath.moveTo(xFor(0), yFor(trend[0].expense))
+                        for (j in 0 until trend.size - 1) {
+                            val x0 = xFor(j); val y0 = yFor(trend[j].expense)
+                            val x1 = xFor(j + 1); val y1 = yFor(trend[j + 1].expense)
+                            val cpX = (x0 + x1) / 2f
+                            expensePath.cubicTo(cpX, y0, cpX, y1, x1, y1)
+                        }
+                        drawPath(
+                            expensePath,
+                            expenseColor.copy(alpha = reveal),
+                            style = Stroke(width = strokePx.toPx(), cap = StrokeCap.Round),
+                        )
                     }
                 }
-                drawPath(expensePath, expenseColor.copy(alpha = 0.22f * reveal),
-                    style = Stroke(width = strokePx.toPx() * 2.2f, cap = StrokeCap.Round))
-                drawPath(expensePath, expenseColor.copy(alpha = reveal),
-                    style = Stroke(width = strokePx.toPx(), cap = StrokeCap.Round))
             }
         }
     }

@@ -159,6 +159,13 @@ export function RecurringEditor({ owner, template, expected, categories, blocked
             </button>
           </div>
 
+          <form
+            className="add-txn__form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void save();
+            }}
+          >
           <div className="add-txn__body">
             <IosSegmentedControl
               aria-label={isNew ? t('recurringNew') : t('recurringEditTitle')}
@@ -298,9 +305,8 @@ export function RecurringEditor({ owner, template, expected, categories, blocked
           <div className="add-txn__footer">
             {blockedReason ? <p className="recurring-blocked" role="status">{blockedReason}</p> : null}
             <button
-              type="button"
+              type="submit"
               className="btn btn-primary add-txn__save"
-              onClick={() => void save()}
               disabled={saving || !!blockedReason}
             >
               {saving ? (
@@ -311,6 +317,7 @@ export function RecurringEditor({ owner, template, expected, categories, blocked
               ) : t('actionSave')}
             </button>
           </div>
+          </form>
         </div>
       </div>
       <ConfirmDialog

@@ -72,7 +72,7 @@ class RecurringRepository @Inject constructor(private val client: FirestoreClien
         }
         awaitClose { alive.set(false); subscription.remove() }
     }
-    suspend fun getAll(u: String): List<RecurringTemplate> { owned(u); val snap=templates(u).get(Source.SERVER).await(); owned(u); return snap.documents.map { RecurringTemplate.from(it.id,it.data!!) } }
+    suspend fun getAll(u: String): List<RecurringTemplate> { owned(u); val snap=templates(u).get(Source.SERVER).await(); owned(u); return snap.documents.mapNotNull { runCatching { RecurringTemplate.from(it.id,it.data!!) }.getOrNull() } }
     suspend fun save(u: String, template: RecurringTemplate, expectedAt: Long?, now: Long = System.currentTimeMillis()) {
         owned(u); require(template.valid()) { "INVALID_RECURRING_TEMPLATE" }
         val target=templates(u).document(template.id); target.get(Source.SERVER).await()

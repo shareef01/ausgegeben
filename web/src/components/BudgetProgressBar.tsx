@@ -3,6 +3,7 @@ import { fromMinorUnits, toMinorUnits } from '@/utils/money';
 import { useTranslation } from '@/i18n';
 import { useCssProps } from '@/utils/cssVars';
 import { usePreferencesStore } from '@/services/preferencesStore';
+import { maskAmount } from '@/components/ui';
 
 interface BudgetProgressBarProps {
   spent: number;
@@ -16,6 +17,8 @@ interface BudgetProgressBarProps {
 export function BudgetProgressBar({ spent, budget, currency, upcoming = 0, incomplete = false }: BudgetProgressBarProps) {
   const { t } = useTranslation();
   const locale = usePreferencesStore((s) => s.locale);
+  const privacyMode = usePreferencesStore((s) => s.privacyMode);
+  const fmt = (value: number) => maskAmount(formatAmount(value, currency, true, locale), privacyMode);
   const spentMinor = toMinorUnits(spent);
   const budgetMinor = toMinorUnits(budget);
   const upcomingMinor = toMinorUnits(upcoming);
@@ -36,13 +39,13 @@ export function BudgetProgressBar({ spent, budget, currency, upcoming = 0, incom
     maximumFractionDigits: 1,
   }).format(ratio) });
   const status = overBudget
-    ? t('budgetOverBy', { amount: formatAmount(fromMinorUnits(spentMinor - budgetMinor), currency) })
+    ? t('budgetOverBy', { amount: fmt(fromMinorUnits(spentMinor - budgetMinor)) })
     : reachedBudget
       ? t('budgetReached')
-      : t('budgetRemaining', { amount: formatAmount(fromMinorUnits(budgetMinor - spentMinor), currency) });
-  const label = `${t('budgetMonthlyLabel')}: ${formatAmount(fromMinorUnits(spentMinor), currency)} / ${formatAmount(fromMinorUnits(budgetMinor), currency)}`;
+      : t('budgetRemaining', { amount: fmt(fromMinorUnits(budgetMinor - spentMinor)) });
+  const label = `${t('budgetMonthlyLabel')}: ${fmt(fromMinorUnits(spentMinor))} / ${fmt(fromMinorUnits(budgetMinor))}`;
   const projectedStatus = projectedOver
-    ? t('budgetProjectedExceed', { amount: formatAmount(fromMinorUnits(anticipatedMinor - budgetMinor), currency) })
+    ? t('budgetProjectedExceed', { amount: fmt(fromMinorUnits(anticipatedMinor - budgetMinor)) })
     : null;
 
   return (
@@ -50,7 +53,7 @@ export function BudgetProgressBar({ spent, budget, currency, upcoming = 0, incom
       <div className="budget-bar__labels">
         <span className="field__label">{t('budgetMonthlyLabel')}</span>
         <span className={`text-xs font-bold tabular-nums budget-bar__spent${overBudget ? ' budget-bar__spent--over' : ''}`}>
-          {formatAmount(spent, currency)} <span className="budget-bar__limit font-medium">/ {formatAmount(budget, currency)}</span>
+          {fmt(spent)} <span className="budget-bar__limit font-medium">/ {fmt(budget)}</span>
         </span>
       </div>
       <div
@@ -79,8 +82,8 @@ export function BudgetProgressBar({ spent, budget, currency, upcoming = 0, incom
         // anticipated total are disclosed separately so "spent" cannot be misread.
         <p className="budget-bar__upcoming tabular-nums">
           {t('budgetUpcomingAnticipated', {
-            upcoming: formatAmount(fromMinorUnits(upcomingMinor), currency),
-            anticipated: formatAmount(fromMinorUnits(anticipatedMinor), currency),
+            upcoming: fmt(fromMinorUnits(upcomingMinor)),
+            anticipated: fmt(fromMinorUnits(anticipatedMinor)),
           })}
         </p>
       ) : null}

@@ -12,6 +12,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -32,9 +34,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import java.text.NumberFormat
+import java.time.LocalDate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.core.Animatable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -58,10 +64,13 @@ private object BillsAuroraTokens {
 fun BillsScreen(
     viewModel: InsightsViewModel,
     currencyCode: String = "EUR",
+    privacyMode: Boolean = false,
+    onTogglePrivacyMode: () -> Unit = {},
     dataError: String? = null,
     onRetryDataError: () -> Unit = {},
     onAddTransaction: () -> Unit = {},
     onManageBudgets: () -> Unit = {},
+    onDrillDownCategory: ((categoryId: String, periodKey: String, typeFilter: String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -72,38 +81,39 @@ fun BillsScreen(
         uiState.transfersByCategory.isNotEmpty()
     }
 
-    val periodOptions = remember { analyticsPeriodOptions(monthsBack = 14) }
+    val localDay by remember { localDayFlow() }.collectAsStateWithLifecycle(initialValue = LocalDate.now())
+    val displayLocale = CurrencyUtils.localeForDisplay()
+    val periodOptions = remember(localDay, displayLocale) { analyticsPeriodOptions(monthsBack = 14) }
     val expenseTotal = uiState.totalExpenses
     val incomeTotal = uiState.totalIncome
     // F-05: the totals dock keeps its all-period value, but the current month is labelled
     // and split into actual vs upcoming so it cannot be read as money already spent.
-    val currentMonthRange = AnalyticsPeriod.THIS_MONTH.dateRangeMillis()
-    val isCurrentMonth = analyticsDateRangeMillis(uiState.periodKey) == currentMonthRange
-    val actualExpense = if (isCurrentMonth) {
-        uiState.budgetExpenses.asSequence()
-            .filter { it.isExpense() && it.dateMillis < uiState.budgetCutoffMillis }
-            .map { it.amount }
-            .sumMoney()
-    } else {
-        0.0
+    val currentMonthRange = remember(localDay) { AnalyticsPeriod.THIS_MONTH.dateRangeMillis() }
+    val isCurrentMonth = remember(uiState.periodKey, currentMonthRange) {
+        analyticsDateRangeMillis(uiState.periodKey) == currentMonthRange
     }
-    val upcomingExpense = if (isCurrentMonth) {
-        uiState.budgetExpenses.asSequence()
-            .filter { it.isExpense() && it.dateMillis >= uiState.budgetCutoffMillis }
-            .map { it.amount }
-            .sumMoney()
-    } else {
-        0.0
-    }
-    // Future-dated income inflates net cash flow exactly like future-dated expense deflates it,
-    // so the net label has to follow both sides, not just the expense split above.
-    val upcomingIncome = if (isCurrentMonth) {
-        uiState.budgetExpenses.asSequence()
-            .filter { it.isIncome() && it.dateMillis >= uiState.budgetCutoffMillis }
-            .map { it.amount }
-            .sumMoney()
-    } else {
-        0.0
+    val (actualExpense, upcomingExpense, upcomingIncome) = remember(
+        isCurrentMonth,
+        uiState.budgetExpenses,
+        uiState.budgetCutoffMillis,
+    ) {
+        if (!isCurrentMonth) {
+            Triple(0.0, 0.0, 0.0)
+        } else {
+            val actual = uiState.budgetExpenses.asSequence()
+                .filter { it.isExpense() && it.dateMillis < uiState.budgetCutoffMillis }
+                .map { it.amount }
+                .sumMoney()
+            val upcomingExp = uiState.budgetExpenses.asSequence()
+                .filter { it.isExpense() && it.dateMillis >= uiState.budgetCutoffMillis }
+                .map { it.amount }
+                .sumMoney()
+            val upcomingInc = uiState.budgetExpenses.asSequence()
+                .filter { it.isIncome() && it.dateMillis >= uiState.budgetCutoffMillis }
+                .map { it.amount }
+                .sumMoney()
+            Triple(actual, upcomingExp, upcomingInc)
+        }
     }
     val selectedPeriodLabel = remember(uiState.periodKey, uiState.periodLabel, periodOptions) {
         if (uiState.periodKey == "all_time") {
@@ -137,17 +147,30 @@ fun BillsScreen(
                 item(key = "title") {
                     ScreenTitle(
                         title = stringResource(R.string.screen_bills),
-                        action = if (isWide && hasAnalytics) {
-                            {
-                                AppButton(
-                                    onClick = onAddTransaction,
-                                    containerColor = MaterialTheme.colorScheme.primary,
-                                    contentColor = contrastColorOn(MaterialTheme.colorScheme.primary),
-                                ) {
-                                    Text(stringResource(R.string.nav_add_transaction))
+                        action = {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                AppIconButton(
+                                    onClick = onTogglePrivacyMode,
+                                    icon = if (privacyMode) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = stringResource(
+                                        if (privacyMode) R.string.privacy_mode_show else R.string.privacy_mode_hide
+                                    ),
+                                    tint = if (privacyMode) MaterialTheme.colorScheme.primary else readableSecondaryColor(),
+                                )
+                                if (isWide && hasAnalytics) {
+                                    AppButton(
+                                        onClick = onAddTransaction,
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = contrastColorOn(MaterialTheme.colorScheme.primary),
+                                    ) {
+                                        Text(stringResource(R.string.nav_add_transaction))
+                                    }
                                 }
                             }
-                        } else null,
+                        },
                     )
                 }
 
@@ -179,7 +202,15 @@ fun BillsScreen(
                 }
 
                 item(key = "category_budgets") {
-                    if (isCurrentMonth) CategoryBudgetProgressSection(uiState.categoryBudgetProgress, uiState.budgetIncomplete, currencyCode, onManageBudgets)
+                    if (isCurrentMonth) {
+                        CategoryBudgetProgressSection(
+                            progress = uiState.categoryBudgetProgress,
+                            incomplete = uiState.budgetIncomplete,
+                            currency = currencyCode,
+                            privacyMode = privacyMode,
+                            onManage = onManageBudgets,
+                        )
+                    }
                 }
                 if (uiState.isLoading) {
                     item(key = "loading") {
@@ -228,47 +259,15 @@ fun BillsScreen(
                                 modifier = Modifier
                                     .graphicsLayer { alpha = revealAlpha.value }
                             ) {
-                                if (isWide) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(16.dp)
-                                    ) {
-                                        Box(modifier = Modifier.weight(1.3f)) {
-                                            IncomeExpenseOverviewChart(
-                                                expenseTotal = expenseTotal,
-                                                incomeTotal = incomeTotal,
-                                                currencyCode = currencyCode
-                                            )
-                                        }
-                                        Box(modifier = Modifier.weight(1f).padding(top = 24.dp)) {
-                                            InsightsStatGrid(
-                                                income = incomeTotal,
-                                                expense = expenseTotal,
-                                                actualExpense = actualExpense,
-                                                upcomingExpense = upcomingExpense,
-                                                upcomingIncome = upcomingIncome,
-                                                currencyCode = currencyCode
-                                            )
-                                        }
-                                    }
-                                } else {
-                                    Column {
-                                        IncomeExpenseOverviewChart(
-                                            expenseTotal = expenseTotal,
-                                            incomeTotal = incomeTotal,
-                                            currencyCode = currencyCode
-                                        )
-                                        InsightsStatGrid(
-                                            income = incomeTotal,
-                                            expense = expenseTotal,
-                                            actualExpense = actualExpense,
-                                            upcomingExpense = upcomingExpense,
-                                            upcomingIncome = upcomingIncome,
-                                            currencyCode = currencyCode,
-                                            modifier = Modifier.padding(bottom = 8.dp)
-                                        )
-                                    }
-                                }
+                                IncomeExpenseOverviewChart(
+                                    expenseTotal = expenseTotal,
+                                    incomeTotal = incomeTotal,
+                                    currencyCode = currencyCode,
+                                    actualExpense = actualExpense,
+                                    upcomingExpense = upcomingExpense,
+                                    upcomingIncome = upcomingIncome,
+                                    privacyMode = privacyMode,
+                                )
                             }
                         }
                     }
@@ -290,7 +289,8 @@ fun BillsScreen(
                                         Box(modifier = Modifier.weight(1f)) {
                                             SpendingPaceCard(
                                                 pace = uiState.pace!!,
-                                                currencyCode = currencyCode
+                                                currencyCode = currencyCode,
+                                                privacyMode = privacyMode,
                                             )
                                         }
                                         Box(modifier = Modifier.weight(1f)) {
@@ -298,16 +298,17 @@ fun BillsScreen(
                                                 comparison = uiState.comparison!!,
                                                 currencyCode = currencyCode,
                                                 toDate = uiState.comparisonToDate,
+                                                privacyMode = privacyMode,
                                             )
                                         }
                                     }
                                 } else {
                                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                         uiState.pace?.let {
-                                            SpendingPaceCard(pace = it, currencyCode = currencyCode)
+                                            SpendingPaceCard(pace = it, currencyCode = currencyCode, privacyMode = privacyMode)
                                         }
                                         uiState.comparison?.let {
-                                            PeriodComparisonCard(comparison = it, currencyCode = currencyCode, toDate = uiState.comparisonToDate)
+                                            PeriodComparisonCard(comparison = it, currencyCode = currencyCode, toDate = uiState.comparisonToDate, privacyMode = privacyMode)
                                         }
                                     }
                                 }
@@ -326,7 +327,8 @@ fun BillsScreen(
                             ) {
                                 AllTimeAveragesCard(
                                     averages = uiState.allTimeAverages!!,
-                                    currencyCode = currencyCode
+                                    currencyCode = currencyCode,
+                                    privacyMode = privacyMode,
                                 )
                             }
                         }
@@ -345,6 +347,10 @@ fun BillsScreen(
                                     movers = uiState.categoryMovers,
                                     currencyCode = currencyCode,
                                     toDate = uiState.comparisonToDate,
+                                    privacyMode = privacyMode,
+                                    onCategoryClick = onDrillDownCategory?.let { drill ->
+                                        { categoryId -> drill(categoryId, uiState.periodKey, "expense") }
+                                    },
                                 )
                             }
                         }
@@ -366,6 +372,10 @@ fun BillsScreen(
                                             data = uiState.expensesByCategory,
                                             currencyCode = currencyCode,
                                             kind = AnalyticsKind.Expense,
+                                            privacyMode = privacyMode,
+                                            onCategoryClick = onDrillDownCategory?.let { drill ->
+                                                { categoryId -> drill(categoryId, uiState.periodKey, "expense") }
+                                            },
                                         )
                                     }
                                 }
@@ -376,6 +386,10 @@ fun BillsScreen(
                                             data = uiState.incomeByCategory,
                                             currencyCode = currencyCode,
                                             kind = AnalyticsKind.Income,
+                                            privacyMode = privacyMode,
+                                            onCategoryClick = onDrillDownCategory?.let { drill ->
+                                                { categoryId -> drill(categoryId, uiState.periodKey, "income") }
+                                            },
                                         )
                                     }
                                 }
@@ -386,6 +400,10 @@ fun BillsScreen(
                                             data = uiState.transfersByCategory,
                                             currencyCode = currencyCode,
                                             kind = AnalyticsKind.Transfer,
+                                            privacyMode = privacyMode,
+                                            onCategoryClick = onDrillDownCategory?.let { drill ->
+                                                { categoryId -> drill(categoryId, uiState.periodKey, "transfer") }
+                                            },
                                         )
                                     }
                                 }
@@ -402,6 +420,10 @@ fun BillsScreen(
                                         data = uiState.expensesByCategory,
                                         currencyCode = currencyCode,
                                         kind = AnalyticsKind.Expense,
+                                        privacyMode = privacyMode,
+                                        onCategoryClick = onDrillDownCategory?.let { drill ->
+                                            { categoryId -> drill(categoryId, uiState.periodKey, "expense") }
+                                        },
                                     )
                                 }
                             }
@@ -416,6 +438,10 @@ fun BillsScreen(
                                         data = uiState.incomeByCategory,
                                         currencyCode = currencyCode,
                                         kind = AnalyticsKind.Income,
+                                        privacyMode = privacyMode,
+                                        onCategoryClick = onDrillDownCategory?.let { drill ->
+                                            { categoryId -> drill(categoryId, uiState.periodKey, "income") }
+                                        },
                                     )
                                 }
                             }
@@ -430,6 +456,10 @@ fun BillsScreen(
                                         data = uiState.transfersByCategory,
                                         currencyCode = currencyCode,
                                         kind = AnalyticsKind.Transfer,
+                                        privacyMode = privacyMode,
+                                        onCategoryClick = onDrillDownCategory?.let { drill ->
+                                            { categoryId -> drill(categoryId, uiState.periodKey, "transfer") }
+                                        },
                                     )
                                 }
                             }
@@ -448,7 +478,8 @@ fun BillsScreen(
                                 CashFlowCard(
                                     trend = uiState.cashFlowTrend,
                                     currencyCode = currencyCode,
-                                    periodKey = uiState.periodKey
+                                    periodKey = uiState.periodKey,
+                                    privacyMode = privacyMode,
                                 )
                             }
                         }
@@ -581,10 +612,9 @@ private fun StatCard(
             modifier = Modifier.fillMaxWidth()
         ) {
             AutoScalingText(
-                text = stat.label.uppercase(),
+                text = stat.label,
                 style = BillsAuroraTokens.labelStyle().copy(
                     fontSize = 11.sp,
-                    letterSpacing = 0.5.sp
                 ),
                 minFontSize = 8.sp,
                 modifier = Modifier.fillMaxWidth()
@@ -611,8 +641,8 @@ private fun StackedStatCard(stat: StatValue) {
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Text(
-            text = stat.label.uppercase(),
-            style = BillsAuroraTokens.labelStyle().copy(fontSize = 11.sp, letterSpacing = 0.5.sp),
+            text = stat.label,
+            style = BillsAuroraTokens.labelStyle().copy(fontSize = 11.sp),
         )
         AutoScalingText(
             text = stat.value,
@@ -630,9 +660,11 @@ private fun CashFlowCard(
     trend: List<CashFlowPoint>,
     currencyCode: String,
     periodKey: String,
+    privacyMode: Boolean = false,
 ) {
-    val totalIncome = trend.map { it.income }.sumMoney()
-    val totalExpense = trend.map { it.expense }.sumMoney()
+    val totalIncome = remember(trend) { trend.map { it.income }.sumMoney() }
+    val totalExpense = remember(trend) { trend.map { it.expense }.sumMoney() }
+    fun fmt(v: Double) = if (privacyMode) "•••••" else CurrencyUtils.formatAmount(v, currencyCode)
 
     Box(
         modifier = Modifier
@@ -656,8 +688,8 @@ private fun CashFlowCard(
                     Text(
                         text = stringResource(
                             R.string.chart_cash_flow_subtitle,
-                            CurrencyUtils.formatAmount(totalIncome, currencyCode),
-                            CurrencyUtils.formatAmount(totalExpense, currencyCode)
+                            fmt(totalIncome),
+                            fmt(totalExpense),
                         ),
                         style = MaterialTheme.typography.labelSmall,
                         color = readableSecondaryColor(),
@@ -669,7 +701,12 @@ private fun CashFlowCard(
 
             Spacer(Modifier.height(24.dp))
 
-            CashFlowChart(trend = trend, periodKey = periodKey)
+            CashFlowChart(
+                trend = trend,
+                periodKey = periodKey,
+                currencyCode = currencyCode,
+                privacyMode = privacyMode,
+            )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -708,6 +745,8 @@ private fun CategoryAnalyticsIsland(
     data: Map<Category, Double>,
     currencyCode: String,
     kind: AnalyticsKind = AnalyticsKind.Expense,
+    privacyMode: Boolean = false,
+    onCategoryClick: ((String) -> Unit)? = null,
 ) {
     val total = data.values.sumMoney()
     val sorted = remember(data) { data.toList().sortedByDescending { it.second } }
@@ -733,7 +772,7 @@ private fun CategoryAnalyticsIsland(
                 modifier = Modifier.padding(bottom = 4.dp),
             )
             MoneyText(
-                text = CurrencyUtils.formatAmount(total, currencyCode),
+                text = if (privacyMode) "•••••" else CurrencyUtils.formatAmount(total, currencyCode),
                 size = MoneySize.Body,
             )
 
@@ -747,6 +786,8 @@ private fun CategoryAnalyticsIsland(
                         currencyCode = currencyCode,
                         total = total,
                         showBar = sorted.size > 1,
+                        privacyMode = privacyMode,
+                        onClick = onCategoryClick?.let { click -> { click(category.id) } },
                     )
                     if (index < sorted.lastIndex) {
                         IosSeparator()
@@ -765,10 +806,25 @@ private fun CategoryMetricRow(
     currencyCode: String,
     total: Double,
     showBar: Boolean,
+    privacyMode: Boolean = false,
+    onClick: (() -> Unit)? = null,
 ) {
     val share = if (total > 0) (amount / total).coerceIn(0.0, 1.0) else 0.0
-    val percent = java.text.NumberFormat.getPercentInstance(CurrencyUtils.localeForDisplay()).format(share)
-    Column {
+    val percent = NumberFormat.getPercentInstance(CurrencyUtils.localeForDisplay()).format(share)
+    val filterLabel = stringResource(R.string.insights_filter_by_category, category.name)
+    val rowModifier = if (onClick != null) {
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(AppRadius.sm))
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                contentDescription = filterLabel
+            }
+            .smoothClickable { onClick() }
+    } else {
+        Modifier.fillMaxWidth()
+    }
+    Column(modifier = rowModifier) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -809,7 +865,7 @@ private fun CategoryMetricRow(
                 },
                 amount = {
                     Text(
-                        text = CurrencyUtils.formatAmount(amount, currencyCode),
+                        text = if (privacyMode) "•••••" else CurrencyUtils.formatAmount(amount, currencyCode),
                         style = TextStyle(
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -840,11 +896,13 @@ private fun CategoryMetricRow(
 private fun SpendingPaceCard(
     pace: SpendingPace,
     currencyCode: String,
+    privacyMode: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val pct = (pace.daysElapsed.toFloat() / pace.daysInMonth.toFloat()).coerceIn(0f, 1f)
     val overBudget = pace.projectedOverBudget
     val isCompleted = pace.daysElapsed >= pace.daysInMonth
+    fun fmt(v: Double) = if (privacyMode) "•••••" else CurrencyUtils.formatAmount(v, currencyCode)
 
     Box(
         modifier = modifier
@@ -862,7 +920,7 @@ private fun SpendingPaceCard(
                 itemVerticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = stringResource(R.string.insights_pace_title).uppercase(),
+                    text = stringResource(R.string.insights_pace_title),
                     style = BillsAuroraTokens.labelStyle(),
                     modifier = Modifier.padding(end = AppSpacing.xs),
                 )
@@ -872,14 +930,15 @@ private fun SpendingPaceCard(
                         backgroundColor = MaterialTheme.colorScheme.surfaceVariant,
                         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                } else if (overBudget != null && overBudget > 0) {
+                } else if (overBudget != null && CurrencyUtils.toMinorUnits(overBudget) > 0L) {
                     // Approved warning rule: red only when actual spending is already
                     // over; amber when actual is within but the projection is over.
-                    val actualOver = pace.budget != null && pace.actualExpenses > pace.budget
+                    val actualOver = pace.budget != null &&
+                        CurrencyUtils.toMinorUnits(pace.actualExpenses) > CurrencyUtils.toMinorUnits(pace.budget)
                     InsightsBadge(
                         text = stringResource(
                             R.string.insights_projected_over_budget,
-                            CurrencyUtils.formatAmount(overBudget, currencyCode)
+                            fmt(overBudget),
                         ),
                         backgroundColor = (if (actualOver) financeExpenseColor() else financeWarningColor())
                             .copy(alpha = 0.15f),
@@ -916,7 +975,7 @@ private fun SpendingPaceCard(
                     )
                     Spacer(Modifier.height(2.dp))
                     AutoScalingText(
-                        text = CurrencyUtils.formatAmount(pace.dailyAverage, currencyCode),
+                        text = fmt(pace.dailyAverage),
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontWeight = FontWeight.Bold,
                             fontFeatureSettings = "tnum",
@@ -934,7 +993,7 @@ private fun SpendingPaceCard(
                     )
                     Spacer(Modifier.height(2.dp))
                     AutoScalingText(
-                        text = CurrencyUtils.formatAmount(pace.projectedTotal, currencyCode),
+                        text = fmt(pace.projectedTotal),
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontWeight = FontWeight.Bold,
                             fontFeatureSettings = "tnum",
@@ -965,15 +1024,27 @@ private fun SpendingPaceCard(
     }
 }
 
+private fun formatSignedPercentDelta(pct: Double?): String {
+    if (pct == null) return ""
+    val nf = NumberFormat.getNumberInstance(CurrencyUtils.localeForDisplay()).apply {
+        maximumFractionDigits = 1
+        minimumFractionDigits = 0
+    }
+    val sign = if (pct > 0) "+" else if (pct < 0) "−" else ""
+    return " ($sign${nf.format(abs(pct))}%)"
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PeriodComparisonCard(
     comparison: PeriodComparison,
     currencyCode: String,
     toDate: Boolean,
+    privacyMode: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val titleRes = if (toDate) R.string.insights_comparison_title_to_date else R.string.insights_comparison_title
+    fun fmt(v: Double) = if (privacyMode) "•••••" else CurrencyUtils.formatAmount(v, currencyCode)
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -989,7 +1060,7 @@ private fun PeriodComparisonCard(
                     itemVerticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = stringResource(titleRes).uppercase(),
+                        text = stringResource(titleRes),
                         style = BillsAuroraTokens.labelStyle(),
                         modifier = Modifier.padding(end = AppSpacing.xs),
                     )
@@ -1010,10 +1081,8 @@ private fun PeriodComparisonCard(
             val isExpLess = expDelta < 0
             val isExpMore = expDelta > 0
             val expColor = if (isExpLess) financeIncomeTextColor() else if (isExpMore) financeExpenseTextColor() else MaterialTheme.colorScheme.onSurface
-            val expSign = if (isExpMore) "+" else if (isExpLess) "-" else ""
-            val expPctStr = if (comparison.expensePercentageDelta != null) {
-                " (${if (comparison.expensePercentageDelta > 0) "+" else ""}${comparison.expensePercentageDelta}%)"
-            } else ""
+            val expSign = if (isExpMore) "+" else if (isExpLess) "−" else ""
+            val expPctStr = formatSignedPercentDelta(comparison.expensePercentageDelta)
 
             val netDelta = comparison.netDelta
             val netColor = if (netDelta >= 0) financeIncomeTextColor() else financeExpenseTextColor()
@@ -1026,7 +1095,7 @@ private fun PeriodComparisonCard(
                     itemVerticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = stringResource(titleRes).uppercase(),
+                        text = stringResource(titleRes),
                         style = BillsAuroraTokens.labelStyle(),
                         modifier = Modifier.padding(end = AppSpacing.xs),
                     )
@@ -1051,7 +1120,7 @@ private fun PeriodComparisonCard(
                         )
                         Spacer(Modifier.height(2.dp))
                         AutoScalingText(
-                            text = "$expSign${CurrencyUtils.formatAmount(abs(expDelta), currencyCode)}",
+                            text = if (privacyMode) "•••••" else "$expSign${CurrencyUtils.formatAmount(abs(expDelta), currencyCode)}",
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontWeight = FontWeight.Bold,
                                 fontFeatureSettings = "tnum",
@@ -1070,7 +1139,7 @@ private fun PeriodComparisonCard(
                         )
                         Spacer(Modifier.height(2.dp))
                         AutoScalingText(
-                            text = "${if (netDelta >= 0) "+" else "-"}${CurrencyUtils.formatAmount(abs(netDelta), currencyCode)}",
+                            text = if (privacyMode) "•••••" else "${if (netDelta >= 0) "+" else "−"}${CurrencyUtils.formatAmount(abs(netDelta), currencyCode)}",
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontWeight = FontWeight.Bold,
                                 fontFeatureSettings = "tnum",
@@ -1084,9 +1153,9 @@ private fun PeriodComparisonCard(
 
                 Text(
                     text = if (netDelta >= 0) {
-                        stringResource(R.string.insights_net_improved, CurrencyUtils.formatAmount(abs(netDelta), currencyCode))
+                        stringResource(R.string.insights_net_improved, fmt(abs(netDelta)))
                     } else {
-                        stringResource(R.string.insights_net_declined, CurrencyUtils.formatAmount(abs(netDelta), currencyCode))
+                        stringResource(R.string.insights_net_declined, fmt(abs(netDelta)))
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = BillsAuroraTokens.slate(),
@@ -1102,9 +1171,12 @@ private fun CategoryMoversCard(
     movers: List<CategoryMover>,
     currencyCode: String,
     toDate: Boolean,
+    privacyMode: Boolean = false,
+    onCategoryClick: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     if (movers.isEmpty()) return
+    fun fmt(v: Double) = if (privacyMode) "•••••" else CurrencyUtils.formatAmount(v, currencyCode)
 
     Box(
         modifier = modifier
@@ -1115,7 +1187,7 @@ private fun CategoryMoversCard(
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Column {
                 Text(
-                    text = stringResource(R.string.insights_movers_title).uppercase(),
+                    text = stringResource(R.string.insights_movers_title),
                     style = BillsAuroraTokens.labelStyle(),
                 )
                 Spacer(Modifier.height(2.dp))
@@ -1143,14 +1215,23 @@ private fun CategoryMoversCard(
                     }
                     val isDecrease = mover.delta < 0
                     val toneColor = if (isDecrease) financeIncomeTextColor() else financeExpenseTextColor()
-                    val sign = if (mover.delta > 0) "+" else "-"
-                    val pctStr = if (mover.percentageDelta != null) {
-                        " (${if (mover.percentageDelta > 0) "+" else ""}${mover.percentageDelta}%)"
-                    } else ""
+                    val sign = if (mover.delta > 0) "+" else "−"
+                    val pctStr = formatSignedPercentDelta(mover.percentageDelta)
+                    val filterLabel = stringResource(R.string.insights_filter_by_category, mover.categoryName)
 
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .then(
+                                if (onCategoryClick != null) {
+                                    Modifier
+                                        .semantics(mergeDescendants = true) {
+                                            role = Role.Button
+                                            contentDescription = filterLabel
+                                        }
+                                        .smoothClickable { onCategoryClick(mover.categoryId) }
+                                } else Modifier
+                            )
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1177,14 +1258,14 @@ private fun CategoryMoversCard(
                                 itemVerticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = "${CurrencyUtils.formatAmount(mover.priorAmount, currencyCode)} → ${CurrencyUtils.formatAmount(mover.currentAmount, currencyCode)}",
+                                    text = "${fmt(mover.priorAmount)} → ${fmt(mover.currentAmount)}",
                                     style = MaterialTheme.typography.bodySmall.copy(
                                         fontFeatureSettings = "tnum"
                                     ),
                                     color = BillsAuroraTokens.slate(),
                                 )
                                 InsightsBadge(
-                                    text = "$sign${CurrencyUtils.formatAmount(abs(mover.delta), currencyCode)}$pctStr",
+                                    text = (if (privacyMode) "•••••" else "$sign${CurrencyUtils.formatAmount(abs(mover.delta), currencyCode)}") + pctStr,
                                     backgroundColor = toneColor.copy(alpha = 0.15f),
                                     contentColor = toneColor,
                                 )
@@ -1202,8 +1283,10 @@ private fun CategoryMoversCard(
 private fun AllTimeAveragesCard(
     averages: AllTimeAverages,
     currencyCode: String,
+    privacyMode: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    fun fmt(v: Double) = if (privacyMode) "•••••" else CurrencyUtils.formatAmount(v, currencyCode)
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -1218,7 +1301,7 @@ private fun AllTimeAveragesCard(
                 itemVerticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = stringResource(R.string.insights_all_time_averages_title).uppercase(),
+                    text = stringResource(R.string.insights_all_time_averages_title),
                     style = BillsAuroraTokens.labelStyle(),
                     modifier = Modifier.padding(end = AppSpacing.xs),
                 )
@@ -1233,17 +1316,17 @@ private fun AllTimeAveragesCard(
                 stats = listOf(
                     StatValue(
                         stringResource(R.string.insights_avg_monthly_expenses),
-                        CurrencyUtils.formatAmount(averages.averageMonthlyExpenses, currencyCode),
+                        fmt(averages.averageMonthlyExpenses),
                         financeExpenseTextColor(),
                     ),
                     StatValue(
                         stringResource(R.string.insights_avg_monthly_net),
-                        CurrencyUtils.formatAmount(averages.averageMonthlyNet, currencyCode),
+                        fmt(averages.averageMonthlyNet),
                         if (averages.averageMonthlyNet >= 0) financeIncomeTextColor() else financeExpenseTextColor(),
                     ),
                     StatValue(
                         stringResource(R.string.insights_avg_monthly_income),
-                        CurrencyUtils.formatAmount(averages.averageMonthlyIncome, currencyCode),
+                        fmt(averages.averageMonthlyIncome),
                         financeIncomeTextColor(),
                     ),
                 ),

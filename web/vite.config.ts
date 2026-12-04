@@ -24,15 +24,24 @@ export default defineConfig(({ mode }) => {
       VitePWA({
         registerType: 'prompt',
         manifest: {
+          id: '/',
           name: 'Ausgegeben',
           short_name: 'Ausgegeben',
           description: 'Track spending — expenses, income, and insights',
-          theme_color: '#FFFFFF',
-          background_color: '#FFFFFF',
+          theme_color: '#F7F8FA',
+          background_color: '#F7F8FA',
           display: 'standalone',
-          orientation: 'portrait',
           scope: '/',
           start_url: '/',
+          categories: ['finance'],
+          shortcuts: [
+            {
+              name: 'Add transaction',
+              short_name: 'Add',
+              url: '/?action=add',
+              icons: [{ src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' }],
+            },
+          ],
           icons: [
             { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
             { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
@@ -47,6 +56,7 @@ export default defineConfig(({ mode }) => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
+          globIgnores: ['icons/splash-*.png'],
         },
       }),
     ],

@@ -4,6 +4,13 @@ import type { LucideProps } from 'lucide-react';
 import { useTranslation } from '@/i18n';
 import { formatAmount } from '@/utils/currency';
 import { useCssProps } from '@/utils/cssVars';
+import { usePreferencesStore } from '@/services/preferencesStore';
+
+export const PRIVACY_MASK = '•••••';
+
+export function maskAmount(formatted: string, privacyMode: boolean): string {
+  return privacyMode ? PRIVACY_MASK : formatted;
+}
 
 /**
  * Brand-aligned title word — first letter in income green (like “aus”),
@@ -59,10 +66,20 @@ export function useMoneyChars<T extends HTMLElement>(text: string) {
 }
 
 export function MoneyText({ amount, currency, className = 'money--body' }: { amount: number; currency: string; className?: string }) {
-  const { locale } = useTranslation();
+  const { locale, t } = useTranslation();
+  const privacyMode = usePreferencesStore((s) => s.privacyMode);
   const formatted = formatAmount(amount, currency, true, locale);
-  const ref = useMoneyChars<HTMLSpanElement>(formatted);
-  return <span ref={ref} className={`money tabular-nums ${className}`}>{formatted}</span>;
+  const display = maskAmount(formatted, privacyMode);
+  const ref = useMoneyChars<HTMLSpanElement>(display);
+  return (
+    <span
+      ref={ref}
+      className={`money tabular-nums ${className}`}
+      aria-label={privacyMode ? t('privacyModeHide') : undefined}
+    >
+      {display}
+    </span>
+  );
 }
 
 export function EmptyState({ title, subtitle, hint, action }: { title: string; subtitle: string; hint?: string; action?: ReactNode }) {

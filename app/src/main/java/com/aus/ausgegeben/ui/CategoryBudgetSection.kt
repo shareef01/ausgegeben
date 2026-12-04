@@ -102,7 +102,7 @@ fun CategoryBudgetManager(repository: AppRepository, uid: String, currency: Stri
         ) {
             Column {
                 Text(
-                    text = stringResource(R.string.category_budget_allocated).uppercase(),
+                    text = stringResource(R.string.category_budget_allocated),
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = readableSecondaryColor()
                 )
@@ -115,7 +115,7 @@ fun CategoryBudgetManager(repository: AppRepository, uid: String, currency: Stri
             allocation.unallocated?.let { unallocated ->
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = stringResource(R.string.category_budget_unallocated).uppercase(),
+                        text = stringResource(R.string.category_budget_unallocated),
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = readableSecondaryColor()
                     )
@@ -236,13 +236,25 @@ fun CategoryBudgetManager(repository: AppRepository, uid: String, currency: Stri
 
     selected?.let { cat ->
         var confirmRemoval by remember(cat.id) { mutableStateOf(false) }
+        var amountTouched by remember(cat.id) { mutableStateOf(false) }
+        var thresholdTouched by remember(cat.id) { mutableStateOf(false) }
         val parsed = CompositeRecordFilter(minInput = amount).bounds()?.first?.div(100.0)
+        val amountValid = parsed != null && parsed > 0 && parsed < 1e9
         val percent = threshold.toIntOrNull()
-        val valid = parsed != null && parsed > 0 && parsed < 1e9 && percent != null && percent in 1..100 && Regex("[0-9]+").matches(threshold)
-        ModalBottomSheet(onDismissRequest = { if (!saving) selected = null }) {
+        val thresholdValid = percent != null && percent in 1..100 && Regex("[0-9]+").matches(threshold)
+        val valid = amountValid && thresholdValid
+        ModalBottomSheet(
+            onDismissRequest = { if (!saving) selected = null },
+            containerColor = appSheetContainerColor(),
+            scrimColor = appSheetScrimColor(),
+            dragHandle = { AppSheetDragHandle() },
+            shape = AppSheetShape,
+        ) {
             Column(
                 Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
                     .verticalScroll(rememberScrollState())
                     .padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -272,27 +284,29 @@ fun CategoryBudgetManager(repository: AppRepository, uid: String, currency: Stri
                 }
                 OutlinedTextField(
                     value = amount,
-                    onValueChange = { amount = it },
+                    onValueChange = { amount = it; amountTouched = true },
                     label = { Text(stringResource(R.string.category_budget_limit)) },
-                    isError = !valid,
+                    isError = amountTouched && !amountValid,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = threshold,
-                    onValueChange = { threshold = it },
+                    onValueChange = { threshold = it; thresholdTouched = true },
                     label = { Text(stringResource(R.string.category_budget_threshold)) },
-                    isError = !valid,
+                    isError = thresholdTouched && !thresholdValid,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth()
                 )
-                if (!valid) Text(stringResource(R.string.category_budget_invalid), color = financeExpenseTextColor(), style = MaterialTheme.typography.bodySmall)
+                if ((amountTouched && !amountValid) || (thresholdTouched && !thresholdValid)) {
+                    Text(stringResource(R.string.category_budget_invalid), color = financeExpenseTextColor(), style = MaterialTheme.typography.bodySmall)
+                }
                 if (failed) Text(stringResource(R.string.category_budget_conflict), color = financeExpenseTextColor(), style = MaterialTheme.typography.bodySmall)
                 AppButton(
                     onClick = { save(false) },
                     enabled = valid && !saving,
                     containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    contentColor = contrastColorOn(MaterialTheme.colorScheme.primary),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                 ) {
                     Text(stringResource(R.string.action_save))
@@ -348,8 +362,10 @@ fun CategoryBudgetProgressSection(
     progress: List<CategoryBudgetProgress>,
     incomplete: Boolean,
     currency: String,
+    privacyMode: Boolean = false,
     onManage: () -> Unit = {}
 ) {
+    fun fmt(v: Double) = if (privacyMode) "•••••" else CurrencyUtils.formatAmount(v, currency)
     if (progress.isEmpty()) {
         Box(
             modifier = Modifier
@@ -465,56 +481,58 @@ fun CategoryBudgetProgressSection(
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
+                    NameAmountLayout(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .background(catColor.copy(alpha = 0.15f)),
-                                contentAlignment = Alignment.Center
+                        name = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Icon(
-                                    imageVector = iconForCategory(p.category.iconName, p.category.name),
-                                    contentDescription = null,
-                                    tint = catColor,
-                                    modifier = Modifier.size(16.dp)
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(CircleShape)
+                                        .background(catColor.copy(alpha = 0.15f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = iconForCategory(p.category.iconName, p.category.name),
+                                        contentDescription = null,
+                                        tint = catColor,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                Text(
+                                    text = p.category.name,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
-                            Text(
-                                text = p.category.name,
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-
-                        Column(
-                            horizontalAlignment = Alignment.End,
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = stringResource(
-                                    if (p.upcoming > 0) R.string.category_budget_anticipated
-                                    else R.string.category_budget_spent
-                                ),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = readableSecondaryColor(),
-                            )
-                            Text(
-                                text = CurrencyUtils.formatAmount(p.spent, currency) + " / " +
-                                    CurrencyUtils.formatAmount(p.budget.monthlyLimit, currency),
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                    }
+                        },
+                        amount = {
+                            Column(
+                                horizontalAlignment = Alignment.End,
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(
+                                        if (p.upcoming > 0) R.string.category_budget_anticipated
+                                        else R.string.category_budget_spent
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = readableSecondaryColor(),
+                                )
+                                Text(
+                                    text = fmt(p.spent) + " / " + fmt(p.budget.monthlyLimit),
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        },
+                    )
 
                     LinearProgressIndicator(
                         progress = { (p.percent / 100).toFloat().coerceIn(0f, 1f) },
@@ -533,10 +551,10 @@ fun CategoryBudgetProgressSection(
                         // spent from future-dated, committed rows.
                         Text(
                             text = stringResource(R.string.category_budget_spent_to_date) + ": " +
-                                CurrencyUtils.formatAmount(p.spentToDate, currency) + " · " +
+                                fmt(p.spentToDate) + " · " +
                                 stringResource(R.string.category_budget_upcoming) + ": " +
-                                CurrencyUtils.formatAmount(p.upcoming, currency),
-                            style = MaterialTheme.typography.labelSmall,
+                                fmt(p.upcoming),
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                             color = readableSecondaryColor()
                         )
                     }
@@ -569,7 +587,7 @@ fun CategoryBudgetProgressSection(
                                         p.overspent > 0 -> R.string.category_budget_overspent
                                         else -> R.string.category_budget_remaining
                                     }
-                                ) + ": " + CurrencyUtils.formatAmount(if (p.overspent > 0) p.overspent else p.remaining, currency),
+                                ) + ": " + fmt(if (p.overspent > 0) p.overspent else p.remaining),
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = when (categoryBudgetAmountTone(p.state)) {
                                     CategoryBudgetAmountTone.Expense -> financeExpenseTextColor()
