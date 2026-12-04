@@ -992,32 +992,36 @@ private fun ObsidianNumpadContainer(
             if (!isGerman) {
                 Text(
                     text = symbol,
-                    style = MaterialTheme.typography.titleLarge.copy(
+                    style = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.SemiBold,
                         color = amountColor.copy(alpha = 0.72f),
                     ),
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier.padding(end = 6.dp)
                 )
             }
             // maxLines = 1 with no room to shrink clipped "1104064,70" to "110406" on a
-            // narrow phone: the amount being entered must always show every digit.
+            // narrow phone: the amount being entered must always show every digit even at 2x font scale.
             AutoScalingText(
                 text = amountText,
                 style = MaterialTheme.typography.displayLarge.copy(
                     fontWeight = FontWeight.Bold,
                     fontFeatureSettings = "tnum"
                 ),
-                minFontSize = 24.sp,
+                minFontSize = 12.sp,
                 color = amountColor,
                 modifier = Modifier.weight(1f, fill = false),
             )
             if (isGerman) {
                 Text(
                     text = symbol,
-                    style = MaterialTheme.typography.titleLarge.copy(
+                    style = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.SemiBold,
                         color = amountColor.copy(alpha = 0.72f),
                     ),
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier.padding(start = 6.dp)
                 )
             }

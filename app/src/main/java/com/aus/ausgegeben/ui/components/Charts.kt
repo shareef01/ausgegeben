@@ -7,6 +7,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -224,23 +226,28 @@ fun IncomeExpenseOverviewChart(
                         else -> onBackground
                     }
                 )
-                Text(
+                AutoScalingText(
                     text = stringResource(if (disclosure.netIsAnticipated) R.string.summary_anticipated_net else R.string.chart_net_label),
                     style = MaterialTheme.typography.labelSmall,
+                    minFontSize = 8.sp,
                     color = onSurfaceVariant,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(top = 2.dp)
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
                 )
-                if (savingsRate != null) {
-                    Text(
-                        text = stringResource(R.string.insights_savings_rate, savingsRate),
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        color = onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
-                }
             }
+        }
+
+        if (savingsRate != null) {
+            Text(
+                text = stringResource(R.string.insights_savings_rate, savingsRate),
+                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                color = onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = AppSpacing.md)
+                    .padding(bottom = AppSpacing.sm),
+            )
         }
 
         Row(
@@ -555,6 +562,7 @@ private const val CASHFLOW_TOP_HEADROOM = 0.20f
 
 private enum class CashFlowSeriesMode { BOTH, EXPENSE, INCOME }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CashFlowChart(
     trend: List<CashFlowPoint>,
@@ -610,12 +618,13 @@ fun CashFlowChart(
     val strokePx = 2.75.dp
 
     Column(modifier = modifier.fillMaxWidth()) {
-        Row(
+        FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = AppSpacing.xs)
                 .padding(bottom = AppSpacing.xs),
             horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.xxs),
         ) {
             listOf(
                 CashFlowSeriesMode.BOTH to R.string.chart_series_both,

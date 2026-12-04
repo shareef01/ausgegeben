@@ -30,6 +30,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.Hyphens
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -153,6 +154,7 @@ fun SignatureText(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ScreenTitle(
     title: String,
@@ -167,15 +169,15 @@ fun ScreenTitle(
             .padding(top = 16.dp, bottom = AppSpacing.md),
     ) {
         if (action != null) {
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top,
+                verticalArrangement = Arrangement.spacedBy(AppSpacing.xs),
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.padding(end = 12.dp)) {
                     TitleAndSubtitle(title = title, subtitle = subtitle)
                 }
-                Spacer(Modifier.width(12.dp))
                 action()
             }
         } else {
@@ -188,7 +190,10 @@ fun ScreenTitle(
 private fun TitleAndSubtitle(title: String, subtitle: String?) {
     Text(
         text = title,
-        style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+        style = MaterialTheme.typography.headlineMedium.copy(
+            fontWeight = FontWeight.Bold,
+            hyphens = Hyphens.Auto,
+        ),
         color = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier.semantics { heading() },
     )

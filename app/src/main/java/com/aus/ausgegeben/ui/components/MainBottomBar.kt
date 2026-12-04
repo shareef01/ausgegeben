@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -129,7 +130,7 @@ fun MainBottomBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(MainBottomBarHeight)
+            .heightIn(min = MainBottomBarHeight)
             .background(MaterialTheme.colorScheme.background)
             .selectableGroup()
             .padding(horizontal = AppSpacing.md, vertical = AppSpacing.xs),
@@ -141,7 +142,7 @@ fun MainBottomBar(
                 destination = destination,
                 selected = destination.isSelected(currentRoute),
                 onClick = { onNavigate(destination.route) },
-                modifier = Modifier.weight(1f).height(58.dp),
+                modifier = Modifier.weight(1f).heightIn(min = 56.dp),
             )
         }
     }
@@ -193,7 +194,7 @@ fun MainNavigationRail(
                 destination = destination,
                 selected = destination.isSelected(currentRoute),
                 onClick = { onNavigate(destination.route) },
-                modifier = Modifier.fillMaxWidth().height(60.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
             )
         }
     }
@@ -263,6 +264,7 @@ private fun MainBottomBarItem(
             ),
             color = contentColor,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis,
         )
     }

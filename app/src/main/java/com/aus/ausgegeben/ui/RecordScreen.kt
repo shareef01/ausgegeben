@@ -251,15 +251,20 @@ fun RecordScreen(
                                 ) {
                                     Text(
                                         text = label,
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            hyphens = androidx.compose.ui.text.style.Hyphens.Auto,
+                                        ),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         textAlign = TextAlign.Center,
                                     )
-                                    Text(
+                                    AutoScalingText(
                                         text = "$amtStr · $sharePct%",
                                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        minFontSize = 9.sp,
                                         color = readableSecondaryColor(),
                                         textAlign = TextAlign.Center,
+                                        modifier = Modifier.fillMaxWidth(),
                                     )
                                 }
                             }
