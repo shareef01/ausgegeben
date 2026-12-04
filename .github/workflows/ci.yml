@@ -225,6 +225,31 @@ jobs:
           disable-animations: true
           script: ./gradlew connectedProdDebugAndroidTest --no-daemon
 
+      - name: Print failed instrumentation test details
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          files = sorted(glob.glob('app/build/outputs/androidTest-results/connected/**/*.xml', recursive=True))
+          print(f'Found {len(files)} androidTest XML report(s)')
+          for path in files:
+              root = ET.parse(path).getroot()
+              for tc in root.findall('.//testcase'):
+                  fail = tc.find('failure')
+                  if fail is not None:
+                      print(f"=== FAILED: {tc.attrib.get('classname')}.{tc.attrib.get('name')} ===")
+                      print((fail.text or fail.attrib.get('message', '')).strip()[:2000])
+          PY
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: android-instrumentation-reports
+          path: |
+            app/build/reports/androidTests/
+            app/build/outputs/androidTest-results/
+          retention-days: 7
+
   web:
     runs-on: ubuntu-latest
     timeout-minutes: 15
