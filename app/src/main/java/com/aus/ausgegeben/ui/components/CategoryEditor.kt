@@ -13,6 +13,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -23,13 +25,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.aus.ausgegeben.R
 import com.aus.ausgegeben.data.AppRepository
@@ -116,19 +122,20 @@ fun CategoryEditorSheet(
     val previewNamePlaceholder = stringResource(R.string.category_preview_name)
     val typeSegmentLabels = TransactionType.entries.map { it.label() }
 
+    val focusManager = LocalFocusManager.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = appSheetContainerColor(),
         scrimColor = appSheetScrimColor(),
+        contentWindowInsets = { appSheetWindowInsets() },
         dragHandle = { AppSheetDragHandle() },
         shape = AppSheetShape,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
+                .sheetImeAndNavBarPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = AppSpacing.base)
                 .padding(bottom = AppSpacing.lg)
@@ -159,13 +166,15 @@ fun CategoryEditorSheet(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(AppRadius.interactive))
                     .appGlassCard(shape = RoundedCornerShape(AppRadius.interactive))
                     .then(
                         if (isNameInvalid) Modifier.border(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.7f), RoundedCornerShape(AppRadius.interactive))
                         else Modifier
                     )
-                    .padding(horizontal = AppSpacing.md, vertical = AppSpacing.sm)
+                    .padding(horizontal = AppSpacing.md, vertical = AppSpacing.sm),
+                contentAlignment = Alignment.CenterStart,
             ) {
                 BasicTextField(
                     value = name,
@@ -175,6 +184,13 @@ fun CategoryEditorSheet(
                     ),
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Sentences,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = { focusManager.clearFocus() }
+                    ),
                     modifier = Modifier.fillMaxWidth(),
                     decorationBox = { inner ->
                         if (name.isEmpty()) {
@@ -472,15 +488,16 @@ fun CategoryManageSheet(
         sheetState = sheetState,
         containerColor = appSheetContainerColor(),
         scrimColor = appSheetScrimColor(),
+        contentWindowInsets = { appSheetWindowInsets() },
         dragHandle = { AppSheetDragHandle() },
         shape = AppSheetShape,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
+                .sheetImeAndNavBarPadding()
                 .padding(horizontal = AppSpacing.base)
-                .padding(bottom = AppSpacing.xl)
+                .padding(bottom = AppSpacing.lg)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -615,61 +632,75 @@ private fun CategoryManageRow(
     onMoveDown: () -> Unit
 ) {
     val categoryColor = colorIntToCompose(category.colorInt)
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(AppRadius.interactive))
             .appGlassCard(shape = RoundedCornerShape(AppRadius.interactive))
             .clickable(onClick = onEdit)
-            .padding(start = AppSpacing.sm, end = AppSpacing.xxs, top = AppSpacing.xs, bottom = AppSpacing.xs),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(start = AppSpacing.sm, end = AppSpacing.xxs, top = AppSpacing.sm, bottom = AppSpacing.xxs),
     ) {
-        Box(
+        Row(
             modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(categoryColor),
-            contentAlignment = Alignment.Center
+                .fillMaxWidth()
+                .padding(end = AppSpacing.xs),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm),
         ) {
-            Icon(
-                iconForCategory(category),
-                contentDescription = null,
-                tint = iconTintOnCategoryFill(categoryColor),
-                modifier = Modifier.size(AppIconSize.md)
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(categoryColor),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    iconForCategory(category),
+                    contentDescription = null,
+                    tint = iconTintOnCategoryFill(categoryColor),
+                    modifier = Modifier.size(AppIconSize.sm)
+                )
+            }
+            Text(
+                text = category.name,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
         }
-        Spacer(modifier = Modifier.width(AppSpacing.sm))
-        Text(
-            text = category.name,
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.weight(1f)
-        )
-        AppIconButton(
-            onClick = onMoveUp,
-            enabled = canMoveUp,
-            icon = Icons.Rounded.KeyboardArrowUp,
-            contentDescription = "${stringResource(R.string.category_move_up)}: ${category.name}",
-            tint = readableSecondaryColor(),
-        )
-        AppIconButton(
-            onClick = onMoveDown,
-            enabled = canMoveDown,
-            icon = Icons.Rounded.KeyboardArrowDown,
-            contentDescription = "${stringResource(R.string.category_move_down)}: ${category.name}",
-            tint = readableSecondaryColor(),
-        )
-        AppIconButton(
-            onClick = onEdit,
-            icon = Icons.Rounded.Edit,
-            contentDescription = "${stringResource(R.string.category_edit)}: ${category.name}",
-            tint = MaterialTheme.colorScheme.primary,
-        )
-        AppIconButton(
-            onClick = onDelete,
-            icon = Icons.Rounded.Delete,
-            contentDescription = "${stringResource(R.string.action_delete)}: ${category.name}",
-            tint = financeExpenseTextColor(),
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AppIconButton(
+                onClick = onMoveUp,
+                enabled = canMoveUp,
+                icon = Icons.Rounded.KeyboardArrowUp,
+                contentDescription = "${stringResource(R.string.category_move_up)}: ${category.name}",
+                tint = readableSecondaryColor(),
+            )
+            AppIconButton(
+                onClick = onMoveDown,
+                enabled = canMoveDown,
+                icon = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = "${stringResource(R.string.category_move_down)}: ${category.name}",
+                tint = readableSecondaryColor(),
+            )
+            AppIconButton(
+                onClick = onEdit,
+                icon = Icons.Rounded.Edit,
+                contentDescription = "${stringResource(R.string.category_edit)}: ${category.name}",
+                tint = MaterialTheme.colorScheme.primary,
+            )
+            AppIconButton(
+                onClick = onDelete,
+                icon = Icons.Rounded.Delete,
+                contentDescription = "${stringResource(R.string.action_delete)}: ${category.name}",
+                tint = financeExpenseTextColor(),
+            )
+        }
     }
 }

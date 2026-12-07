@@ -39,7 +39,7 @@ fun SettingsManagementSection(
                     subtitle = stringResource(R.string.settings_categories_subtitle),
                     onClick = onNavigateToCategories,
                 )
-                IosSeparator(insetStart = 56.dp)
+                IosSeparator(insetStart = AppLayoutTokens.settingsDividerInset)
                 SettingsActionRow(
                     icon = Icons.Rounded.Repeat,
                     tint = MaterialTheme.colorScheme.primary,
@@ -47,7 +47,7 @@ fun SettingsManagementSection(
                     subtitle = stringResource(R.string.recurring_contract),
                     onClick = onOpenRecurring,
                 )
-                IosSeparator(insetStart = 56.dp)
+                IosSeparator(insetStart = AppLayoutTokens.settingsDividerInset)
                 SettingsActionRow(
                     icon = Icons.Rounded.FileDownload,
                     tint = settingsIconTintMuted(),
@@ -55,7 +55,7 @@ fun SettingsManagementSection(
                     subtitle = stringResource(R.string.settings_export_subtitle),
                     onClick = onExportCsv,
                 )
-                IosSeparator(insetStart = 56.dp)
+                IosSeparator(insetStart = AppLayoutTokens.settingsDividerInset)
                 SettingsActionRow(
                     icon = Icons.Rounded.Backup,
                     tint = settingsIconTintMuted(),
@@ -63,7 +63,7 @@ fun SettingsManagementSection(
                     subtitle = stringResource(R.string.settings_export_backup_subtitle),
                     onClick = onExportBackup,
                 )
-                IosSeparator(insetStart = 56.dp)
+                IosSeparator(insetStart = AppLayoutTokens.settingsDividerInset)
                 SettingsActionRow(
                     icon = Icons.Rounded.Restore,
                     tint = settingsIconTintMuted(),
@@ -71,7 +71,7 @@ fun SettingsManagementSection(
                     subtitle = stringResource(R.string.settings_restore_backup_subtitle),
                     onClick = onRestoreBackup,
                 )
-                IosSeparator(insetStart = 56.dp)
+                IosSeparator(insetStart = AppLayoutTokens.settingsDividerInset)
                 SettingsActionRow(
                     icon = Icons.Rounded.SwapHoriz,
                     tint = settingsDestructiveColor(),

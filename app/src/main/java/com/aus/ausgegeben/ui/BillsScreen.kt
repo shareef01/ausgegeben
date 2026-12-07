@@ -183,9 +183,7 @@ fun BillsScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = AppSpacing.md, vertical = AppSpacing.xs)
-                                .appGlassCard(shape = RoundedCornerShape(AppRadius.card))
-                                .padding(vertical = 4.dp),
+                                .padding(horizontal = AppSpacing.md, vertical = AppSpacing.xs),
                         ) {
                             AnalyticsPeriodPicker(
                                 options = periodOptions,
@@ -684,6 +682,7 @@ private fun CashFlowCard(
                     Text(
                         text = stringResource(R.string.chart_cash_flow_title),
                         style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
                         text = stringResource(
@@ -774,6 +773,7 @@ private fun CategoryAnalyticsIsland(
             MoneyText(
                 text = if (privacyMode) "•••••" else CurrencyUtils.formatAmount(total, currencyCode),
                 size = MoneySize.Body,
+                color = MaterialTheme.colorScheme.onSurface,
             )
 
             Column {
@@ -1251,6 +1251,7 @@ private fun CategoryMoversCard(
                             Text(
                                 text = mover.categoryName,
                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )

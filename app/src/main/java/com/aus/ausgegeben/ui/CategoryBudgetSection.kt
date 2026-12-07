@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -14,11 +15,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -243,21 +247,25 @@ fun CategoryBudgetManager(repository: AppRepository, uid: String, currency: Stri
         val percent = threshold.toIntOrNull()
         val thresholdValid = percent != null && percent in 1..100 && Regex("[0-9]+").matches(threshold)
         val valid = amountValid && thresholdValid
+        val catSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val catFocusManager = LocalFocusManager.current
         ModalBottomSheet(
             onDismissRequest = { if (!saving) selected = null },
+            sheetState = catSheetState,
             containerColor = appSheetContainerColor(),
             scrimColor = appSheetScrimColor(),
+            contentWindowInsets = { appSheetWindowInsets() },
             dragHandle = { AppSheetDragHandle() },
             shape = AppSheetShape,
         ) {
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .imePadding()
+                    .sheetImeAndNavBarPadding()
                     .verticalScroll(rememberScrollState())
-                    .padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .padding(horizontal = AppSpacing.base)
+                    .padding(bottom = AppSpacing.lg),
+                verticalArrangement = Arrangement.spacedBy(AppSpacing.md)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -287,7 +295,16 @@ fun CategoryBudgetManager(repository: AppRepository, uid: String, currency: Stri
                     onValueChange = { amount = it; amountTouched = true },
                     label = { Text(stringResource(R.string.category_budget_limit)) },
                     isError = amountTouched && !amountValid,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    colors = appTextFieldColors(),
+                    shape = RoundedCornerShape(AppRadius.interactive),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Decimal,
+                        imeAction = ImeAction.Next,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onNext = { catFocusManager.moveFocus(FocusDirection.Down) },
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
@@ -295,7 +312,19 @@ fun CategoryBudgetManager(repository: AppRepository, uid: String, currency: Stri
                     onValueChange = { threshold = it; thresholdTouched = true },
                     label = { Text(stringResource(R.string.category_budget_threshold)) },
                     isError = thresholdTouched && !thresholdValid,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    colors = appTextFieldColors(),
+                    shape = RoundedCornerShape(AppRadius.interactive),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            catFocusManager.clearFocus()
+                            if (valid && !saving) save(false)
+                        },
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 )
                 if ((amountTouched && !amountValid) || (thresholdTouched && !thresholdValid)) {

@@ -50,7 +50,7 @@ fun SettingsAboutSection(
                         }
                     },
                 )
-                IosSeparator(insetStart = 56.dp)
+                IosSeparator(insetStart = AppLayoutTokens.settingsDividerInset)
                 SettingsInfoRow(
                     icon = Icons.Rounded.Info,
                     tint = settingsIconTintMuted(),

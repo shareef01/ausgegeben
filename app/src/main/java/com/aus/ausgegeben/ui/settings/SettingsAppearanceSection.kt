@@ -46,7 +46,7 @@ fun SettingsAppearanceSection(
                     subtitle = themeMode.label(),
                     onClick = onShowThemeSheet,
                 )
-                IosSeparator(insetStart = 56.dp)
+                IosSeparator(insetStart = AppLayoutTokens.settingsDividerInset)
                 SettingsSwitchRow(
                     icon = Icons.Rounded.Contrast,
                     tint = settingsIconTintAccent(),
@@ -55,7 +55,7 @@ fun SettingsAppearanceSection(
                     checked = highContrast,
                     onCheckedChange = onHighContrastChange,
                 )
-                IosSeparator(insetStart = 56.dp)
+                IosSeparator(insetStart = AppLayoutTokens.settingsDividerInset)
                 SettingsSwitchRow(
                     icon = Icons.Rounded.VisibilityOff,
                     tint = settingsIconTintAccent(),
@@ -64,7 +64,7 @@ fun SettingsAppearanceSection(
                     checked = privacyMode,
                     onCheckedChange = onPrivacyModeChange,
                 )
-                IosSeparator(insetStart = 56.dp)
+                IosSeparator(insetStart = AppLayoutTokens.settingsDividerInset)
                 SettingsActionRow(
                     icon = Icons.Rounded.Language,
                     tint = settingsIconTintAccent(),
@@ -72,7 +72,7 @@ fun SettingsAppearanceSection(
                     subtitle = if (language == "de") stringResource(R.string.lang_german) else stringResource(R.string.lang_english),
                     onClick = onShowLanguageSheet,
                 )
-                IosSeparator(insetStart = 56.dp)
+                IosSeparator(insetStart = AppLayoutTokens.settingsDividerInset)
                 SettingsActionRow(
                     icon = Icons.Rounded.Payments,
                     tint = settingsIconTintAccent(),

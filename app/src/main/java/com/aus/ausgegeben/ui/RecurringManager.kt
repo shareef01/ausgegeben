@@ -20,8 +20,13 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -80,21 +85,24 @@ fun RecurringManagerSheet(
     val rows = if (snapshot.owner == owner) snapshot.rows else emptyList()
 
     if (isOpen && owner != null) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { if (!busy) onDismissRequest() },
+            sheetState = sheetState,
             containerColor = appSheetContainerColor(),
             scrimColor = appSheetScrimColor(),
+            contentWindowInsets = { appSheetWindowInsets() },
             dragHandle = { AppSheetDragHandle() },
             shape = AppSheetShape,
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .imePadding()
+                    .sheetImeAndNavBarPadding()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                    .padding(horizontal = AppSpacing.base)
+                    .padding(bottom = AppSpacing.lg),
+                verticalArrangement = Arrangement.spacedBy(AppSpacing.md),
             ) {
                 com.aus.ausgegeben.ui.components.RecurringIssuesBanner(issueState)
                 // Header
@@ -386,7 +394,8 @@ fun RecurringManagerSheet(
         var startDate by remember(d.id) { mutableStateOf(d.startDate) }
         var endDate by remember(d.id) { mutableStateOf(d.endDate ?: "") }
 
-        AlertDialog(
+        val editorFocusManager = LocalFocusManager.current
+        AppAlertDialog(
             onDismissRequest = { if (!busy) draft = null },
             title = {
                 Text(
@@ -399,7 +408,7 @@ fun RecurringManagerSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(AppSpacing.sm),
                 ) {
                     OutlinedTextField(
                         value = amount,
@@ -407,7 +416,15 @@ fun RecurringManagerSheet(
                         label = { Text(stringResource(R.string.recurring_amount)) },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        colors = appTextFieldColors(),
+                        shape = RoundedCornerShape(AppRadius.interactive),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Decimal,
+                            imeAction = ImeAction.Next,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onNext = { editorFocusManager.moveFocus(FocusDirection.Down) },
+                        ),
                     )
                     Choice(
                         label = stringResource(R.string.recurring_type),
@@ -431,6 +448,15 @@ fun RecurringManagerSheet(
                         value = note,
                         onValueChange = { note = it.take(2000); draft = d.copy(note = it.take(2000)) },
                         label = { Text(stringResource(R.string.recurring_note)) },
+                        colors = appTextFieldColors(),
+                        shape = RoundedCornerShape(AppRadius.interactive),
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Sentences,
+                            imeAction = ImeAction.Next,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onNext = { editorFocusManager.moveFocus(FocusDirection.Down) },
+                        ),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
@@ -438,7 +464,15 @@ fun RecurringManagerSheet(
                         onValueChange = { interval = it; localError = false },
                         label = { Text(stringResource(R.string.recurring_every)) },
                         singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        colors = appTextFieldColors(),
+                        shape = RoundedCornerShape(AppRadius.interactive),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                            imeAction = ImeAction.Next,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onNext = { editorFocusManager.moveFocus(FocusDirection.Down) },
+                        ),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Choice(
@@ -454,6 +488,12 @@ fun RecurringManagerSheet(
                         label = { Text(stringResource(R.string.recurring_starts)) },
                         placeholder = { Text("YYYY-MM-DD") },
                         singleLine = true,
+                        colors = appTextFieldColors(),
+                        shape = RoundedCornerShape(AppRadius.interactive),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                        keyboardActions = KeyboardActions(
+                            onNext = { editorFocusManager.moveFocus(FocusDirection.Down) },
+                        ),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
@@ -462,6 +502,12 @@ fun RecurringManagerSheet(
                         label = { Text(stringResource(R.string.recurring_ends)) },
                         placeholder = { Text("YYYY-MM-DD") },
                         singleLine = true,
+                        colors = appTextFieldColors(),
+                        shape = RoundedCornerShape(AppRadius.interactive),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(
+                            onDone = { editorFocusManager.clearFocus() },
+                        ),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     if (localError) {
@@ -501,9 +547,12 @@ fun RecurringManagerSheet(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { draft = null }, enabled = !busy) {
-                    Text(stringResource(R.string.action_cancel))
-                }
+                AppTextButton(
+                    onClick = { draft = null },
+                    text = stringResource(R.string.action_cancel),
+                    enabled = !busy,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                )
             },
         )
     }

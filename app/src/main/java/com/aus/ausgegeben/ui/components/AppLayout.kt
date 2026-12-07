@@ -3,13 +3,34 @@ package com.aus.ausgegeben.ui.components
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.aus.ausgegeben.ui.theme.AppLayoutTokens
+
+/**
+ * Top-only window insets for `ModalBottomSheet`: keeps full-height sheets clear of the
+ * status bar and display cutout while leaving bottom navigation-bar + IME insets to
+ * [sheetImeAndNavBarPadding] so they are never double-counted.
+ */
+@Composable
+fun appSheetWindowInsets(): WindowInsets = WindowInsets.statusBars
+
+/**
+ * Single inset owner for modal bottom sheets: pads for the navigation bar at rest and
+ * smoothly tracks the IME when the keyboard opens, without double-counting the navigation bar.
+ * Pair with `contentWindowInsets = { appSheetWindowInsets() }` on `ModalBottomSheet`.
+ */
+@Composable
+fun Modifier.sheetImeAndNavBarPadding(): Modifier =
+    windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
 
 @Composable
 fun isWideScreen(): Boolean {

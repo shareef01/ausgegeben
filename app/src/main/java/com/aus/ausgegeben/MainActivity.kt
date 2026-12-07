@@ -311,6 +311,7 @@ fun MainApp(
         }
         Scaffold(
             containerColor = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onBackground,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             snackbarHost = {
                 SnackbarHost(
@@ -380,6 +381,7 @@ fun MainApp(
                             end = innerPadding.calculateEndPadding(layoutDirection),
                             bottom = innerPadding.calculateBottomPadding()
                         )
+                        .consumeWindowInsets(innerPadding)
                 ) {
                     // Offline / cloud-sync-error banner — same SyncErrorBanner used in Settings,
                     // so there's one visual treatment for "something's wrong with sync" everywhere.

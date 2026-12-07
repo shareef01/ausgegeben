@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,6 +28,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.Layout
@@ -141,9 +143,25 @@ fun RecordScreen(
 
     val haptics = rememberAppHaptics()
     val isWide = isWideScreen()
-    
+    val listState = rememberLazyListState()
+    val hasBudgetBar = uiState.toolbar.listPeriod == RecordListPeriod.THIS_MONTH.key && uiState.data.monthlyBudget != null
+    val toolbarItemIndex = if (hasBudgetBar) 3 else 2
+
     var isSearchExpanded by rememberSaveable { mutableStateOf(false) }
     var showFilters by rememberSaveable { mutableStateOf(false) }
+    var scrolledForSearch by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isSearchExpanded) {
+        if (isSearchExpanded) {
+            scrolledForSearch = true
+            listState.animateScrollToItem(toolbarItemIndex)
+        } else if (scrolledForSearch) {
+            scrolledForSearch = false
+            if (listState.firstVisibleItemIndex <= toolbarItemIndex) {
+                listState.animateScrollToItem(0)
+            }
+        }
+    }
 
     // Pillar 1: Ambient Aurora Wrap
     Box(modifier = modifier.fillMaxSize().background(AppAurora.background())) {
@@ -157,9 +175,11 @@ fun RecordScreen(
             contentAlignment = Alignment.TopCenter
         ) {
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxHeight()
-                    .widthIn(max = 800.dp),
+                    .widthIn(max = 800.dp)
+                    .imePadding(),
                 contentPadding = recordListBottomPadding()
             ) {
                 item(key = "title") {
@@ -332,12 +352,19 @@ fun RecordScreen(
 
                 if (uiState.dataTruncated && !uiState.isLoading) {
                     item(key = "truncated") {
-                        // No explicit color fell back to black (no Surface here): invisible on dark themes.
-                        Text(
-                            stringResource(R.string.record_cache_incomplete),
-                            color = readableSecondaryColor(),
-                            modifier = Modifier.padding(16.dp),
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = AppSpacing.md, vertical = AppSpacing.xs)
+                                .appGlassCard(shape = RoundedCornerShape(AppRadius.interactive)),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.record_cache_incomplete),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = readableSecondaryColor(),
+                                modifier = Modifier.padding(horizontal = AppSpacing.sm, vertical = AppSpacing.xs),
+                            )
+                        }
                     }
                 }
 
@@ -514,10 +541,14 @@ fun RecordScreen(
     }
 
     if (showFilters) {
+        val filterSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val filterFocusManager = LocalFocusManager.current
         ModalBottomSheet(
             onDismissRequest = { showFilters = false },
+            sheetState = filterSheetState,
             containerColor = appSheetContainerColor(),
             scrimColor = appSheetScrimColor(),
+            contentWindowInsets = { appSheetWindowInsets() },
             shape = AppSheetShape,
             dragHandle = { AppSheetDragHandle() },
         ) {
@@ -531,10 +562,9 @@ fun RecordScreen(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .imePadding()
-                    .padding(horizontal = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .sheetImeAndNavBarPadding()
+                    .padding(horizontal = AppSpacing.base),
+                verticalArrangement = Arrangement.spacedBy(AppSpacing.sm),
             ) {
                 item(key = "filter-header") {
                     Row(
@@ -542,10 +572,16 @@ fun RecordScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(stringResource(R.string.record_filters), style = MaterialTheme.typography.titleLarge)
-                        TextButton(onClick = viewModel::clearFilters) {
-                            Text(stringResource(R.string.record_clear_filters))
-                        }
+                        Text(
+                            text = stringResource(R.string.record_filters),
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        AppTextButton(
+                            onClick = viewModel::clearFilters,
+                            text = stringResource(R.string.record_clear_filters),
+                            contentColor = MaterialTheme.colorScheme.primary,
+                        )
                     }
                 }
                 if (eligibleCats.isNotEmpty()) {
@@ -576,7 +612,14 @@ fun RecordScreen(
                         singleLine = true,
                         isError = filter.bounds() == null,
                         colors = appTextFieldColors(),
-                        keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal, imeAction = ImeAction.Next),
+                        shape = RoundedCornerShape(AppRadius.interactive),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal,
+                            imeAction = ImeAction.Next,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onNext = { filterFocusManager.moveFocus(FocusDirection.Down) },
+                        ),
                     )
                 }
                 item(key = "filter-max") {
@@ -588,7 +631,14 @@ fun RecordScreen(
                         singleLine = true,
                         isError = filter.bounds() == null,
                         colors = appTextFieldColors(),
-                        keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal, imeAction = ImeAction.Done),
+                        shape = RoundedCornerShape(AppRadius.interactive),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal,
+                            imeAction = ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = { filterFocusManager.clearFocus() },
+                        ),
                     )
                 }
                 if (filter.bounds() == null) {
@@ -719,13 +769,12 @@ private fun RecordListToolbar(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = AppSpacing.md)
-            .padding(bottom = AppSpacing.xxs)
+            .padding(horizontal = AppSpacing.md, vertical = AppSpacing.xs)
             .appGlassCard(RoundedCornerShape(AppRadius.card))
-            .padding(horizontal = AppSpacing.xs, vertical = AppSpacing.xxs),
+            .padding(AppSpacing.xs),
     ) {
         val actionSize = 48.dp
-        val gap = AppSpacing.xxs
+        val gap = AppSpacing.xs
         // The two action buttons can share the type row only if all its segments retain 48dp.
         val typeControlWidth = actionSize * typeFilterLabels.size + 4.dp
         val searchBesideTypes = maxWidth >= typeControlWidth + (actionSize + gap) * 2

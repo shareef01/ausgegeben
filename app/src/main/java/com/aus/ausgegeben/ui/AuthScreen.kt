@@ -47,6 +47,7 @@ import com.aus.ausgegeben.ui.components.AppTextButton
 import com.aus.ausgegeben.ui.theme.AppRadius
 import com.aus.ausgegeben.ui.theme.AppSpacing
 import com.aus.ausgegeben.ui.theme.appDividerColor
+import com.aus.ausgegeben.ui.theme.appTextFieldColors
 import com.aus.ausgegeben.ui.theme.financeExpenseTextColor
 
 @Composable
@@ -71,6 +72,7 @@ fun AuthScreen(
     ) {
         Scaffold(
             containerColor = Color.Transparent,
+            contentColor = colors.onBackground,
             topBar = {
                 AuthTopBar(onDismiss = onDismiss)
             }
@@ -79,6 +81,7 @@ fun AuthScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding)
                     .imePadding()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 24.dp, vertical = 16.dp),
@@ -388,13 +391,7 @@ private fun AuthTextField(
         singleLine = true,
         keyboardOptions = keyboardOptions,
         keyboardActions = keyboardActions,
-        shape = RoundedCornerShape(16.dp),
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = MaterialTheme.colorScheme.primary,
-            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-            focusedContainerColor = MaterialTheme.colorScheme.surface,
-            unfocusedContainerColor = Color.Transparent,
-            cursorColor = MaterialTheme.colorScheme.primary
-        )
+        shape = RoundedCornerShape(AppRadius.interactive),
+        colors = appTextFieldColors(),
     )
 }
