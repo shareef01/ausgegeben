@@ -3,6 +3,8 @@ package com.aus.ausgegeben.ui
 import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
@@ -17,6 +19,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -40,12 +44,16 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.Hyphens
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
@@ -227,6 +235,8 @@ fun AddTransactionScreen(
                 Scaffold(
                     modifier = if (isWide) Modifier.widthIn(max = 640.dp).fillMaxWidth() else Modifier.fillMaxSize(),
                     containerColor = Color.Transparent,
+                    contentColor = MaterialTheme.colorScheme.onBackground,
+                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
                     topBar = {
                         ObsidianTopBar(
                             isEditing = isEditing,
@@ -235,28 +245,35 @@ fun AddTransactionScreen(
                         )
                     }
                 ) { innerPadding ->
+                    val density = LocalDensity.current
+                    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+                    val formScrollState = rememberScrollState()
+
                     BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(innerPadding)
-                            .imePadding()
+                            .then(if (isImeVisible) Modifier.imePadding() else Modifier),
                     ) {
-                    // The keypad is pinned under a scrolling form. At large text or on a short
-                    // phone the keypad alone filled the screen and squeezed the form (type,
-                    // date, note, category) to nothing; then the whole sheet scrolls as one.
-                    val scrollTogether = maxHeight < 600.dp || LocalDensity.current.fontScale > 1.3f
-                    val sheetHeight = maxHeight
-                    Column(
-                        modifier = if (scrollTogether) {
-                            Modifier
-                                .fillMaxWidth()
-                                .verticalScroll(rememberScrollState())
-                                .heightIn(min = sheetHeight)
-                        } else {
-                            Modifier.fillMaxSize()
-                        },
-                        verticalArrangement = Arrangement.SpaceBetween,
-                    ) {
+                        // Track the stable non-IME viewport height so opening the soft keyboard
+                        // never tears down and rebuilds the scroll container mid-animation.
+                        var stableHeight by remember { mutableStateOf(maxHeight) }
+                        if (!isImeVisible) {
+                            stableHeight = maxHeight
+                        }
+                        val scrollTogether = !isImeVisible && (stableHeight < 600.dp || density.fontScale > 1.3f)
+
+                        Column(
+                            modifier = if (scrollTogether) {
+                                Modifier
+                                    .fillMaxWidth()
+                                    .verticalScroll(formScrollState)
+                                    .heightIn(min = maxHeight)
+                            } else {
+                                Modifier.fillMaxSize()
+                            },
+                            verticalArrangement = Arrangement.SpaceBetween,
+                        ) {
                         Column(
                             modifier = if (scrollTogether) {
                                 Modifier.fillMaxWidth()
@@ -264,7 +281,7 @@ fun AddTransactionScreen(
                                 Modifier
                                     .weight(1f)
                                     .fillMaxWidth()
-                                    .verticalScroll(rememberScrollState())
+                                    .verticalScroll(formScrollState)
                             }
                         ) {
                             IosSegmentedControl(
@@ -298,17 +315,17 @@ fun AddTransactionScreen(
                                         }
                                     }
                                 },
-                                modifier = Modifier.padding(horizontal = 16.dp),
+                                modifier = Modifier.padding(horizontal = AppSpacing.md),
                                 accent = typeAccent,
                             )
 
-                            Spacer(modifier = Modifier.height(16.dp))
+                            Spacer(modifier = Modifier.height(AppSpacing.sm))
 
                             if (!hasCategories) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(24.dp),
+                                        .padding(AppSpacing.lg),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     EmptyStateMessage(
@@ -343,7 +360,7 @@ fun AddTransactionScreen(
                                     }
                                 )
 
-                                Spacer(modifier = Modifier.height(16.dp))
+                                Spacer(modifier = Modifier.height(AppSpacing.sm))
 
                                 ObsidianFieldGroup {
                                     DatePickerRow(
@@ -361,41 +378,49 @@ fun AddTransactionScreen(
                                     )
                                 }
 
-                                Spacer(modifier = Modifier.height(24.dp))
+                                Spacer(modifier = Modifier.height(AppSpacing.sm))
                             }
                         }
 
-                        ObsidianNumpadContainer(
-                            amountText = amountText,
-                            currencyCode = currencyCode,
-                            transactionType = transactionType,
-                            canSave = canSave && !isSaving,
-                            hasAmount = hasAmount,
-                            hasCategory = hasCategory,
-                            isEditing = isEditing,
-                            onKeyPress = { key ->
-                                viewModel.onAmountChange(NumericKeypadHelper.handleKeyInput(amountText, key, CurrencyUtils.decimalSeparator()))
-                            },
-                            onBackspace = {
-                                viewModel.onAmountChange(NumericKeypadHelper.handleBackspace(amountText))
-                            },
-                            onClear = { viewModel.onAmountChange("0") },
-                            onSave = {
-                                viewModel.saveExpense(
-                                    type = transactionType,
-                                    onSuccess = {
-                                        haptics.success()
-                                        onTransactionSaved(isEditing)
-                                    },
-                                    onError = {
-                                        haptics.medium()
-                                        onValidationError(it)
-                                    },
-                                    onBudgetAlert = onBudgetAlert,
-                                    currentUid = currentUid
-                                )
-                            },
-                        )
+                        // Hide the custom numeric keypad smoothly while the system soft keyboard
+                        // is open for Note entry, so the two keyboards never fight for viewport space.
+                        AnimatedVisibility(
+                            visible = !isImeVisible,
+                            enter = expandVertically(expandFrom = Alignment.Bottom, animationSpec = tween(180)) + fadeIn(tween(140)),
+                            exit = shrinkVertically(shrinkTowards = Alignment.Bottom, animationSpec = tween(150)) + fadeOut(tween(110)),
+                        ) {
+                            ObsidianNumpadContainer(
+                                amountText = amountText,
+                                currencyCode = currencyCode,
+                                transactionType = transactionType,
+                                canSave = canSave && !isSaving,
+                                hasAmount = hasAmount,
+                                hasCategory = hasCategory,
+                                isEditing = isEditing,
+                                onKeyPress = { key ->
+                                    viewModel.onAmountChange(NumericKeypadHelper.handleKeyInput(amountText, key, CurrencyUtils.decimalSeparator()))
+                                },
+                                onBackspace = {
+                                    viewModel.onAmountChange(NumericKeypadHelper.handleBackspace(amountText))
+                                },
+                                onClear = { viewModel.onAmountChange("0") },
+                                onSave = {
+                                    viewModel.saveExpense(
+                                        type = transactionType,
+                                        onSuccess = {
+                                            haptics.success()
+                                            onTransactionSaved(isEditing)
+                                        },
+                                        onError = {
+                                            haptics.medium()
+                                            onValidationError(it)
+                                        },
+                                        onBudgetAlert = onBudgetAlert,
+                                        currentUid = currentUid
+                                    )
+                                },
+                            )
+                        }
                     }
                     }
                 }
@@ -507,7 +532,7 @@ private fun ObsidianTopBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = AppSpacing.md, vertical = AppSpacing.xs),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
@@ -535,7 +560,7 @@ private fun ObsidianTopBar(
 private fun ObsidianFieldGroup(content: @Composable ColumnScope.() -> Unit) {
     Box(
         modifier = Modifier
-            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .padding(horizontal = AppSpacing.md, vertical = AppSpacing.xxs)
             .appGlassCard(shape = RoundedCornerShape(AppRadius.card)),
     ) {
         Column(content = content)
@@ -554,7 +579,7 @@ private fun DatePickerRow(dateMillis: Long, accentColor: Color, onClick: () -> U
                 role = Role.Button
                 contentDescription = "$pickerLabel: $dateLabel"
             }
-            .padding(16.dp),
+            .padding(horizontal = AppSpacing.md, vertical = AppSpacing.sm),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
@@ -585,7 +610,7 @@ private fun ObsidianNoteField(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(16.dp),
+            .padding(horizontal = AppSpacing.md, vertical = AppSpacing.sm),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
@@ -638,7 +663,9 @@ private fun NoteEditor(
     val updateRemark by rememberUpdatedState(onRemarkChange)
     val textColor = MaterialTheme.colorScheme.onSurface.toArgb()
     val fontSize = MaterialTheme.typography.bodyLarge.fontSize
-    val fontSizePx = with(LocalDensity.current) { fontSize.toPx() }
+    val density = LocalDensity.current
+    val fontSizePx = with(density) { fontSize.toPx() }
+    val minHeightPx = with(density) { 48.dp.roundToPx() }
 
     Box(
         modifier = modifier,
@@ -659,12 +686,28 @@ private fun NoteEditor(
                 EditText(context).apply {
                     background = null
                     setPadding(0, 0, 0, 0)
+                    minHeight = minHeightPx
                     gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                    maxLines = 4
+                    setHorizontallyScrolling(false)
+                    // Raw input type without TYPE_TEXT_FLAG_MULTI_LINE preserves soft-wrapping
+                    // up to maxLines while keeping the keyboard's Done action button.
+                    setRawInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)
+                    imeOptions = EditorInfo.IME_ACTION_DONE
                     includeFontPadding = false
                     typeface = ResourcesCompat.getFont(context, R.font.inter_semibold)
                     // The native hint labels the editable node. Compose draws the placeholder.
                     setHintTextColor(android.graphics.Color.TRANSPARENT)
+                    setOnEditorActionListener { v, actionId, _ ->
+                        if (actionId == EditorInfo.IME_ACTION_DONE) {
+                            v.clearFocus()
+                            val imm = v.context.getSystemService(InputMethodManager::class.java)
+                            imm?.hideSoftInputFromWindow(v.windowToken, 0)
+                            true
+                        } else {
+                            false
+                        }
+                    }
                     doAfterTextChanged { editable ->
                         val value = editable.toString()
                         if (value != currentRemark) updateRemark(value)
@@ -673,6 +716,7 @@ private fun NoteEditor(
             },
             update = { editor ->
                 editor.hint = label
+                editor.minHeight = minHeightPx
                 editor.setTextColor(textColor)
                 editor.setTextSize(TypedValue.COMPLEX_UNIT_PX, fontSizePx)
                 editor.textCursorDrawable?.mutate()?.setTint(accentColor.toArgb())
@@ -702,14 +746,16 @@ private fun ObsidianCategoryHeader(onManage: () -> Unit, onSearch: (() -> Unit)?
         )
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (onSearch != null) {
-                IconButton(onClick = onSearch) {
-                    Icon(Icons.Rounded.Search, contentDescription = stringResource(R.string.add_search_categories))
-                }
+                AppIconButton(
+                    onClick = onSearch,
+                    icon = Icons.Rounded.Search,
+                    contentDescription = stringResource(R.string.add_search_categories),
+                    tint = ObsidianTokens.slate(),
+                )
             }
             AppTextButton(
                 onClick = onManage,
                 text = stringResource(R.string.add_manage),
-                modifier = Modifier.heightIn(min = 48.dp),
                 contentColor = MaterialTheme.colorScheme.primary,
             )
         }
@@ -724,47 +770,107 @@ private fun TransactionCategorySearch(
     onSelect: (Category) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
+    val focusManager = LocalFocusManager.current
+    val focusRequester = remember { FocusRequester() }
     val results = remember(categories, query) {
         categories.filter { it.name.contains(query.trim(), ignoreCase = true) }
+    }
+    LaunchedEffect(focusRequester) {
+        focusRequester.requestFocus()
     }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = appSheetContainerColor(),
         scrimColor = appSheetScrimColor(),
+        contentWindowInsets = { appSheetWindowInsets() },
         dragHandle = { AppSheetDragHandle() },
         shape = AppSheetShape,
     ) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(horizontal = AppSpacing.md)
-                .padding(bottom = AppSpacing.md),
+                .sheetImeAndNavBarPadding()
+                .padding(horizontal = AppSpacing.base)
+                .padding(bottom = AppSpacing.lg),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.sm),
         ) {
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
                 label = { Text(stringResource(R.string.add_search_categories)) },
-                modifier = Modifier.fillMaxWidth(),
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        modifier = Modifier.size(AppIconSize.md),
+                    )
+                },
+                trailingIcon = if (query.isNotEmpty()) {
+                    {
+                        AppIconButton(
+                            onClick = { query = "" },
+                            icon = Icons.Rounded.Close,
+                            contentDescription = stringResource(R.string.action_clear),
+                            tint = readableSecondaryColor(),
+                        )
+                    }
+                } else null,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester),
                 colors = appTextFieldColors(),
+                shape = RoundedCornerShape(AppRadius.interactive),
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
             )
             if (results.isEmpty()) {
                 Text(
                     text = stringResource(R.string.add_no_matching_categories),
+                    style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(vertical = AppSpacing.md),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
-                LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 320.dp),
+                    verticalArrangement = Arrangement.spacedBy(AppSpacing.xxs),
+                ) {
                     items(results, key = { it.id }) { category ->
-                        TextButton(
-                            onClick = { onSelect(category) },
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        val catColor = colorIntToCompose(category.colorInt)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(AppRadius.interactive))
+                                .smoothClickable { onSelect(category) }
+                                .padding(horizontal = AppSpacing.sm, vertical = AppSpacing.xs),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm),
                         ) {
-                            Text(category.name, modifier = Modifier.fillMaxWidth())
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(catColor.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = iconForCategory(category.iconName, category.name),
+                                    contentDescription = null,
+                                    tint = catColor,
+                                    modifier = Modifier.size(AppIconSize.sm),
+                                )
+                            }
+                            Text(
+                                text = category.name,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
                         }
                     }
                 }
@@ -951,7 +1057,8 @@ private fun ObsidianNumpadContainer(
                     bottomEnd = 0.dp,
                 ),
             )
-            .padding(bottom = navigationBarBottomPadding() + 8.dp)
+            .navigationBarsPadding()
+            .padding(bottom = AppSpacing.sm)
     ) {
         val amountInteractionSource = remember { MutableInteractionSource() }
         val amountPressed by amountInteractionSource.collectIsPressedAsState()
@@ -978,7 +1085,7 @@ private fun ObsidianNumpadContainer(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .padding(horizontal = AppSpacing.md, vertical = 10.dp)
                 .graphicsLayer {
                     scaleX = amountScale
                     scaleY = amountScale
@@ -1075,7 +1182,7 @@ private fun ObsidianNumpadContainer(
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(AppSpacing.sm))
 
         // A disabled button that only says "CONFIRM TRANSACTION" tells you nothing
         // about why it will not work. Both preconditions are already known here, so

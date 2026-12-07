@@ -65,7 +65,7 @@ fun SettingsAccountSection(
                             append(accountSubtitle)
                         },
                     )
-                    IosSeparator(insetStart = 56.dp)
+                    IosSeparator(insetStart = AppLayoutTokens.settingsDividerInset)
                     SettingsActionRow(
                         icon = Icons.Rounded.Sync,
                         tint = MaterialTheme.colorScheme.primary,

@@ -198,12 +198,11 @@ private fun TitleAndSubtitle(title: String, subtitle: String?) {
         modifier = Modifier.semantics { heading() },
     )
     if (subtitle != null) {
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(AppSpacing.xxs))
         Text(
             text = subtitle,
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.bodySmall,
             color = readableSecondaryColor(),
-            modifier = Modifier.padding(top = AppSpacing.xs),
         )
     }
 }
@@ -265,6 +264,11 @@ fun IosSegmentedControl(
     val iconOnly = icons != null && icons.size == options.size
 
     val pillSurface = MaterialTheme.colorScheme.surface
+    val defaultPillBg = if (isAppDarkTheme()) {
+        Color.White.copy(alpha = 0.11f).compositeOver(pillSurface)
+    } else {
+        pillSurface
+    }
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -273,7 +277,7 @@ fun IosSegmentedControl(
             .border(1.dp, appDividerColor(), containerShape)
             .padding(2.dp)
     ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        BoxWithConstraints(modifier = Modifier.matchParentSize()) {
             val pillWidth = maxWidth / options.size
             val pillOffset by animateDpAsState(
                 targetValue = pillWidth * safeIndex,
@@ -289,7 +293,7 @@ fun IosSegmentedControl(
                     .padding(2.dp)
                     .shadow(
                         elevation = 2.dp,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = containerShape,
                         spotColor = Color.Black.copy(alpha = 0.25f),
                         ambientColor = Color.Black.copy(alpha = 0.15f)
                     )
@@ -297,14 +301,14 @@ fun IosSegmentedControl(
                         if (accent != null) {
                             accent.copy(alpha = if (isAppDarkTheme()) 0.22f else 0.16f)
                                 .compositeOver(pillSurface)
-                        } else pillSurface,
-                        RoundedCornerShape(12.dp),
+                        } else defaultPillBg,
+                        containerShape,
                     )
                     .then(
                         if (accent != null) {
-                            Modifier.border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                            Modifier.border(1.dp, accent.copy(alpha = 0.55f), containerShape)
                         } else {
-                            Modifier.border(0.5.dp, appDividerColor(), RoundedCornerShape(12.dp))
+                            Modifier.border(0.5.dp, appBorderColor(), containerShape)
                         }
                     )
             )
@@ -429,20 +433,23 @@ fun AppDatePickerSheet(
         dividerColor = appDividerColor(),
     )
 
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         containerColor = appSheetContainerColor(),
         scrimColor = appSheetScrimColor(),
+        contentWindowInsets = { appSheetWindowInsets() },
         dragHandle = { AppSheetDragHandle() },
         shape = AppSheetShape,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
+                .sheetImeAndNavBarPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp),
+                .padding(horizontal = AppSpacing.base)
+                .padding(bottom = AppSpacing.lg),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             SheetHeader(
@@ -521,12 +528,11 @@ fun SheetHeader(
             )
         }
         if (subtitle != null) {
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(AppSpacing.xxs))
             Text(
-                text = subtitle.uppercase(),
-                style = MaterialTheme.typography.labelSmall,
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
                 color = readableSecondaryColor(),
-                modifier = Modifier.padding(top = AppSpacing.xs),
             )
         }
         if (bottomSpacing > 0.dp) {

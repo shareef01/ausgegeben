@@ -87,12 +87,12 @@ fun CategoryScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = AppSpacing.md, vertical = AppSpacing.sm),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm),
             ) {
                 Box(
                     modifier = Modifier
-                        .padding(start = 8.dp)
                         .size(48.dp)
                         .appGlassCard(CircleShape),
                     contentAlignment = Alignment.Center,
@@ -103,22 +103,26 @@ fun CategoryScreen(
                         contentDescription = stringResource(R.string.action_back),
                     )
                 }
-                ScreenTitle(
-                    title = stringResource(R.string.screen_categories),
-                    subtitle = stringResource(R.string.category_total_count, categories.count { it.id != "0" }),
-                    modifier = Modifier.weight(1f)
-                )
-                
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.screen_categories),
+                        style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = stringResource(R.string.category_total_count, categories.count { it.id != "0" }),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = readableSecondaryColor(),
+                    )
+                }
+
                 AppButton(
                     onClick = {
                         haptics.light()
                         openAddCategory()
                     },
-                    containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                    containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
                     contentColor = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .padding(end = 16.dp)
-                        .appGlassCard(RoundedCornerShape(AppRadius.interactive)),
                 ) {
                     Icon(
                         Icons.Rounded.Add,
@@ -260,54 +264,61 @@ private fun CategoryListItem(
                 onEdit()
             }
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(start = AppSpacing.md, end = AppSpacing.xs, top = AppSpacing.sm, bottom = AppSpacing.xxs),
         ) {
-            Box(
+            Row(
                 modifier = Modifier
-                    .size(40.dp)
-                    .appGlassCard(CircleShape),
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .padding(end = AppSpacing.sm),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm),
             ) {
                 Box(
                     modifier = Modifier
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .background(categoryColor),
+                        .size(40.dp)
+                        .appGlassCard(CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = iconForCategory(category.iconName, category.name),
-                        contentDescription = null,
-                        tint = iconTintOnCategoryFill(categoryColor),
-                        modifier = Modifier.size(18.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(categoryColor),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = iconForCategory(category.iconName, category.name),
+                            contentDescription = null,
+                            tint = iconTintOnCategoryFill(categoryColor),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = category.name,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = typeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = readableSecondaryColor()
                     )
                 }
             }
-            
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 12.dp)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = category.name,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = typeLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = readableSecondaryColor()
-                )
-            }
-            
-            Row(verticalAlignment = Alignment.CenterVertically) {
                 AppIconButton(
                     onClick = onMoveUp,
                     enabled = canMoveUp,

@@ -120,13 +120,13 @@ fun OnboardingScreen(
                 ) {
                     Text(stringResource(R.string.onboarding_get_started))
                 }
+                Spacer(modifier = Modifier.height(AppSpacing.xs))
                 AppTextButton(
                     onClick = {
                         onEnableReminders()
                         onComplete()
                     },
                     text = stringResource(R.string.onboarding_enable_reminders),
-                    modifier = Modifier.padding(top = 8.dp),
                 )
             } else {
                 AppButton(
@@ -137,6 +137,7 @@ fun OnboardingScreen(
                 ) {
                     Text(stringResource(R.string.onboarding_next))
                 }
+                Spacer(modifier = Modifier.height(AppSpacing.xs))
                 AppTextButton(
                     onClick = onComplete,
                     text = stringResource(R.string.onboarding_skip),

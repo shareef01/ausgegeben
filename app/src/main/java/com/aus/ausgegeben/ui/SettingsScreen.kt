@@ -40,7 +40,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.Hyphens
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.core.os.LocaleListCompat
@@ -315,37 +318,29 @@ fun SettingsScreen(
                 }
 
                 if (currentUser != null) {
-                    item { Spacer(Modifier.height(32.dp)) }
+                    item { Spacer(Modifier.height(AppSpacing.lg)) }
                     item {
                         StaggeredEntrance(index = 6) {
                             val signOutColor = settingsDestructiveColor()
-                            Box(
+                            AppOutlinedButton(
+                                onClick = {
+                                    haptics.light()
+                                    showSignOutConfirm = true
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = AppSpacing.md)
-                                    .appGlassCard(RoundedCornerShape(AppRadius.card))
-                                    .padding(12.dp),
+                                    .padding(horizontal = AppSpacing.md),
+                                contentColor = signOutColor,
+                                borderColor = signOutColor.copy(alpha = 0.4f),
                             ) {
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    AppOutlinedButton(
-                                        onClick = {
-                                            haptics.light()
-                                            showSignOutConfirm = true
-                                        },
-                                        modifier = Modifier.fillMaxWidth(),
-                                        contentColor = signOutColor,
-                                        borderColor = signOutColor.copy(alpha = 0.35f),
-                                    ) {
-                                        Text(
-                                            text = stringResource(R.string.settings_sign_out),
-                                            style = TextStyle(
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 15.sp,
-                                                letterSpacing = 0.5.sp,
-                                            ),
-                                        )
-                                    }
-                                }
+                                Text(
+                                    text = stringResource(R.string.settings_sign_out),
+                                    style = TextStyle(
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.sp,
+                                        letterSpacing = 0.5.sp,
+                                    ),
+                                )
                             }
                         }
                     }
@@ -612,6 +607,7 @@ fun SettingsScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
                     AppDialogBodyText(stringResource(R.string.settings_delete_account_confirm))
+                    val deleteFocusManager = LocalFocusManager.current
                     OutlinedTextField(
                         value = deletePassword,
                         onValueChange = {
@@ -621,8 +617,16 @@ fun SettingsScreen(
                         enabled = !deletingAccount,
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = { deleteFocusManager.clearFocus() }
+                        ),
                         isError = deleteAccountError != null,
+                        colors = appTextFieldColors(),
+                        shape = RoundedCornerShape(AppRadius.interactive),
                         label = { Text(stringResource(R.string.settings_delete_account_password)) },
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -647,10 +651,13 @@ private fun ThemeSelectionSheet(
     onDismiss: () -> Unit
 ) {
     val themeOptions = remember { ThemeMode.entries }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         containerColor = appSheetContainerColor(),
         scrimColor = appSheetScrimColor(),
+        contentWindowInsets = { appSheetWindowInsets() },
         dragHandle = { AppSheetDragHandle() },
         shape = AppSheetShape,
     ) {
@@ -690,10 +697,13 @@ private fun LanguageSelectionSheet(
     onDismiss: () -> Unit
 ) {
     val options = listOf("en" to stringResource(R.string.lang_english), "de" to stringResource(R.string.lang_german))
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         containerColor = appSheetContainerColor(),
         scrimColor = appSheetScrimColor(),
+        contentWindowInsets = { appSheetWindowInsets() },
         dragHandle = { AppSheetDragHandle() },
         shape = AppSheetShape,
     ) {
@@ -716,10 +726,13 @@ private fun CurrencySelectionSheet(
     onDismiss: () -> Unit
 ) {
     val currencies = CurrencyUtils.supportedCurrencies
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         containerColor = appSheetContainerColor(),
         scrimColor = appSheetScrimColor(),
+        contentWindowInsets = { appSheetWindowInsets() },
         dragHandle = { AppSheetDragHandle() },
         shape = AppSheetShape,
     ) {
@@ -751,10 +764,10 @@ private fun <T> SelectionSheetContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
+            .sheetImeAndNavBarPadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp)
-            .padding(bottom = 32.dp)
+            .padding(horizontal = AppSpacing.base)
+            .padding(bottom = AppSpacing.lg)
     ) {
         SheetHeader(title = title)
         if (notice != null) {
@@ -1019,17 +1032,25 @@ fun ReminderTimeDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.settings_reminder_time)) },
         confirmButton = {
-            AppButton(onClick = { onConfirm(hour, minute) }) {
+            AppButton(
+                onClick = { onConfirm(hour, minute) },
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = contrastColorOn(MaterialTheme.colorScheme.primary),
+            ) {
                 Text(stringResource(R.string.action_save))
             }
         },
         dismissButton = {
-            AppTextButton(onClick = onDismiss, text = stringResource(R.string.action_cancel))
+            AppTextButton(
+                onClick = onDismiss,
+                text = stringResource(R.string.action_cancel),
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            )
         }
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.Center,
+            horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically
         ) {
             NumberPicker(
@@ -1038,7 +1059,13 @@ fun ReminderTimeDialog(
                 onValueChange = { hour = it },
                 label = stringResource(R.string.picker_hour),
             )
-            Text(":", style = MaterialTheme.typography.headlineMedium)
+            // Align colon vertically with the numeric readout (offset slightly above the unit caption).
+            Text(
+                text = ":",
+                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(bottom = 14.dp),
+            )
             NumberPicker(
                 value = minute,
                 range = 0..59,
@@ -1097,34 +1124,32 @@ fun MonthlyBudgetSheet(
     // wipe the budget (use Clear for that). Parse mirrors the currency's separators.
     val parsedBudget = CurrencyUtils.parseAmount(amountText)
     val canSave = parsedBudget != null && parsedBudget > 0.0
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val focusManager = LocalFocusManager.current
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         containerColor = appSheetContainerColor(),
         scrimColor = appSheetScrimColor(),
+        contentWindowInsets = { appSheetWindowInsets() },
         dragHandle = { AppSheetDragHandle() },
         shape = AppSheetShape,
     ) {
-        // SheetHeader and SheetDismissButton both fillMaxWidth() internally, so they
-        // cannot share a Row: the unweighted button is measured first against the full
-        // width and takes all of it, leaving the weighted header zero width — its title
-        // and subtitle then wrapped to nothing and the row grew to fit. Header on top,
-        // actions at the bottom, matching SelectionSheetContent. Clear and Save both
-        // close the sheet, and drag/scrim/back still dismiss it, so the separate
-        // full-width Close the other sheets need would only be a third button here.
-        // imePadding keeps the decimal keyboard off those actions.
         Column(
             modifier = Modifier
-                .padding(16.dp)
-                .navigationBarsPadding()
-                .imePadding()
+                .fillMaxWidth()
+                .sheetImeAndNavBarPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = AppSpacing.base)
+                .padding(bottom = AppSpacing.lg)
         ) {
             SheetHeader(
                 title = stringResource(R.string.settings_budget_dialog_title),
                 subtitle = stringResource(R.string.settings_budget_dialog_body),
             )
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(AppSpacing.base))
             
             OutlinedTextField(
                 value = amountText,
@@ -1138,14 +1163,24 @@ fun MonthlyBudgetSheet(
                 },
                 label = { Text(stringResource(R.string.settings_budget_amount_label, currencyCode)) },
                 modifier = Modifier.fillMaxWidth(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Decimal,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        focusManager.clearFocus()
+                        if (canSave) onSave(parsedBudget)
+                    }
+                ),
                 singleLine = true,
+                shape = RoundedCornerShape(AppRadius.interactive),
                 colors = appTextFieldColors()
             )
             
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(AppSpacing.lg))
             
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
                 AppOutlinedButton(
                     onClick = { onSave(null) },
                     modifier = Modifier.weight(1f),
@@ -1156,12 +1191,13 @@ fun MonthlyBudgetSheet(
                 AppButton(
                     onClick = { parsedBudget?.let(onSave) },
                     enabled = canSave,
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = contrastColorOn(MaterialTheme.colorScheme.primary),
                     modifier = Modifier.weight(1f)
                 ) {
                     Text(stringResource(R.string.action_save))
                 }
             }
-            Spacer(Modifier.height(24.dp))
         }
     }
 }

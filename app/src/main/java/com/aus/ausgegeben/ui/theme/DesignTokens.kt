@@ -52,6 +52,8 @@ object AppElevation {
 
 object AppLayoutTokens {
     val listSeparatorInset = 0.dp
+    /** 16dp row padding + 40dp icon frame + 16dp gap = text column start in grouped settings rows */
+    val settingsDividerInset = 72.dp
     val fabClearance = 120.dp
 }
 

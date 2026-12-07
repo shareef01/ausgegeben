@@ -202,6 +202,29 @@ class ThemeContrastTest {
         assertTrue(readableInkOn(fill) == androidx.compose.ui.graphics.Color.White)
     }
 
+    @Test
+    fun allSchemes_secondaryContainer_clearsAaAndNeverUsesStockPurple() {
+        val stockDarkPurple = androidx.compose.ui.graphics.Color(0xFF4A4458)
+        val stockLightPurple = androidx.compose.ui.graphics.Color(0xFFE8DEF8)
+        for (mode in ThemeMode.entries) {
+            for (systemDark in listOf(false, true)) {
+                for (highContrast in listOf(false, true)) {
+                    val scheme = colorSchemeFor(mode, systemDark, highContrast)
+                    assertTrue(
+                        "$mode (dark=$systemDark, hc=$highContrast) leaked stock M3 purple secondaryContainer",
+                        scheme.secondaryContainer != stockDarkPurple && scheme.secondaryContainer != stockLightPurple,
+                    )
+                    val ratio = contrastRatio(scheme.onSecondaryContainer, scheme.secondaryContainer)
+                    val min = if (highContrast) 7.0 else AA_TEXT_CONTRAST
+                    assertTrue(
+                        "$mode (dark=$systemDark, hc=$highContrast) onSecondaryContainer contrast: $ratio",
+                        ratio >= min,
+                    )
+                }
+            }
+        }
+    }
+
     private fun blendOnWhite(foreground: androidx.compose.ui.graphics.Color, alpha: Float): androidx.compose.ui.graphics.Color {
         val a = alpha.coerceIn(0f, 1f)
         return androidx.compose.ui.graphics.Color(

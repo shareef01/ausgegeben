@@ -45,17 +45,17 @@ fun AppButton(
             .then(
                 if (enabled) {
                     Modifier.shadow(
-                        elevation = 12.dp,
+                        elevation = 2.dp,
                         shape = RoundedCornerShape(AppRadius.md),
-                        ambientColor = containerColor.copy(alpha = 0.4f),
-                        spotColor = containerColor
+                        ambientColor = Color.Black.copy(alpha = 0.14f),
+                        spotColor = Color.Black.copy(alpha = 0.22f)
                     )
                 } else Modifier
             )
             .clip(RoundedCornerShape(AppRadius.md))
             .background(backgroundColor)
             .smoothClickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = AppSpacing.xl, vertical = AppSpacing.sm),
+            .padding(horizontal = AppSpacing.lg, vertical = AppSpacing.sm),
         contentAlignment = Alignment.Center
     ) {
         CompositionLocalProvider(LocalContentColor provides textColor) {
@@ -77,10 +77,12 @@ fun AppTextButton(
     contentColor: Color = MaterialTheme.colorScheme.primary
 ) {
     Box(
-        modifier = modifier
+        modifier = Modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .then(modifier)
             .clip(RoundedCornerShape(AppRadius.md))
             .smoothClickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = AppSpacing.md, vertical = AppSpacing.xs),
+            .padding(horizontal = AppSpacing.sm, vertical = AppSpacing.xs),
         contentAlignment = Alignment.Center
     ) {
         Text(

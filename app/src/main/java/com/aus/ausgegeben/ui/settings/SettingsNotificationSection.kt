@@ -39,7 +39,7 @@ fun SettingsNotificationSection(
                     onCheckedChange = onDailyReminderChange,
                 )
                 if (dailyReminder) {
-                    IosSeparator(insetStart = 56.dp)
+                    IosSeparator(insetStart = AppLayoutTokens.settingsDividerInset)
                     SettingsActionRow(
                         icon = Icons.Rounded.Schedule,
                         tint = MaterialTheme.colorScheme.primary,

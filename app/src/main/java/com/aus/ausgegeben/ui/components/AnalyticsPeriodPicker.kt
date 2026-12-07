@@ -7,8 +7,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -139,16 +139,17 @@ fun PeriodPickerSheet(
         sheetState = sheetState,
         containerColor = appSheetContainerColor(),
         scrimColor = appSheetScrimColor(),
+        contentWindowInsets = { appSheetWindowInsets() },
         dragHandle = { AppSheetDragHandle() },
         shape = AppSheetShape,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
+                .sheetImeAndNavBarPadding()
                 .verticalScroll(rememberScrollState())
                 .selectableGroup()
-                .padding(bottom = AppSpacing.xl),
+                .padding(bottom = AppSpacing.lg),
         ) {
             SignatureText(
                 text = stringResource(R.string.period_picker_title),

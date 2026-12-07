@@ -135,6 +135,19 @@ class TouchTargetTest {
     }
 
     @Test
+    fun appTextButton_meetsMinimumTouchTarget() {
+        compose.setContent {
+            AusgegebenTheme {
+                AppTextButton(onClick = {}, text = "manage")
+            }
+        }
+
+        compose.onNodeWithText("manage")
+            .assertWidthIsAtLeast(minTarget)
+            .assertHeightIsAtLeast(minTarget)
+    }
+
+    @Test
     fun appFab_meetsMinimumTouchTarget() {
         compose.setContent {
             AusgegebenTheme {
