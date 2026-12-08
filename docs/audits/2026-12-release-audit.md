@@ -1,6 +1,6 @@
 # Ausgegeben — release audit and working log (2026-12)
 
-**Base commit:** `6089a2c5` (`main`, tag `v2.2.1`, working tree clean) · **Working branch:** `release/2.3-audit` (local only)
+**Base commit:** `6089a2c5` (`main`, tag `v2.2.1`, working tree clean) · **Working branch:** `release/v2.2.2` (local only)
 **Release candidate:** v2.2.2. Notes, migration, rollout, rollback and the publication checklist are in [`docs/releases/v2.2.2.md`](../releases/v2.2.2.md).
 **Host:** Linux, Node 24.22.3, npm 11.19.1, OpenJDK 21.0.13.1, Android SDK 37, Playwright Chromium.
 
