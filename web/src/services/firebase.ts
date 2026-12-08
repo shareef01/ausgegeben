@@ -25,6 +25,16 @@ import {
  */
 const useEmulators = import.meta.env.DEV && import.meta.env.VITE_FIREBASE_USE_EMULATORS === 'true';
 
+/**
+ * `host:port` of a local emulator. Defaults match firebase.json; the overrides let the
+ * suite run beside another project's emulators that already hold 9099/8080. Only read
+ * inside `useEmulators` branches, so production bundles never contain these hosts.
+ */
+function emulatorHost(override: string | undefined, fallback: string): { host: string; port: number } {
+  const [host, port] = (override?.trim() || fallback).split(':');
+  return { host, port: Number(port) };
+}
+
 export const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY ?? '',
   authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN ?? '',
@@ -378,7 +388,8 @@ export function getFirebaseAuth(): Auth | null {
       persistence: getAuthPersistenceHierarchy(),
     });
     if (useEmulators) {
-      connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
+      const { host, port } = emulatorHost(import.meta.env.VITE_FIREBASE_AUTH_EMULATOR_HOST, '127.0.0.1:9099');
+      connectAuthEmulator(auth, `http://${host}:${port}`, { disableWarnings: true });
     }
   }
   return auth;
@@ -406,7 +417,8 @@ export function getFirebaseFirestore(): Firestore | null {
         : sdk.memoryLocalCache(),
     });
     if (useEmulators) {
-      sdk.connectFirestoreEmulator(firestore, '127.0.0.1', 8080);
+      const { host, port } = emulatorHost(import.meta.env.VITE_FIRESTORE_EMULATOR_HOST, '127.0.0.1:8080');
+      sdk.connectFirestoreEmulator(firestore, host, port);
     }
   }
   return firestore;

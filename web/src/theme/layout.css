@@ -711,9 +711,11 @@ html {
 }
 
 @media (min-width: 1024px) {
+  /* An 18px gap under each header made a one-row day as tall as two rows, so a desktop
+     window showed about half as many transactions as it had room for. */
   .txn-day-header {
-    margin-bottom: 18px;
-    padding: 12px 20px;
+    margin-bottom: 4px;
+    padding: 10px 20px;
     font-size: 0.75rem;
   }
 }

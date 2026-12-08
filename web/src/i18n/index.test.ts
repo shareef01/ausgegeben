@@ -34,6 +34,27 @@ describe('i18n', () => {
       .toBe('Backup restored: 1 transaction, 2 categories');
   });
 
+  // The web UI sets its labels in lowercase in both languages (nav, chips, toggles,
+  // buttons). Strings added in v2.2.0 broke that voice ("Today", "Savings rate:", "Both"),
+  // so the same screen mixed both styles. Errors and confirmations stay sentence case.
+  it('interface labels keep the lowercase voice in both languages', () => {
+    const labels: TranslationKey[] = [
+      'navRecord', 'navInsights', 'navSettings', 'privacyModeToggle', 'privacyModeHide', 'privacyModeShow',
+      'privacyModeSub', 'settingsHighContrast', 'settingsHighContrastSub', 'dashboardUpcomingBills',
+      'dashboardUpcomingScheduledTag', 'addRecentCategories', 'addQuickToday', 'addQuickYesterday',
+      'addSaveAndAnother', 'addMathHint', 'addRecentNotes', 'insightsSavingsRate', 'insightsFilterByCategory',
+      'chartSeriesBoth', 'chartSeriesExpense', 'chartSeriesIncome', 'pwaUpdateReload', 'pwaUpdateLater',
+      'recordFilterSummary', 'filterMinAmountShort', 'filterMaxAmountShort', 'categoryBudgetPick',
+    ];
+    for (const [lang, catalog] of [['en', en], ['de', de]] as const) {
+      for (const key of labels) {
+        const value = (catalog as Record<string, string>)[key];
+        expect(value, `${lang}.${key}`).toBeTruthy();
+        expect(value.replace(/^\{\w+\}\s*/, '')[0], `${lang}.${key} = "${value}"`).not.toMatch(/\p{Lu}/u);
+      }
+    }
+  });
+
   it('de catalog has every English key with a non-empty string', () => {
     const keys = Object.keys(en) as TranslationKey[];
     expect(keys.length).toBeGreaterThan(0);

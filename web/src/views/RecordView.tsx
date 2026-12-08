@@ -475,7 +475,7 @@ export function RecordView({ onEdit, onAdd }: RecordViewProps) {
                       inputMode="decimal"
                       aria-invalid={amountError}
                       aria-describedby={amountError ? 'record-amount-error' : undefined}
-                      placeholder={t('filterMinAmount')}
+                      placeholder={t('filterMinAmountShort')}
                       className="record-amount-input"
                       value={minAmountInput}
                       onChange={(e) => handleMinAmountChange(e.target.value)}
@@ -490,7 +490,7 @@ export function RecordView({ onEdit, onAdd }: RecordViewProps) {
                       inputMode="decimal"
                       aria-invalid={amountError}
                       aria-describedby={amountError ? 'record-amount-error' : undefined}
-                      placeholder={t('filterMaxAmount')}
+                      placeholder={t('filterMaxAmountShort')}
                       className="record-amount-input"
                       value={maxAmountInput}
                       onChange={(e) => handleMaxAmountChange(e.target.value)}

@@ -2213,6 +2213,7 @@
   background: color-mix(in srgb, var(--color-on-surface) 4%, var(--color-surface));
   color: var(--color-on-surface);
   font-size: 0.8125rem;
+  font-weight: 600;
   cursor: pointer;
   transition: all 0.15s ease;
   box-sizing: border-box;
@@ -2357,7 +2358,16 @@
   font-size: 0.9375rem;
   font-weight: 600;
   color: var(--color-on-surface);
-  overflow-wrap: anywhere;
+  /* `anywhere` split long German names mid-word on phones ("Lebensmitt / el").
+     Hyphenate at syllables (html[lang] is kept in step with the app language) and
+     cap at two lines; the full name stays in the row's accessible label. */
+  overflow-wrap: break-word;
+  hyphens: auto;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
 }
 
 .transaction-row__pending {
@@ -4921,6 +4931,18 @@
   /* These chips carry category names the user typed; .btn's lowercase would show
      "BVG" as "bvg" here and nowhere else. User text is never case-transformed. */
   text-transform: none;
+}
+/* The category picker rendered at full button size (48px, 1rem bold), louder than the
+   card's own headline. Chip scale like the Record category filters; 44px keeps the
+   minimum touch target. */
+.category-budgets .category-budgets__pick {
+  gap: 8px;
+}
+.category-budgets .category-budgets__pick .btn {
+  min-height: 44px;
+  padding: 8px 14px;
+  font-size: 0.875rem;
+  font-weight: 600;
 }
 .category-budgets progress {
   width: 100%;

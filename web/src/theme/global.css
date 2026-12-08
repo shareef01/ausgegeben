@@ -21,7 +21,8 @@ body {
   text-rendering: optimizeLegibility;
 }
 
-button, input, textarea {
+/* select included: without it every <select> fell back to the system UI font. */
+button, input, textarea, select {
   font: inherit;
 }
 
