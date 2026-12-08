@@ -1,7 +1,7 @@
 /**
  * Capture the README screenshots from the local Firebase demo account.
  * Start the emulators, run seed-demo-data.mjs and serve Vite in emulator mode.
- * Pass --full for the phone, tablet and desktop QA captures. SCREENSHOT_DIR
+ * It also writes mobile-*-dark.png at 390 px for the README. Pass --full for the phone, tablet and desktop QA captures. SCREENSHOT_DIR
  * overrides the output folder and PW_CHROMIUM selects an installed browser.
  */
 import { chromium } from 'playwright';
@@ -23,7 +23,7 @@ async function selectTab(page, name) {
   await page.getByRole('button', { name, exact: true }).first().click();
 }
 
-async function run(browser, { width, height, colorScheme, theme, label }) {
+async function run(browser, { width, height, colorScheme, theme, label, mobile = false }) {
   const context = await browser.newContext({
     viewport: { width, height },
     deviceScaleFactor: full ? 1 : 2,
@@ -35,7 +35,8 @@ async function run(browser, { width, height, colorScheme, theme, label }) {
     const page = await context.newPage();
     const capture = async (name, target = page, options = {}) => {
       await page.evaluate(() => document.fonts.ready.then(() => undefined));
-      const file = join(OUT_DIR, full ? `${label}-${name}.png` : `web-${name}-${colorScheme}.png`);
+      const prefix = mobile ? 'mobile' : 'web';
+      const file = join(OUT_DIR, full ? `${label}-${name}.png` : `${prefix}-${name}-${colorScheme}.png`);
       await target.screenshot({ path: file, animations: 'disabled', ...options });
       console.log(`wrote ${file}`);
     };
@@ -81,6 +82,16 @@ async function run(browser, { width, height, colorScheme, theme, label }) {
     }
     await capture('record');
 
+    if (mobile) {
+      // A filled-in form says more than an empty one; it is discarded, never saved.
+      await page.locator('.fab-add:visible').click();
+      await page.locator('#txn-amount').fill('18.40');
+      await page.locator('#txn-note').fill('Farmers market');
+      await capture('add');
+      await page.keyboard.press('Escape');
+      await page.getByRole('alertdialog').getByRole('button', { name: 'discard', exact: true }).click();
+    }
+
     if (full) {
       await page.locator('.fab-add:visible').click();
       await page.locator('#txn-amount').waitFor();
@@ -119,6 +130,17 @@ async function run(browser, { width, height, colorScheme, theme, label }) {
       await page.locator('#recurring-editor-title').waitFor();
       await capture('recurring-editor');
     }
+
+    // The theme is a synced preference: put the seeded value back so a forced theme
+    // does not leak into the next capture, or into the Android screenshots.
+    if (theme) {
+      await page.evaluate(async () => {
+        const { usePreferencesStore } = await import('/src/services/preferencesStore.ts');
+        usePreferencesStore.getState().setThemeMode('system');
+      });
+      // Give the preferences write time to reach Firestore before the context closes.
+      await page.waitForTimeout(2_000);
+    }
   } finally {
     await context.close();
   }
@@ -132,7 +154,10 @@ try {
     { width: 834, height: 1000, colorScheme: 'light', theme: 'light', label: '834-light' },
     { width: 390, height: 844, colorScheme: 'dark', theme: 'amoled', label: '390-amoled' },
     { width: 834, height: 1000, colorScheme: 'light', theme: 'lavender', label: '834-lavender' },
-  ] : ['light', 'dark'].map((colorScheme) => ({ width: 1600, height: 1000, colorScheme }));
+  ] : [
+    ...['light', 'dark'].map((colorScheme) => ({ width: 1600, height: 1000, colorScheme })),
+    { width: 390, height: 844, colorScheme: 'dark', theme: 'dark', mobile: true },
+  ];
   for (const variant of variants) await run(browser, variant);
 } finally {
   await browser.close();
