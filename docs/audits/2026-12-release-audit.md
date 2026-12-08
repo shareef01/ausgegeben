@@ -58,7 +58,7 @@ same `--only` and `--project` as the npm scripts.
 | Emulator integration | `vitest.emulator.config.ts` in `emulators:exec --only firestore` | 0 | PASS: 21 files / 190 tests |
 | Playwright e2e | `npx playwright test` in `emulators:exec --only auth,firestore` | 0 | PASS: 41 tests (two expected "could not reach backend" logs come from the offline tests) |
 | Android recovery | repo root: `RECOVERY_INTEGRATION_REQUIRED=true ./gradlew testProdDebugUnitTest --tests '*FirestoreEmulatorRecoveryTest*'` in `emulators:exec --only auth,firestore` | 0 | PASS: 15/15 scenarios, 0 skipped. Run directly because the runner script needs the default ports (I5) |
-| Android unit | `./gradlew testProdDebugUnitTest` | 0 | PASS: 528 tests, 0 failed, 15 skipped (the emulator scenarios above) |
+| Android unit | `./gradlew testProdDebugUnitTest` | 0 | PASS: 528 tests, 0 failed, 15 skipped (the emulator scenarios above); rerun after `e985b9fb` with the same result |
 | Android lint | `./gradlew lintProdDebug` | 0 | PASS: 0 errors, 62 warnings (I15) |
 | Android debug APK | `./gradlew assembleProdDebug` | 0 | PASS |
 | Android release (R8) | `./gradlew assembleProdRelease` | 1 → see next row | In the main checkout the owner's local `keystore.properties` points at a keystore that is not on this machine, so `validateSigningProdRelease` fails after R8 completes. Not a code defect |
@@ -89,6 +89,8 @@ maintainability, tooling.
 | I13 | P3 | Maintainability | Web CSS is 8,540 lines across 10 files with overlapping layers (`pages.css`, `premium.css`, `layout.css`); 24 docs in `docs/` plus 8 root reports overlap. | Accretion across audits. | **Open.** Recommendation: consolidate CSS by component and move superseded audit reports to `docs/archive/`. Not a patch-release change. |
 | I14 | P3 | Dependencies | 3 moderate advisories in dev-only `firebase-tools` → `@opentelemetry/core`. | Upstream. | **Accepted**; not shipped to users. |
 | I15 | P3 | Android lint | Warnings, 0 errors (count in §2). | Mostly dependency-version and unused-resource notices. | **Open.** |
+| I16 | P2 | Android debug / test isolation | In a debug build routed at local emulators, signing out and back in within one process sent every listener to the real Firebase project with an emulator token. The backend rejected them (nothing read or written) and the app showed "Cloud sync failed" until restarted. Found during the follow-up checks; before the fix it happened on two sign-ins of the test session. | Sign-out terminates Firestore and installs a fresh instance; `useEmulator` was applied only to the first one. | **Fixed** `e985b9fb`. The fresh instance is routed to the same emulator. Release builds never use emulators and were not affected. Verified: two sign-out/sign-in cycles in one process, data loads, no denials after sign-in. |
+| I17 | P3 | Android landscape (phone) | In phone landscape the summary card fills the short viewport, so transactions start below the fold. | Card height is not adapted to compact heights. | **Open** (cosmetic). |
 
 No P0 was found.
 
@@ -136,10 +138,10 @@ Firestore document once the undo window closes.
 Pause writes `enabled: false` and resume restores it. Deterministic receipts, the 20-step
 catch-up bound and concurrent materialization are covered by the emulator suite (§2).
 
-**Offline and restore:** covered by automated suites only in this audit: the emulator
-integration suite (TCP-proxy network cuts, restore failure injection, lease fencing) and
-the 15 Android recovery scenarios. A manual backup export → replace-restore on a device
-was **not** performed.
+**Offline and restore:** the emulator integration suite (TCP-proxy network cuts, restore
+failure injection, lease fencing) and the 15 Android recovery scenarios pass. On the
+Android AVD, a manual backup export → replace-restore and an airplane-mode add →
+reconnect both behaved exactly as designed (§8).
 
 ## 7. Security and privacy assessment
 
@@ -172,11 +174,14 @@ was **not** performed.
 | Spending pace | Both | PARTIAL | Correct arithmetic, misleading with early one-off bills (I3) |
 | Light and dark themes | Both | PASS | `docs/screenshots/` |
 | Responsive web 360 / 390 / 1280 / 1440 / 1600 px | Web | PASS | Plus e2e `responsive.spec.ts`, `layout.spec.ts` |
-| Backup export / replace restore | Both | PARTIAL | Automated suites pass; no manual device run (§9) |
-| Offline write then reconnect | Both | PARTIAL | Automated (TCP proxy, recovery scenarios); no manual airplane-mode run |
+| Backup export / replace restore | Android | PASS | Export (schema v3: 40 transactions, 10 categories, 3 budgets, 3 templates) → add a probe row, delete one → replace. Preview counts were exact; afterwards 40 documents, probe gone, deleted row back, totals €1,667.66 / 67.9%, safety snapshot written, lease `COMPLETED` |
+| Offline write then reconnect | Android | PASS | Airplane mode: add €3.33 → shown with "Pending sync", totals updated locally, nothing on the server; reconnect → uploaded within 15 s, badge cleared |
+| Sign out and back in without restarting | Android | PASS after fix | I16 |
 | Upgrade from v2.2.1 on a real phone | Android | BLOCKED | No device approved for testing; rollout step 3 |
 | Signed release install | Android | BLOCKED | Release keystore not on this machine; CI signs |
-| Tablet, landscape, large fonts | Android | NOT RUN | |
+| Large fonts (200%) | Android | PASS | Record, Insights and Settings wrap; nothing truncated |
+| Phone landscape | Android | PASS | Navigation rail; I17 cosmetic |
+| Tablet 1600×2560 @320 dpi, portrait and landscape | Android | PASS | Navigation rail and wide layout; emulated by resizing the AVD, not a tablet image |
 
 ## 9. Evidence and what was not verified
 
@@ -193,8 +198,8 @@ regenerated screenshots.
 - Signed release APK: the production keystore is not on this machine, so the locally
   built release artifact is unsigned. CI signs and verifies it at release time.
 - Upgrade in place from v2.2.1 on a real phone (rollout step 3).
-- Android tablet, landscape and large font scales; iOS Safari for the web app.
-- Manual backup export/restore on a device (automated suites only).
+- iOS Safari for the web app.
+- Backup restore and offline checks on web were covered by the automated suites only; the manual runs were on Android.
 
 ---
 
