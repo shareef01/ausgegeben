@@ -64,9 +64,14 @@ deadline also enter the same `finally` cleanup. In integration mode, the accepta
 driver (`test_firestore_recovery_runner.py`) also forwards received `SIGINT`/`SIGTERM`
 signals directly to active child runners before exit, ensuring graceful cleanup.
 PASS is printed only after successful validation **and** cleanup. Occupied ports
-(8080, 9099, 4400, 4500, 9150) fail before launch; unrelated builds are never
+(8080, 9099, 4400, 4500, 9150 by default) fail before launch; unrelated builds are never
 selected by executable name. Do not run another emulator/build concurrently in this
 checkout.
+
+To run beside emulators that already hold the default ports, name another config:
+`RECOVERY_FIREBASE_CONFIG=firebase.emulator.alt.json bash scripts/run-firestore-recovery-tests.sh`.
+The runner reads the Auth, Firestore, hub, logging and websocket ports from that file,
+passes it to `firebase emulators:start --config`, and points the test at those ports.
 
 Run maintained regressions with:
 

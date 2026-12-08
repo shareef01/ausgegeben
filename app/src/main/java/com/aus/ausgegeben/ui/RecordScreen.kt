@@ -120,9 +120,12 @@ fun RecordScreen(
     // U-5: days after today get an "upcoming" badge; re-evaluated when the date changes.
     val todayStart by remember { localDayFlow() }.collectAsStateWithLifecycle(initialValue = startOfLocalDayMillis())
 
-    // Date headers follow the UI language, not the currency's home locale
+    // Date headers follow the UI language, not the currency's home locale. The
+    // locale orders the fields ("Mon, Dec 07" / "Mo., 07. Dez."), as on the web.
     val locale = LocalConfiguration.current.locales[0]
-    val dateFormat = remember(locale) { SimpleDateFormat("dd MMM EEE", locale) }
+    val dateFormat = remember(locale) {
+        SimpleDateFormat(android.text.format.DateFormat.getBestDateTimePattern(locale, "EEEddMMM"), locale)
+    }
     
     val allTimeLabel = stringResource(R.string.record_period_all_time)
     val listPeriodLabel = remember(uiState.toolbar.listPeriod, allTimeLabel, locale) {

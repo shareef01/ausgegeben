@@ -37,8 +37,32 @@ TESTS = (
     "rel11b_concurrentMaterializationIsIdempotent",
 )
 REPORT = f"TEST-{TEST_CLASS}.xml"
+
+
+def emulator_ports(config):
+    """Ports the emulator suite will bind for this Firebase config, with the
+    CLI's own defaults for the hub, logging and Firestore websocket."""
+    emulators = json.loads(Path(config).read_text(encoding="utf-8")).get("emulators", {})
+    ports = {
+        "auth": emulators.get("auth", {}).get("port", 9099),
+        "firestore": emulators.get("firestore", {}).get("port", 8080),
+        "hub": emulators.get("hub", {}).get("port", 4400),
+        "logging": emulators.get("logging", {}).get("port", 4500),
+        "websocket": emulators.get("firestore", {}).get("websocketPort", 9150),
+    }
+    if any(not isinstance(port, int) or isinstance(port, bool) or not 0 < port < 65536
+           for port in ports.values()) or len(set(ports.values())) != len(ports):
+        raise ValueError(f"Invalid emulator ports in {config}: {ports}")
+    return ports
+
+
+# RECOVERY_FIREBASE_CONFIG selects another config (for example
+# firebase.emulator.alt.json) so the gate can run beside emulators that already
+# hold the default ports. It selects ports only; the rules file still comes from it.
+CONFIG = (ROOT / os.environ.get("RECOVERY_FIREBASE_CONFIG", "firebase.json")).resolve()
+PORT_MAP = emulator_ports(CONFIG)
 # SDK, CLI hub/logging, and Firestore websocket ports.
-PORTS = (8080, 9099, 4400, 4500, 9150)
+PORTS = tuple(PORT_MAP.values())
 
 
 def validate_report(path, expected=TESTS):
@@ -202,10 +226,10 @@ def port_open(port):
 
 def emulators_ready():
     try:
-        with urllib.request.urlopen("http://127.0.0.1:4400/emulators", timeout=0.5) as response:
+        with urllib.request.urlopen(f"http://127.0.0.1:{PORT_MAP['hub']}/emulators", timeout=0.5) as response:
             info = json.load(response)
-        return all(info.get(name, {}).get("port") == port and port_open(port)
-                   for name, port in (("auth", 9099), ("firestore", 8080)))
+        return all(info.get(name, {}).get("port") == PORT_MAP[name] and port_open(PORT_MAP[name])
+                   for name in ("auth", "firestore"))
     except (OSError, ValueError):
         return False
 
@@ -243,6 +267,10 @@ def run(*, expected=TESTS, gradle_extra=(), timeout=900):
         "reports.junitXml.outputLocation.set(file(System.getenv('RECOVERY_RESULT_DIR'))) "
         "} } } }\n", encoding="utf-8")
     env = dict(os.environ, RECOVERY_INTEGRATION_REQUIRED="true", RECOVERY_RESULT_DIR=str(report_dir))
+    # The recovery test reads these; set them so the test always targets the
+    # emulators this run started, never a stale value inherited from the shell.
+    test_env = dict(env, FIRESTORE_EMULATOR_HOST=f"127.0.0.1:{PORT_MAP['firestore']}",
+                    FIREBASE_AUTH_EMULATOR_HOST=f"127.0.0.1:{PORT_MAP['auth']}")
     owned = []
     interrupted = 0
     previous_handlers = {}
@@ -268,7 +296,8 @@ def run(*, expected=TESTS, gradle_extra=(), timeout=900):
             raise RuntimeError(f"Emulator ports already occupied: {occupied}")
         cli = ROOT / "web/node_modules/firebase-tools/lib/bin/firebase.js"
         firebase = OwnedProcess([shutil.which("node") or "node", str(cli), "emulators:start",
-                                 "--only", "firestore,auth", "--project", "demo-ausgegeben"], env)
+                                 "--only", "firestore,auth", "--project", "demo-ausgegeben",
+                                 "--config", str(CONFIG)], env)
         owned.append(firebase)
         while not emulators_ready():
             check()
@@ -283,7 +312,7 @@ def run(*, expected=TESTS, gradle_extra=(), timeout=900):
         arguments += ["--rerun", "--no-daemon", "--no-build-cache", "-I", str(init), *gradle_extra]
         if "RECOVERY_TEST_INIT_SCRIPT" in os.environ:
             arguments += ["--no-configuration-cache", "-I", os.environ["RECOVERY_TEST_INIT_SCRIPT"]]
-        gradle = OwnedProcess(gradle_command(arguments), gradle_environment(env))
+        gradle = OwnedProcess(gradle_command(arguments), gradle_environment(test_env))
         owned.append(gradle)
         (run_dir / "processes.json").write_text(json.dumps({"supervisor": os.getpid(),
             "firebase": firebase.process.pid, "gradle": gradle.process.pid}), encoding="utf-8")
