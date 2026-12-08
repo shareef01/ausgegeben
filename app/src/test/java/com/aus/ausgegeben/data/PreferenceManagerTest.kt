@@ -68,6 +68,18 @@ class PreferenceManagerTest {
     }
 
     @Test
+    fun preferencesBinding_isSetPerAccount_andClearedOnSignOut() = runTest {
+        val prefs = newManager()
+        assertEquals(null, prefs.preferencesBoundUid())
+        prefs.bindPreferencesTo("uid-a")
+        assertEquals("uid-a", prefs.preferencesBoundUid())
+        // Sign-out clears local account state; the next account starts unbound, so its
+        // cloud document wins the first sync instead of this device's leftovers.
+        prefs.clearAccountLocalState()
+        assertEquals(null, prefs.preferencesBoundUid())
+    }
+
+    @Test
     fun beginExpenseSubmission_neverTakesFieldValues_alwaysMintsAFreshId() = runTest {
         val prefs = newManager()
         val a = prefs.beginExpenseSubmission()

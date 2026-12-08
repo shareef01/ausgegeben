@@ -33,7 +33,7 @@ node qa/states.mjs after
 
 **Status:** direction and inventory for Round 3. No visual code changes were made in Round 2, by
 design — this document exists so the visual pass has an agreed target instead of being improvised.
-**Branch:** `ui/ux-audit-and-polish` · **Companion:** `docs/ui-ux-audit.md` (defects + evidence).
+**Branch:** `ui/ux-audit-and-polish` · **Companion:** `docs/archive/2026-11-25/ui-ux-audit.md` (defects + evidence).
 
 ---
 

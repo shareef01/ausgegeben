@@ -4,8 +4,9 @@ import { en } from '../src/i18n/en';
 /** Matches `.env.emulator` and `firebase.json`'s `emulators` block. */
 export const PROJECT_ID = 'demo-ausgegeben';
 const API_KEY = 'fake-api-key';
-const AUTH_EMULATOR = 'http://127.0.0.1:9099';
-const FIRESTORE_EMULATOR = 'http://127.0.0.1:8080';
+/** Hosts exported by `firebase emulators:exec`; defaults match firebase.json. */
+export const AUTH_EMULATOR = `http://${process.env.FIREBASE_AUTH_EMULATOR_HOST ?? '127.0.0.1:9099'}`;
+export const FIRESTORE_EMULATOR = `http://${process.env.FIRESTORE_EMULATOR_HOST ?? '127.0.0.1:8080'}`;
 
 /** Create a user directly against the Auth emulator's REST API, pre-verified so the
  * app's write paths (gated on `emailVerified`) work without an email round-trip. */

@@ -56,24 +56,29 @@ class AusgegebenApplication : Application(), Configuration.Provider {
      */
     private fun maybeUseFirebaseEmulators(): Boolean {
         if (!BuildConfig.DEBUG) return false
-        val requested = try {
-            val clazz = Class.forName("android.os.SystemProperties")
-            clazz.getMethod("get", String::class.java, String::class.java)
-                .invoke(null, "debug.ausgegeben.fb_emulators", "") == "1"
-        } catch (_: Exception) {
-            false
-        }
-        if (!requested) return false
+        if (debugSystemProperty("debug.ausgegeben.fb_emulators") != "1") return false
+        // Optional port overrides for hosts where another project's emulators already hold
+        // 9099/8080 (docs/development.md); defaults match firebase.json.
+        val authPort = debugSystemProperty("debug.ausgegeben.fb_auth_port").toIntOrNull() ?: 9099
+        val firestorePort = debugSystemProperty("debug.ausgegeben.fb_firestore_port").toIntOrNull() ?: 8080
         return try {
-            // 10.0.2.2 = host loopback from the Android emulator
-            FirebaseAuth.getInstance().useEmulator("10.0.2.2", 9099)
-            FirebaseFirestore.getInstance().useEmulator("10.0.2.2", 8080)
-            Log.i(TAG, "Using local Firebase emulators (auth:9099, firestore:8080)")
+            FirebaseAuth.getInstance().useEmulator(FirestoreClient.EMULATOR_HOST, authPort)
+            FirebaseFirestore.getInstance().useEmulator(FirestoreClient.EMULATOR_HOST, firestorePort)
+            FirestoreClient.emulatorFirestorePort = firestorePort
+            Log.i(TAG, "Using local Firebase emulators (auth:$authPort, firestore:$firestorePort)")
             true
         } catch (e: Exception) {
             Log.w(TAG, "Failed to hook Firebase emulators", e)
             false
         }
+    }
+
+    private fun debugSystemProperty(name: String): String = try {
+        Class.forName("android.os.SystemProperties")
+            .getMethod("get", String::class.java, String::class.java)
+            .invoke(null, name, "") as String
+    } catch (_: Exception) {
+        ""
     }
 
     private fun installAppCheck() {

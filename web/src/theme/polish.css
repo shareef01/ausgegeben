@@ -265,38 +265,9 @@
     0 0 0 1px rgba(0, 0, 0, 0.04) !important;
 }
 
-[data-theme='light'] .ledger-container {
-  box-shadow:
-    0 1px 4px rgba(0, 0, 0, 0.04),
-    0 4px 16px rgba(0, 0, 0, 0.05),
-    0 0 0 1px rgba(0, 0, 0, 0.05) !important;
-}
-
-[data-theme='light'] .fab-synthesis {
-  box-shadow:
-    0 4px 16px color-mix(in srgb, var(--color-accent) 25%, transparent),
-    0 0 0 4px color-mix(in srgb, var(--color-accent) 10%, transparent) !important;
-}
-
 /* Light theme — text contrast improvements */
 [data-theme='light'] .text-on-surface-variant {
   color: var(--color-on-surface-variant);
-}
-
-[data-theme='light'] .opacity-50 {
-  opacity: 0.58;
-}
-
-[data-theme='light'] .opacity-55 {
-  opacity: 0.62;
-}
-
-[data-theme='light'] .opacity-60 {
-  opacity: 0.68;
-}
-
-[data-theme='light'] .opacity-70 {
-  opacity: 0.78;
 }
 
 /* Shared readability: never wash secondary text further */
@@ -305,12 +276,6 @@
 .settings-row__sub,
 .settings-section__title {
   color: var(--color-on-surface-variant);
-}
-
-.text-black,
-.bg-income.text-black,
-.bg-\[\#10B981\].text-black {
-  color: var(--color-on-income, #000000) !important;
 }
 
 /* Floating dock that carries the bottom nav pill + add button on mobile.
@@ -419,7 +384,6 @@
 .fab-add {
   background: var(--color-income);
   color: var(--color-on-income, #000000);
-  box-shadow: 0 3px 10px color-mix(in srgb, var(--color-background) 28%, transparent);
   /* In the mobile dock the FAB is a flex sibling of the pill: it must never shrink or be
      overlapped by a widening pill. */
   flex: 0 0 auto;
@@ -469,10 +433,6 @@
   .app-header__add-label {
     display: inline;
   }
-}
-
-[data-theme='light'] .ledger-container {
-  background: var(--color-surface);
 }
 
 [data-theme='light'] .card--pro,

@@ -19,6 +19,9 @@ import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth, signInWit
 import { connectFirestoreEmulator, doc, getFirestore, setDoc, writeBatch } from 'firebase/firestore';
 
 const PROJECT_ID = process.env.PROJECT_ID ?? 'demo-ausgegeben';
+// Same variables `firebase emulators:exec` exports; defaults match firebase.json.
+const AUTH_HOST = process.env.FIREBASE_AUTH_EMULATOR_HOST ?? '127.0.0.1:9099';
+const FIRESTORE_HOST = process.env.FIRESTORE_EMULATOR_HOST ?? '127.0.0.1:8080';
 const PASSWORD = 'qa-password-123';
 const argb = (hex) => hex | 0;
 
@@ -98,7 +101,7 @@ async function signInFresh(auth, email) {
     if (e.code !== 'auth/email-already-in-use') throw e;
   }
   const first = await signInWithEmailAndPassword(auth, email, PASSWORD);
-  const res = await fetch('http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:update?key=fake-api-key', {
+  const res = await fetch(`http://${AUTH_HOST}/identitytoolkit.googleapis.com/v1/accounts:update?key=fake-api-key`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer owner' },
     body: JSON.stringify({ localId: first.user.uid, emailVerified: true }),
@@ -123,9 +126,9 @@ async function writeAll(db, uid, collection, docs) {
 async function main() {
   const app = initializeApp({ apiKey: 'fake-api-key', authDomain: 'localhost', projectId: PROJECT_ID, appId: '1:0:web:0' });
   const auth = getAuth(app);
-  connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
+  connectAuthEmulator(auth, `http://${AUTH_HOST}`, { disableWarnings: true });
   const db = getFirestore(app);
-  connectFirestoreEmulator(db, '127.0.0.1', 8080);
+  connectFirestoreEmulator(db, FIRESTORE_HOST.split(':')[0], Number(FIRESTORE_HOST.split(':')[1]));
 
   const emptyUid = await signInFresh(auth, 'qa-empty@ausgegeben.test');
   const batch = writeBatch(db);

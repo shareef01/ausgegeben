@@ -462,7 +462,8 @@ fun MainApp(
                                                 val result = snackbarHostState.showSnackbar(
                                                     message = deletedMessage,
                                                     actionLabel = undoLabel,
-                                                    duration = SnackbarDuration.Short
+                                                    // Long (about 10 s) leaves slower users time to undo.
+                                                    duration = SnackbarDuration.Long
                                                 )
                                                 if (result == SnackbarResult.ActionPerformed) {
                                                     expenseViewModel.undoSoftDelete(expense)

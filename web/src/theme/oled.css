@@ -10,23 +10,11 @@
 }
 
 [data-theme='dark'] body,
-[data-theme='dark'] .app-shell,
-[data-theme='dark'] .app-container {
+[data-theme='dark'] .app-shell {
   background: var(--color-background);
 }
 
 /* ── Balance colors ── */
-[data-theme='dark'] .finance-summary-card__balance--positive .money--hero-display {
-  color: var(--color-balance-positive);
-}
-
-[data-theme='dark'] .finance-summary-card__balance--negative .money--hero-display {
-  color: var(--color-balance-negative);
-}
-
-[data-theme='dark'] .finance-summary-card__balance--neutral .money--hero-display {
-  color: var(--color-on-background);
-}
 
 [data-theme='dark'] .finance-stat-chip__label {
   color: var(--color-label-muted);

@@ -1,6 +1,8 @@
 import { expect, test } from '@playwright/test';
 import { en } from '../src/i18n/en';
-import { createVerifiedUser, resetAuthEmulator, resetFirestoreEmulator } from './helpers';
+import { createVerifiedUser, FIRESTORE_EMULATOR, resetAuthEmulator, resetFirestoreEmulator } from './helpers';
+
+const FIRESTORE_PORT = new URL(FIRESTORE_EMULATOR).port;
 
 /**
  * Preference-load recovery.
@@ -33,8 +35,8 @@ test('an unreadable preferences document offers retry or continue, and retry rec
   await createVerifiedUser(email, PASSWORD);
 
   // Break Firestore before the app ever subscribes to preferences.
-  await page.route('**/*:8080/**', (route) => route.abort());
-  await page.route('**/localhost:8080/**', (route) => route.abort());
+  await page.route(`**/*:${FIRESTORE_PORT}/**`, (route) => route.abort());
+  await page.route(`**/localhost:${FIRESTORE_PORT}/**`, (route) => route.abort());
 
   await signInExpectingRecovery(page, email);
 
@@ -48,8 +50,8 @@ test('an unreadable preferences document offers retry or continue, and retry rec
   await expect(recovery.getByRole('button', { name: en.actionRetry })).toBeFocused();
 
   // Restore connectivity and retry: the real snapshot must arrive and the app continue.
-  await page.unroute('**/*:8080/**');
-  await page.unroute('**/localhost:8080/**');
+  await page.unroute(`**/*:${FIRESTORE_PORT}/**`);
+  await page.unroute(`**/localhost:${FIRESTORE_PORT}/**`);
   await recovery.getByRole('button', { name: en.actionRetry }).click();
 
   const skip = page.getByRole('button', { name: en.onboardingSkip });
@@ -69,8 +71,8 @@ test('continuing on the device never re-enters onboarding for a returning accoun
   // sign-in below a genuine *returning* sign-in instead of depending on timing.
   await new Promise((resolve) => setTimeout(resolve, 1_100));
 
-  await page.route('**/*:8080/**', (route) => route.abort());
-  await page.route('**/localhost:8080/**', (route) => route.abort());
+  await page.route(`**/*:${FIRESTORE_PORT}/**`, (route) => route.abort());
+  await page.route(`**/localhost:${FIRESTORE_PORT}/**`, (route) => route.abort());
   await signInExpectingRecovery(page, email);
 
   const recovery = page.getByRole('alert');

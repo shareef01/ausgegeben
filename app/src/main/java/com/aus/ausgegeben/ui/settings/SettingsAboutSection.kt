@@ -1,7 +1,7 @@
 package com.aus.ausgegeben.ui.settings
 
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -40,7 +40,7 @@ fun SettingsAboutSection(
                     title = stringResource(R.string.settings_support),
                     onClick = {
                         val intent = Intent(Intent.ACTION_SENDTO).apply {
-                            data = Uri.parse("mailto:support@ausgegeben.app")
+                            data = "mailto:support@ausgegeben.app".toUri()
                             putExtra(Intent.EXTRA_SUBJECT, "Ausgegeben Support")
                         }
                         try {

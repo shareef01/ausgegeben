@@ -48,10 +48,6 @@ body.is-scroll-locked {
     min-height: -webkit-fill-available;
     -webkit-overflow-scrolling: touch;
   }
-
-  .app-shell {
-    min-height: -webkit-fill-available;
-  }
 }
 
 /* ── UI Anchor Stability ── */
@@ -63,17 +59,9 @@ body.is-scroll-locked {
 
 /* ── Transaction Sheet Fit ── */
 
-.sheet--transaction {
-  max-height: 94vh;
-  max-height: 94dvh;
-  padding-bottom: calc(40px + var(--safe-bottom-pad, var(--safe-bottom)));
-}
-
 /* ── Touch Interaction ── */
 
-.pressable-row,
-.btn,
-.numpad__key {
+.btn {
   /* Prevent browser gestures interfering with custom ones */
   touch-action: pan-y pinch-zoom;
   /* Prevent selection */

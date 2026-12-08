@@ -54,7 +54,8 @@ export function CategoryBudgetManager() {
     {allocation.overAllocated > 0 && <p role="status">{t('categoryBudgetAbove')}: {formatAmount(allocation.overAllocated, currency)}</p>}
     {incomplete && <p role="status">{t('categoryBudgetIncomplete')}</p>}
     {!rows.length && <p>{t('categoryBudgetEmpty')}</p>}
-    <div className="settings-budget-edit__actions">{categories.map(c => {
+    {!selected && categories.length > 0 && <p id="category-budget-pick-hint">{t('categoryBudgetPick')}</p>}
+    <div className="settings-budget-edit__actions category-budgets__pick" role="group" aria-describedby={!selected && categories.length > 0 ? 'category-budget-pick-hint' : undefined}>{categories.map(c => {
       const b = budgetsById.get(c.id);
       return <button type="button" className="btn btn-secondary" key={c.id} onClick={e => { editorTrigger.current = e.currentTarget; setSelected(c.id); setAmount(b ? formatAmountForInput(b.monthlyLimit, locale) : ''); setThreshold(String(b?.warningThresholdPercent ?? 80)); setRevision(b?.updatedAt ?? null); setTouched(false); setError(false); }}>{c.name}{b ? ` · ${formatAmount(b.monthlyLimit, currency)} · ${b.warningThresholdPercent}%` : ''}</button>;
     })}</div>

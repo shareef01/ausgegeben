@@ -17,18 +17,6 @@
   margin-bottom: 0;
 }
 
-.settings-page__version {
-  margin: 0;
-  font-size: 0.875rem;
-  color: var(--color-on-surface-variant);
-}
-
-.settings-layout {
-  display: flex;
-  flex-direction: column;
-  gap: 24px;
-}
-
 .settings-account {
   display: flex;
   align-items: center;
@@ -968,9 +956,6 @@
   font-weight: 800;
   color: var(--color-on-income, #000000);
   background: var(--color-income);
-  box-shadow:
-    0 1px 0 color-mix(in srgb, #ffffff 28%, transparent) inset,
-    0 4px 14px color-mix(in srgb, var(--color-income) 32%, transparent);
 }
 
 .segmented__item--active.segmented__item--expense {
@@ -1542,12 +1527,6 @@
   text-transform: none;
   letter-spacing: 0.01em;
   color: var(--color-on-surface-variant);
-}
-
-@media (min-width: 768px) {
-  .content-col {
-    padding-bottom: 88px;
-  }
 }
 
 /* ═══════════════════════════════════════════════════
@@ -2213,6 +2192,7 @@
   background: color-mix(in srgb, var(--color-on-surface) 4%, var(--color-surface));
   color: var(--color-on-surface);
   font-size: 0.8125rem;
+  font-weight: 600;
   cursor: pointer;
   transition: all 0.15s ease;
   box-sizing: border-box;
@@ -2227,13 +2207,6 @@
 /* ═══════════════════════════════════════════════════
  *  TRANSACTION LIST — divider between rows
  *  ═══════════════════════════════════════════════════ */
-
-.transaction-list-divider {
-  width: calc(100% - 100px);
-  margin: 0 24px 0 76px;
-  border: none;
-  border-top: 1px solid color-mix(in srgb, var(--color-outline) 28%, transparent);
-}
 
 /* ═══════════════════════════════════════════════════
  *  TOAST HOST — bottom notification bar
@@ -2357,7 +2330,16 @@
   font-size: 0.9375rem;
   font-weight: 600;
   color: var(--color-on-surface);
-  overflow-wrap: anywhere;
+  /* `anywhere` split long German names mid-word on phones ("Lebensmitt / el").
+     Hyphenate at syllables (html[lang] is kept in step with the app language) and
+     cap at two lines; the full name stays in the row's accessible label. */
+  overflow-wrap: break-word;
+  hyphens: auto;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
 }
 
 .transaction-row__pending {
@@ -2619,19 +2601,6 @@
   border-radius: 20px;
 }
 
-.categories-empty__icon {
-  width: 48px;
-  height: 48px;
-  border-radius: 16px;
-  background: var(--glass-bg);
-  border: 1px solid var(--surface-border);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--color-on-surface-variant);
-  margin-bottom: 4px;
-}
-
 .categories-empty__text {
   font-size: 0.875rem;
   font-weight: 600;
@@ -2639,28 +2608,6 @@
 }
 
 /* Category selection grid — active state indicator */
-.category-grid-btn {
-  position: relative;
-}
-
-.category-grid-btn::after {
-  content: '';
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--color-accent);
-  opacity: 0;
-  transform: scale(0);
-  transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.category-grid-btn.border-accent::after {
-  opacity: 1;
-  transform: scale(1);
-}
 
 /* ═══════════════════════════════════════════════════
  *  CASH FLOW CHART — container polish
@@ -3160,51 +3107,13 @@
   box-shadow: 0 4px 12px color-mix(in srgb, var(--color-income) 35%, transparent);
 }
 
-.section-title {
-  font-size: 0.75rem;
-  font-weight: 700;
-  text-transform: none;
-  letter-spacing: 0.01em;
-  color: var(--color-on-surface-variant);
-  padding: 8px 4px 4px;
-}
-
 /* ═══════════════════════════════════════════════════
  *  VISUAL RHYTHM — consistent section gaps
  *  ═══════════════════════════════════════════════════ */
 
-.workspace-grid section + section {
-  margin-top: 40px;
-}
-
-.workspace-grid .ledger-container + .ledger-container {
-  margin-top: 0;
-}
-
 /* ═══════════════════════════════════════════════════
  *  SETTINGS — sync indicator pulse
  *  ═══════════════════════════════════════════════════ */
-
-.sync-indicator {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 14px;
-  border-radius: 9999px;
-  font-size: 0.75rem;
-  font-weight: 700;
-  text-transform: none;
-  letter-spacing: 0.01em;
-}
-
-.sync-indicator::before {
-  content: '';
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
-  animation: sync-pulse 2s ease-in-out infinite;
-}
 
 @keyframes sync-pulse {
   0%, 100% { opacity: 1; box-shadow: 0 0 0 0 currentColor; }
@@ -4405,14 +4314,6 @@
   text-align: center;
 }
 
-.onboarding-card__title {
-  margin: 0 0 4px;
-}
-
-.onboarding-card__tagline {
-  color: var(--color-on-surface-variant);
-}
-
 .onboarding-slide {
   display: flex;
   flex-direction: column;
@@ -4744,20 +4645,6 @@
   accent-color: var(--color-accent);
 }
 
-.account-profile-card__avatar {
-  width: 56px;
-  height: 56px;
-  border-radius: 9999px;
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-  font-weight: 800;
-  font-size: 1.25rem;
-  background: color-mix(in srgb, var(--color-income) 18%, transparent);
-  color: var(--color-income-text);
-  text-transform: uppercase;
-}
-
 .settings-signout-btn {
   margin-left: 0;
   min-height: 44px;
@@ -4834,9 +4721,6 @@
 }
 
 /* Account card always spans full width */
-.settings-account-card {
-  grid-column: 1 / -1;
-}
 
 .settings-row {
   transition: background-color 0.15s ease;
@@ -4867,49 +4751,8 @@
 }
 
 /* ── Insights page layout ── */
-.insights-layout {
-  display: flex;
-  flex-direction: column;
-  gap: 28px;
-}
 
 /* Page-title + period-picker flex header */
-.insights-title-row {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  margin-bottom: 0;
-}
-
-@media (min-width: 640px) {
-  .insights-title-row {
-    flex-direction: row;
-    align-items: flex-end;
-    justify-content: space-between;
-  }
-}
-
-@media (min-width: 768px) {
-  .insights-body {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 24px;
-    align-items: start;
-  }
-
-  .insights-categories {
-    display: flex;
-    flex-direction: column;
-    gap: 20px;
-  }
-}
-
-@media (min-width: 1024px) {
-  .insights-body {
-    grid-template-columns: minmax(340px, 400px) 1fr;
-    gap: 32px;
-  }
-}
 
 /* Category names and financial limits remain usable on narrow screens and large text. */
 .category-budgets .btn {
@@ -4921,6 +4764,18 @@
   /* These chips carry category names the user typed; .btn's lowercase would show
      "BVG" as "bvg" here and nowhere else. User text is never case-transformed. */
   text-transform: none;
+}
+/* The category picker rendered at full button size (48px, 1rem bold), louder than the
+   card's own headline. Chip scale like the Record category filters; 44px keeps the
+   minimum touch target. */
+.category-budgets .category-budgets__pick {
+  gap: 8px;
+}
+.category-budgets .category-budgets__pick .btn {
+  min-height: 44px;
+  padding: 8px 14px;
+  font-size: 0.875rem;
+  font-weight: 600;
 }
 .category-budgets progress {
   width: 100%;

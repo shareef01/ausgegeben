@@ -1,7 +1,7 @@
 # UX & Engineering Changelog
 
 ## Design System & Themes
-- Created framework-independent [`design-tokens.json`](../design-tokens.json) synchronized with Web (`web/src/theme/tokens.ts`) and Android (`ThemePalettes.kt`, `DesignTokens.kt`).
+- Created framework-independent [`design-tokens.json`](../../../design-tokens.json) synchronized with Web (`web/src/theme/tokens.ts`) and Android (`ThemePalettes.kt`, `DesignTokens.kt`).
 - Added local-device **High Contrast Light** and **High Contrast Dark** themes targeting WCAG AAA (`≥ 7:1` text, `≥ 4.5:1` outlines), with automatic `prefers-contrast: more` detection on Web and Settings toggles on both platforms.
 - Added local-device **Privacy Mode** (`•••••` visual balance masking) across Record, Insights, Budgets, Charts, and Settings on Web (`p` shortcut + header toggle) and Android (header toggle + Settings switch).
 - Distinguished **Dark** (`#0B0D10` obsidian canvas) from **AMOLED** (`#000000` pure black), eliminated neon chrome glows, resolved `sunset` income/expense hue collision (`#34D399` vs `#FF7A85`), and raised all 11 palette outlines to pass WCAG 1.4.11 (`≥ 3.0:1`).

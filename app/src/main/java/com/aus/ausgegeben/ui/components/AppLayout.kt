@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.aus.ausgegeben.ui.theme.AppLayoutTokens
@@ -36,6 +38,17 @@ fun Modifier.sheetImeAndNavBarPadding(): Modifier =
 fun isWideScreen(): Boolean {
     val configuration = LocalConfiguration.current
     return configuration.screenWidthDp >= 600
+}
+
+/**
+ * True for short windows such as a phone in landscape. Reads the window size, not
+ * the screen, and treats a not-yet-measured window (zero) as normal height.
+ */
+@Composable
+fun isCompactHeight(): Boolean {
+    val heightPx = LocalWindowInfo.current.containerSize.height
+    if (heightPx == 0) return false
+    return with(LocalDensity.current) { heightPx.toDp() } < 480.dp
 }
 
 /** Bottom nav bar height (Scaffold already reserves this in content padding). */

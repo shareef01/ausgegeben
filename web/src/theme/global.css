@@ -21,7 +21,8 @@ body {
   text-rendering: optimizeLegibility;
 }
 
-button, input, textarea {
+/* select included: without it every <select> fell back to the system UI font. */
+button, input, textarea, select {
   font: inherit;
 }
 
@@ -42,15 +43,6 @@ button {
   clip: rect(0, 0, 0, 0);
   white-space: nowrap;
   border: 0;
-}
-
-.btn-interactive {
-  transition: transform 0.2s cubic-bezier(0.2, 0, 0, 1), opacity 0.2s ease, filter 0.2s ease;
-}
-
-.btn-interactive:active {
-  transform: scale(0.96);
-  opacity: 0.9;
 }
 
 /* ── Focus-visible: accessible outline ring ── */
@@ -217,8 +209,6 @@ a {
 .tabular-nums,
 .money,
 .money--body,
-.money--hero-display,
-.money--stat,
 .transaction-row__amount,
 .budget-bar__labels,
 .budget-bar__status,
@@ -228,25 +218,6 @@ a {
 input[type='number'] {
   font-variant-numeric: tabular-nums;
   font-feature-settings: 'tnum' 1, 'lnum' 1;
-}
-
-.money--hero-display {
-  font-size: clamp(2.5rem, 8vw, 4rem);
-  font-weight: 900;
-  letter-spacing: -0.05em;
-  line-height: 1;
-  color: var(--color-on-background);
-  background: var(--hero-balance-gradient, none);
-  -webkit-background-clip: unset;
-  background-clip: unset;
-  -webkit-text-fill-color: unset;
-  filter: none;
-}
-
-.money--hero-display[style*='--hero-balance-gradient'],
-.finance-summary-card__balance .money--hero-display {
-  /* solid readable color; tone classes override via parent */
-  color: inherit;
 }
 
 /* ── App header (mark + icon nav) ── */
@@ -301,9 +272,6 @@ input[type='number'] {
   border-radius: var(--nav-radius);
   pointer-events: none;
   background: var(--color-income);
-  box-shadow:
-    0 1px 0 color-mix(in srgb, #ffffff 28%, transparent) inset,
-    0 4px 16px color-mix(in srgb, var(--color-income) 36%, transparent);
   transform: translateX(calc(var(--nav-i) * (var(--nav-w) + var(--nav-gap))));
   transition:
     transform var(--dur-base, 0.28s) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),

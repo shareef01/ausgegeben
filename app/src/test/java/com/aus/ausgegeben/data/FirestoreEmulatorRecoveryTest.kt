@@ -38,6 +38,11 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.util.UUID
 
+/** Emulator hosts as `firebase emulators:exec` exports them; defaults match firebase.json. */
+private val FIRESTORE_HOST: String = System.getenv("FIRESTORE_EMULATOR_HOST") ?: "127.0.0.1:8080"
+private val AUTH_HOST: String = System.getenv("FIREBASE_AUTH_EMULATOR_HOST") ?: "127.0.0.1:9099"
+private val FIRESTORE_PORT: Int = FIRESTORE_HOST.substringAfter(':').toInt()
+
 /**
  * Production-path recovery integration tests (DATA-2) against the real Firebase
  * Android SDK and the real Firestore + Auth emulators.
@@ -107,8 +112,8 @@ class FirestoreEmulatorRecoveryTest {
      * auth failures instead of skipping when only half the stack is up.
      */
     private fun firestoreEmulatorReachable(): Boolean = try {
-        val (code, _) = http("GET", "http://127.0.0.1:8080/")
-        val (authCode, _) = http("GET", "http://127.0.0.1:9099/")
+        val (code, _) = http("GET", "http://$FIRESTORE_HOST/")
+        val (authCode, _) = http("GET", "http://$AUTH_HOST/")
         code in 200..299 && authCode in 200..299
     } catch (_: Exception) {
         false
@@ -149,7 +154,7 @@ class FirestoreEmulatorRecoveryTest {
         val signUp = JSONObject(
             httpOkOrThrow(
                 "POST",
-                "http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signUp?key=$apiKey",
+                "http://$AUTH_HOST/identitytoolkit.googleapis.com/v1/accounts:signUp?key=$apiKey",
                 JSONObject()
                     .put("email", userEmail)
                     .put("password", password)
@@ -159,7 +164,7 @@ class FirestoreEmulatorRecoveryTest {
         )
         httpOkOrThrow(
             "POST",
-            "http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:update?key=$apiKey",
+            "http://$AUTH_HOST/identitytoolkit.googleapis.com/v1/accounts:update?key=$apiKey",
             JSONObject()
                 .put("localId", signUp.getString("localId"))
                 .put("emailVerified", true)
@@ -230,9 +235,16 @@ class FirestoreEmulatorRecoveryTest {
         // Emulator absent → skip cleanly so `testProdDebugUnitTest` stays runnable
         // offline. scripts/run-firestore-recovery-tests.sh fails CI if these tests end
         // up skipped instead of executed.
+        //
+        // Opt-in only: the suite runs when the canonical runner requires it or when the
+        // emulator hosts are exported (`firebase emulators:exec` does both). Probing the
+        // default ports alone let a plain unit-test run attach to whatever emulator held
+        // 8080/9099 -- including another project's, with different rules.
+        val required = System.getenv("RECOVERY_INTEGRATION_REQUIRED") == "true"
+        assumeTrue(required || System.getenv("FIRESTORE_EMULATOR_HOST") != null)
         val reachable = firestoreEmulatorReachable()
-        if (System.getenv("RECOVERY_INTEGRATION_REQUIRED") == "true") {
-            assertTrue("Required Firestore/Auth emulators are unavailable on 127.0.0.1:8080 and :9099", reachable)
+        if (required) {
+            assertTrue("Required Firestore/Auth emulators are unavailable on $FIRESTORE_HOST and $AUTH_HOST", reachable)
         } else {
             assumeTrue(reachable)
         }
@@ -259,7 +271,7 @@ class FirestoreEmulatorRecoveryTest {
             .setApplicationId("1:123456789012:android:${UUID.randomUUID()}")
             .build())
         firebaseAuth = FirebaseAuth.getInstance(firebaseApp)
-        firebaseAuth.useEmulator("127.0.0.1", 9099)
+        firebaseAuth.useEmulator(AUTH_HOST.substringBefore(':'), AUTH_HOST.substringAfter(':').toInt())
         email = "recovery-${UUID.randomUUID()}@example.com"
         createVerifiedUser(email)
         runRecoveryTest {
@@ -293,7 +305,7 @@ class FirestoreEmulatorRecoveryTest {
             ?: error("no signed-in user for remote assertion")
         val text = httpOkOrThrow(
             "GET",
-            "http://127.0.0.1:8080/v1/projects/$projectId/databases/(default)/documents" +
+            "http://$FIRESTORE_HOST/v1/projects/$projectId/databases/(default)/documents" +
                 "/users/$uid/categories",
             headers = mapOf("Authorization" to "Bearer $idToken"),
         )
@@ -306,13 +318,13 @@ class FirestoreEmulatorRecoveryTest {
         return category.getString("name").substringAfterLast("/")
     }
 
-    private fun configureFirestore(instance: FirebaseFirestore, port: Int = 8080) {
+    private fun configureFirestore(instance: FirebaseFirestore, port: Int = FIRESTORE_PORT) {
         // Robolectric cannot execute this SDK's persistent SQLite cache. The durable
         // journal remains real DataStore; only the Firestore cache is memory-only.
         instance.firestoreSettings = FirebaseFirestoreSettings.Builder()
             .setLocalCacheSettings(MemoryCacheSettings.newBuilder().build())
             .build()
-        instance.useEmulator("127.0.0.1", port)
+        instance.useEmulator(FIRESTORE_HOST.substringBefore(':'), port)
     }
 
     @After
@@ -345,7 +357,7 @@ class FirestoreEmulatorRecoveryTest {
     }
 
     private fun expenseUrl(documentId: String? = null) =
-        "http://127.0.0.1:8080/v1/projects/$projectId/databases/(default)/documents" +
+        "http://$FIRESTORE_HOST/v1/projects/$projectId/databases/(default)/documents" +
             "/users/$uid/expenses" + (documentId?.let { "/$it" } ?: "")
 
     /**
@@ -534,7 +546,7 @@ class FirestoreEmulatorRecoveryTest {
      */
     @Test
     fun int3b_offlineInsertAndRetryWithSameOperationId_commitsExactlyOneRemoteDocument() = runRecoveryTest {
-        CuttableProxy("127.0.0.1", 8080).use { proxy ->
+        CuttableProxy(FIRESTORE_HOST.substringBefore(':'), FIRESTORE_PORT).use { proxy ->
             // Route this test's SDK client through the relay. The emulator REST API used
             // by remoteExpenses() stays direct, as the independent view of the server.
             db.terminate().await()

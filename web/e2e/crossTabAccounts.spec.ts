@@ -1,6 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
 import { en } from '../src/i18n/en';
 import {
+  AUTH_EMULATOR,
+  FIRESTORE_EMULATOR,
   createVerifiedUser,
   PROJECT_ID,
   readLocalStorage,
@@ -61,7 +63,7 @@ async function currentUid(page: Page): Promise<string | null> {
 }
 
 async function uidForEmail(email: string): Promise<string> {
-  const res = await fetch('http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=fake-api-key', {
+  const res = await fetch(`${AUTH_EMULATOR}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=fake-api-key`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, password: PASSWORD, returnSecureToken: true }),
@@ -176,7 +178,7 @@ test('signing out in one session-only tab leaves a different account in another 
 /** Notes of the expenses the Firestore emulator holds for `uid` (admin read, bypasses rules). */
 async function serverNotes(uid: string): Promise<string[]> {
   const res = await fetch(
-    `http://127.0.0.1:8080/v1/projects/${PROJECT_ID}/databases/(default)/documents/users/${uid}/expenses`,
+    `${FIRESTORE_EMULATOR}/v1/projects/${PROJECT_ID}/databases/(default)/documents/users/${uid}/expenses`,
     { headers: { Authorization: 'Bearer owner' } },
   );
   const body = (await res.json()) as { documents?: { fields?: { note?: { stringValue?: string } } }[] };
@@ -205,7 +207,7 @@ test('another account signing out never deletes a trusted-device tab’s writes 
 
   // B loses its connection to Firestore and saves an expense: it waits in the on-disk queue.
   const unsent = 'bravo-unsent-while-offline';
-  await tabB.route('**://127.0.0.1:8080/**', (route) => route.abort());
+  await tabB.route(`**://${FIRESTORE_EMULATOR.replace('http://', '')}/**`, (route) => route.abort());
   await addExpenseWithNote(tabB, unsent);
   await expect(tabB.getByText(unsent)).toBeVisible({ timeout: 15_000 });
 
@@ -218,7 +220,7 @@ test('another account signing out never deletes a trusted-device tab’s writes 
 
   // Before, B closed its instance at once and A deleted the shared cache with the queued
   // write in it: once back online, the expense never reached the server.
-  await tabB.unroute('**://127.0.0.1:8080/**');
+  await tabB.unroute(`**://${FIRESTORE_EMULATOR.replace('http://', '')}/**`);
   await expect.poll(() => serverNotes(b), { timeout: 20_000 }).toContain(unsent);
   expect(await currentUid(tabB)).toBe(b);
 });

@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
@@ -123,6 +124,8 @@ class PreferencesCloudSync @Inject constructor(
                         // the real cloud preferences. Web has the same rule (await_server).
                         if (shouldCreateFromLocal(exists = false, fromCache = snap.metadata.isFromCache)) {
                             authoritativeRead = true
+                            // No cloud document: this device's values become the account's.
+                            preferenceManager.bindPreferencesTo(uid)
                             snapshotForPush()?.let { writeRemote(uid, it, session) }
                         } else {
                             readyAfterSnapshot = false
@@ -134,11 +137,29 @@ class PreferencesCloudSync @Inject constructor(
                     }
                     val remote = parseRemote(snap.data) ?: return@launch
                     authoritativeRead = true
-                    when (prefsLwwAction(remote.updatedAt, localAt)) {
-                        PrefsLwwAction.APPLY_REMOTE -> applyRemote(remote)
+                    // A server answer is needed before local values may become bound:
+                    // a stale cached copy of the document must not settle the first sync.
+                    val bound = preferenceManager.preferencesBoundUid() == uid
+                    if (!bound && snap.metadata.isFromCache) {
+                        readyAfterSnapshot = false
+                        return@launch
+                    }
+                    when (prefsSyncAction(remote.updatedAt, localAt, bound)) {
+                        PrefsLwwAction.APPLY_REMOTE -> applyRemote(
+                            if (bound) {
+                                remote
+                            } else {
+                                // Onboarding just finished on this device stays finished.
+                                remote.copy(
+                                    onboardingComplete = remote.onboardingComplete ||
+                                        preferenceManager.onboardingCompleteFlow.first(),
+                                )
+                            },
+                        )
                         PrefsLwwAction.PUSH_LOCAL -> snapshotForPush()?.let { writeRemote(uid, it, session) }
                         PrefsLwwAction.HOLD -> _syncError.value = null
                     }
+                    if (!bound && current()) preferenceManager.bindPreferencesTo(uid)
                 } finally {
                     if (readyAfterSnapshot && current()) _preferencesReady.value = true
                 }

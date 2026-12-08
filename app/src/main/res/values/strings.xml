@@ -127,7 +127,6 @@
     <string name="settings_replace_backup_explain">This will replace your current data with the backup contents. An automatic safety snapshot will be created before any changes begin.</string>
     <string name="settings_replace_backup_preflight">Backup transactions: %1$d\nBackup categories: %2$d\n\nCurrent transactions to remove: %3$d\nCurrent categories affected: %4$d\nCurrent categories kept (not in the backup): %5$d\n\nA recovery snapshot will be created before changes begin.</string>
     <string name="settings_replace_success">Data replaced successfully</string>
-    <string name="settings_replace_failed">Failed to replace data: %1$s</string>
     <string name="settings_replace_fingerprint_mismatch">Selected backup does not match the unfinished operation.</string>
     <string name="settings_replace_unresolved_banner">A previous backup replacement did not finish.</string>
     <string name="settings_replace_resume">Resume replacement</string>
@@ -282,7 +281,10 @@
 
     <!-- Categories -->
     <string name="screen_categories">Categories</string>
-    <string name="category_total_count">%1$d total</string>
+    <plurals name="category_total_count">
+        <item quantity="one">%1$d total</item>
+        <item quantity="other">%1$d total</item>
+    </plurals>
     <string name="category_new">New</string>
     <string name="category_empty_title">No categories yet</string>
     <string name="category_empty_subtitle">Tap New to create your first category</string>
@@ -308,7 +310,6 @@
     <string name="picker_hour">hour</string>
     <string name="picker_minute">minute</string>
     <string name="category_edit">Edit</string>
-    <string name="category_add">Add category</string>
     <string name="category_error_add_failed">Failed to add category</string>
     <string name="category_error_update_failed">Failed to update category</string>
     <string name="category_error_delete_failed">Failed to delete category</string>
@@ -339,9 +340,6 @@
     <!-- Bills charts -->
     <string name="bills_section_expenses">Expenses</string>
     <string name="bills_section_income">Income</string>
-    <string name="bills_total_income">Total income</string>
-    <string name="bills_total_expense">Total expense</string>
-    <string name="bills_total_transfers">Total transfers</string>
     <string name="bills_section_transfers">Transfers</string>
     <string name="chart_total_label">total</string>
     <string name="chart_overview_title">Income vs expenses</string>
@@ -387,7 +385,6 @@
     <string name="record_row_actions_for">More actions: %1$s</string>
     <string name="desc_transfer_row">%1$s transfer of %2$s. %3$s</string>
     <string name="record_category_filter">Filter by category</string>
-    <string name="filter_all_categories">All categories</string>
     <string name="record_pick_month">Pick a month</string>
     <string name="record_clear_month_filter">Back to this month</string>
     <string name="record_gesture_hints">Swipe left to delete · Swipe right to edit · Long-press for more</string>
@@ -406,9 +403,6 @@
     <string name="category_deduplicate_confirm">Merge</string>
     <string name="settings_deduplicate_label">Deduplicate categories</string>
     <string name="auth_content_desc_back">Go back</string>
-    <string name="auth_content_desc_password_visibility">Toggle password visibility</string>
-    <string name="chart_content_desc_cashflow">Cash flow chart showing income and expense trends</string>
-    <string name="chart_content_desc_income_expense">Income and expense overview chart</string>
     <string name="add_unsaved_changes_title">Unsaved changes</string>
     <string name="add_unsaved_changes_body">You have unsaved changes. Discard them?</string>
     <string name="add_discard">Discard</string>

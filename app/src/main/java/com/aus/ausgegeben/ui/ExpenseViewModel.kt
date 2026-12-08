@@ -383,7 +383,6 @@ class ExpenseViewModel(
         // does not call this, so filters still restore across process recreation. A
         // transient account-less view model must not erase the incoming account's state.
         if (ownerUid != null) clearSavedFilters()
-        super.onCleared()
     }
 
     fun toggleCategory(id: String) {
