@@ -236,7 +236,7 @@ are marked "upcoming" and left out of "spent so far". The
 | Suite | What it proves |
 |---|---|
 | Web unit (Vitest), about 800 tests | Parsing, aggregation, budgets, recurrence, backup format, auth/session lifecycle |
-| Android unit (JUnit + Robolectric), about 510 tests | The same contracts in Kotlin, ViewModels, repositories, backup and restore planning |
+| Android unit (JUnit + Robolectric), about 530 tests | The same contracts in Kotlin, ViewModels, repositories, backup and restore planning |
 | Shared fixtures (`testdata/`) | Kotlin and TypeScript produce identical results for money, totals, budgets, receipts and snapshots |
 | Firestore rules (emulator), 155 tests | Ownership, schema, cent precision, revisions, restore fencing, account-deletion tombstone |
 | Emulator integration, 190 tests | Repositories, restore failure injection, recurring races, offline cut-over |

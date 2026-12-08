@@ -1,0 +1,212 @@
+# Ausgegeben — release audit and working log (2026-12)
+
+**Base commit:** `6089a2c5` (`main`, tag `v2.2.1`, working tree clean) · **Working branch:** `release/2.3-audit` (local only)
+**Release candidate:** v2.2.2. Notes, migration, rollout, rollback and the publication checklist are in [`docs/releases/v2.2.2.md`](../releases/v2.2.2.md).
+**Host:** Linux, Node 24.22.3, npm 11.19.1, OpenJDK 21.0.13.1, Android SDK 37, Playwright Chromium.
+
+This file is the persistent log for the December 2026 release audit. It is written so the
+work can be resumed after a context break: the checklist at the end is the source of truth
+for what is done. Nothing in this audit was pushed, tagged, deployed or published, no
+production data was read or written, and every test used synthetic data on local
+emulators (a dedicated AVD and Firebase emulators on ports separate from other projects).
+
+---
+
+## 1. Baseline (v2.2.1, before any change)
+
+| Gate | Command | Exit | Result |
+|---|---|---|---|
+| Web install | `cd web && npm ci` | 0 | |
+| Typecheck | `npm run lint` | 0 | |
+| CSS class lint | `npm run lint:css` | 0 | |
+| Telemetry lint | `npm run lint:telemetry` | 0 | |
+| Hooks lint | `npm run lint:hooks` | 0 | |
+| Prod env guard | `npm run test:prod-env` | 0 | |
+| Web unit tests | `npm test` | 0 | 72 files / 799 tests passed |
+| Web build | `npm run build` | 0 | 39 precache entries (1494 KiB); `firebase-firestore` 531 kB / 154 kB gzip |
+| npm audit | `npm audit --audit-level=high` | 0 | 0 high/critical; 3 moderate dev-only (`@opentelemetry/core` via `firebase-tools`) |
+| Android unit | `./gradlew testProdDebugUnitTest` | 1 | 525 tests, **15 failed**: `FirestoreEmulatorRecoveryTest` attached to another project's emulator on 8080/9099 (I4 below); no product test failed |
+| Android lint | `./gradlew lintProdDebug` | 0 | 0 errors, 62 warnings |
+| Firestore rules | `npm run test:rules` (isolated ports) | 0 | 155 passed |
+| Emulator integration | `npm run test:emulator` (isolated ports) | 0 | 190 passed |
+| Playwright e2e | `npm run test:e2e` (isolated ports) | 0 | 41 passed |
+
+The default emulator ports were held by an unrelated local project, so emulator gates
+used `firebase.emulator.alt.json` (auth 9399, Firestore 8380) through
+`firebase emulators:exec --config ../firebase.emulator.alt.json`. The env overrides that
+make this possible are part of this release (I4).
+
+---
+
+## 2. Release candidate run (v2.2.2)
+
+Run on 2026-12-08 at `a1a2a592` (plus this file), from `web/` unless noted. Emulator
+gates use `npx firebase emulators:exec --config ../firebase.emulator.alt.json …` with the
+same `--only` and `--project` as the npm scripts.
+
+| Gate | Command | Exit | Result |
+|---|---|---|---|
+| Typecheck | `npm run lint` | 0 | PASS |
+| CSS class lint | `npm run lint:css` | 0 | PASS |
+| Telemetry lint | `npm run lint:telemetry` | 0 | PASS |
+| Hooks lint | `npm run lint:hooks` | 0 | PASS |
+| Prod env guard | `npm run test:prod-env` | 0 | PASS |
+| Web unit tests | `npm test` | 0 | PASS: 73 files / 805 tests (baseline 799; +6) |
+| Web build | `npm run build` | 0 | PASS: 39 precache entries (1495 KiB); `firebase-firestore` 531 kB / 154 kB gzip |
+| npm audit | `npm audit --audit-level=high` | 0 | PASS: 0 high/critical; 3 moderate dev-only (I14) |
+| Firestore rules | `vitest.rules.config.ts` in `emulators:exec --only firestore` | 0 | PASS: 4 files / 155 tests |
+| Emulator integration | `vitest.emulator.config.ts` in `emulators:exec --only firestore` | 0 | PASS: 21 files / 190 tests |
+| Playwright e2e | `npx playwright test` in `emulators:exec --only auth,firestore` | 0 | PASS: 41 tests (two expected "could not reach backend" logs come from the offline tests) |
+| Android recovery | repo root: `RECOVERY_INTEGRATION_REQUIRED=true ./gradlew testProdDebugUnitTest --tests '*FirestoreEmulatorRecoveryTest*'` in `emulators:exec --only auth,firestore` | 0 | PASS: 15/15 scenarios, 0 skipped. Run directly because the runner script needs the default ports (I5) |
+| Android unit | `./gradlew testProdDebugUnitTest` | 0 | PASS: 528 tests, 0 failed, 15 skipped (the emulator scenarios above) |
+| Android lint | `./gradlew lintProdDebug` | 0 | PASS: 0 errors, 62 warnings (I15) |
+| Android debug APK | `./gradlew assembleProdDebug` | 0 | PASS |
+| Android release (R8) | `./gradlew assembleProdRelease` | 1 → see next row | In the main checkout the owner's local `keystore.properties` points at a keystore that is not on this machine, so `validateSigningProdRelease` fails after R8 completes. Not a code defect |
+| Android release, unsigned | `./gradlew assembleProdRelease` in a clean worktree with no `keystore.properties` | 0 | PASS: `app-prod-release-unsigned.apk`, 7.4 MB, versionName 2.2.2, versionCode 20202 (> 2.2.1). Unsigned by design here; CI signs it |
+
+---
+
+## 3. Issue register
+
+Severity: **P0** data loss or security exposure in normal use · **P1** wrong data or a
+broken core flow · **P2** misleading output or a broken secondary flow · **P3** polish,
+maintainability, tooling.
+
+| ID | Sev | Area | Finding | Root cause | Status / evidence |
+|---|---|---|---|---|---|
+| I1 | P1 | Android sync | Signing in on a fresh install overwrote the account's preferences on every device (reproduced: monthly budget 2000 → null). | Pre-sign-in onboarding stamps a current revision, so last-write-wins preferred the device's defaults over the account document. | **Fixed** `889a8391`. Preferences are bound to the account that last synced them (sealed key, cleared on sign-out); an unbound device takes the server document first. Tests: `PrefsLwwTest` (2 new), `PreferenceManagerTest` (1 new). Re-verified on the AVD: the budget stays €2,000 locally and in Firestore. |
+| I2 | P2 | Web Record | "Upcoming scheduled bills" counted one occurrence per template (a weekly bill counted once in 30 days) and printed raw ISO dates. | The card read `nextDate` only. | **Fixed** `ff30ebf0`. `upcomingRecurringExpenses` enumerates occurrences with the materializer's arithmetic and sums minor units; 5 new tests. |
+| I3 | P2 | Insights (both) | Spending pace extrapolates one-off bills: rent on the 1st projects €5,259.77 for a month that will end near €1,500. | Linear `spent / elapsedDays × daysInMonth` with no notion of fixed or recurring costs. | **Deferred.** The fix changes shared semantics on both clients and needs a new parity fixture, which is too much for a patch release. Visible in `docs/screenshots/web/mobile-insights-dark.png`. |
+| I4 | P3 | Test tooling | A plain Android unit-test run attached to any emulator on 8080/9099 and failed 15 scenarios; web suites and seeds could not run beside another Firebase project. | Hard-coded hosts; the suite gated on a port probe. | **Fixed** `73899c0d`. Hosts come from `FIREBASE_AUTH_EMULATOR_HOST` / `FIRESTORE_EMULATOR_HOST`; the suite is opt-in (`RECOVERY_INTEGRATION_REQUIRED=true` or the env var). |
+| I5 | P3 | Tooling | `scripts/firestore_recovery_runner.py` still hard-codes 8080/9099/4400/4500/9150 and fails closed when they are taken. | Ports in a constant. | **Open.** The same 15 scenarios ran directly against the isolated emulator (§2). CI is unaffected. |
+| I6 | P3 | Web copy | v2.2.0 labels broke the lowercase interface voice (en + de). | New keys added without the convention. | **Fixed** `73899c0d`; regression test in `src/i18n/index.test.ts`. |
+| I7 | P3 | Web layout | Long German category names split mid-word on 360 px phones. | No hyphenation or clamp on `.transaction-row__title`. | **Fixed** `73899c0d` (hyphens + 2-line clamp). |
+| I8 | P3 | Web layout | Amount-range placeholders truncated in the desktop filter column; `<select>` rendered in the system font; desktop day headers as tall as rows. | Long placeholder strings; the font reset missed `select`; header padding. | **Fixed** `73899c0d`. |
+| I9 | P3 | Web Settings | Category-budget picker chips were small, with no instruction. | | **Fixed** `73899c0d` (44 px targets, hint linked with `aria-describedby`). |
+| I10 | P3 | Tooling | The screenshot script forced a theme through the synced preference and left it set on the account, so later captures (including Android's "light" set) rendered dark. | The theme is a cloud preference. | **Fixed** in this release: the script restores `system` afterwards. |
+| I11 | P3 | Android Record | The day header reads "07 Dec Mon"; web reads "Mon, Dec 07". | Pattern order. | **Open** (cosmetic). |
+| I12 | P3 | Android | The delete undo snackbar uses `SnackbarDuration.Short` (about 4 s). A confirmation dialog comes first, so losing data takes two deliberate steps. | | **Open**, noted for accessibility (`Long` would suit slower users). |
+| I13 | P3 | Maintainability | Web CSS is 8,540 lines across 10 files with overlapping layers (`pages.css`, `premium.css`, `layout.css`); 24 docs in `docs/` plus 8 root reports overlap. | Accretion across audits. | **Open.** Recommendation: consolidate CSS by component and move superseded audit reports to `docs/archive/`. Not a patch-release change. |
+| I14 | P3 | Dependencies | 3 moderate advisories in dev-only `firebase-tools` → `@opentelemetry/core`. | Upstream. | **Accepted**; not shipped to users. |
+| I15 | P3 | Android lint | Warnings, 0 errors (count in §2). | Mostly dependency-version and unused-resource notices. | **Open.** |
+
+No P0 was found.
+
+---
+
+## 4. Feature parity (deltas, also in `docs/FEATURE_PARITY.md`)
+
+- **Upcoming scheduled bills card:** web only. Android shows upcoming current-month items
+  in the summary and in the recurring manager. Recorded as a known difference.
+- **New-device preferences:** both clients now let the account's settings win the first
+  sync (web already merged pre-read edits field by field; Android fixed by I1).
+- **Monthly budget bar:** on both. On Android it appears for the "This month" period, as on web.
+- **Totals:** identical on both clients for the same account (§6).
+
+## 5. Design-system assessment
+
+- The shared tokens (`design-tokens.json` → `tokens.ts` / `ThemePalettes.kt`) hold up: the
+  same account renders the same hierarchy, colours and figures on both clients in light
+  and dark (`docs/screenshots/`).
+- The lowercase interface voice on web is a deliberate identity and is now pinned by a
+  test. Android uses sentence case, which is idiomatic there, so each platform is consistent.
+- The weak point is the web CSS (I13): several layers restyle the same components, which
+  is how the `select` font and the day-header spacing drifted.
+- Touch targets: the web budget picker is now 44 px (I9); Android keypad keys are 48 dp.
+
+## 6. Financial, offline, recurring and backup verification
+
+**Hand reconciliation (synthetic account, December 2026):** earned €3,024.99 − spent
+€1,357.33 = net €1,667.66 on both clients. Bills €1,039.25 is 77% of spending (76.6%).
+The monthly budget reads €1,357.33 / €2,000 = 67.9%. Category budgets read Shopping
+129.99/150 (87%), Dining 58.70/120 (49%) and Groceries 62.40/300 (21%), identical on both
+clients. A second, heavier German dataset also reconciled (category sums, percentages,
+net, savings rate).
+
+**Integer money:** both clients convert with `toMinorUnits`/`fromMinorUnits` and sum
+integers. Shared fixtures in `testdata/` run in both suites. The rules reject sub-cent
+and ≥ 1e9 amounts.
+
+**Sync (manual, AVD and web against the same emulator project):** an Android add shows
+up on web and a web add shows up on Android. An Android edit from 7.89 to 8.50 is stored
+and shown. Delete followed by undo restores the row. Delete without undo removes the
+Firestore document once the undo window closes.
+
+**Recurring:** templates seeded on web appear on Android with the correct next dates.
+Pause writes `enabled: false` and resume restores it. Deterministic receipts, the 20-step
+catch-up bound and concurrent materialization are covered by the emulator suite (§2).
+
+**Offline and restore:** covered by automated suites only in this audit: the emulator
+integration suite (TCP-proxy network cuts, restore failure injection, lease fencing) and
+the 15 Android recovery scenarios. A manual backup export → replace-restore on a device
+was **not** performed.
+
+## 7. Security and privacy assessment
+
+- Firestore rules are unchanged since v2.2.1 and pass the full emulator suite (ownership,
+  schema, cent precision, revisions, restore fencing).
+- The new Android key goes through the existing sealed-preferences path and is cleared
+  with the rest of the account state on sign-out.
+- No logging was added. The new code paths do not put amounts, notes or identifiers into
+  diagnostics.
+- Screenshots and seeds use a synthetic, emulator-only account. No real records were opened.
+- The Spark plan is preserved. App Check enforcement is unchanged (not enforced, by
+  design). No new services and no paid infrastructure.
+
+## 8. Journeys
+
+| Journey | Platform | Result | Notes |
+|---|---|---|---|
+| Sign in, onboarding skipped | Android, web | PASS | Synthetic account on emulators |
+| New device keeps account settings | Android | PASS | I1, reproduced before the fix and re-verified after |
+| Add expense (keypad, category, note) | Android | PASS | €12.34 Dining stored as 12.34 |
+| Add expense (form) | Web | PASS | |
+| Sync Android → web, web → Android | Both | PASS | Same emulator project, live listeners |
+| Edit amount | Android | PASS | 7.89 → 8.50 reached Firestore |
+| Delete with confirmation, undo | Android | PASS | Undo restores the row; without undo the document is removed |
+| Monthly budget bar | Both | PASS | 67.9% / 68.5% after the sync test row, both correct |
+| Category budgets | Both | PASS | Identical figures |
+| Recurring manager list, pause, resume | Android | PASS | `enabled` toggles in Firestore |
+| Upcoming scheduled bills | Web | PASS | Every occurrence in 30 days; readable date |
+| Insights totals and percentages | Both | PASS | Hand-reconciled (§6) |
+| Spending pace | Both | PARTIAL | Correct arithmetic, misleading with early one-off bills (I3) |
+| Light and dark themes | Both | PASS | `docs/screenshots/` |
+| Responsive web 360 / 390 / 1280 / 1440 / 1600 px | Web | PASS | Plus e2e `responsive.spec.ts`, `layout.spec.ts` |
+| Backup export / replace restore | Both | PARTIAL | Automated suites pass; no manual device run (§9) |
+| Offline write then reconnect | Both | PARTIAL | Automated (TCP proxy, recovery scenarios); no manual airplane-mode run |
+| Upgrade from v2.2.1 on a real phone | Android | BLOCKED | No device approved for testing; rollout step 3 |
+| Signed release install | Android | BLOCKED | Release keystore not on this machine; CI signs |
+| Tablet, landscape, large fonts | Android | NOT RUN | |
+
+## 9. Evidence and what was not verified
+
+**Evidence:** README screenshots in `docs/screenshots/` were regenerated from the synthetic
+account by `web/scripts/capture-screenshots.mjs` and `scripts/capture-android-screenshots.mjs`.
+The v2.2.1 screenshots (the "before") remain in git history at `6089a2c5`. Raw AVD
+captures from the manual journeys sit in the git-ignored `.artifacts/2026-12-audit/`.
+The per-fix before/after web captures taken during the audit were lost in a scratch-folder
+cleanup between sessions; the fixes they showed are each covered by tests or by the
+regenerated screenshots.
+
+**Not verified:**
+
+- Signed release APK: the production keystore is not on this machine, so the locally
+  built release artifact is unsigned. CI signs and verifies it at release time.
+- Upgrade in place from v2.2.1 on a real phone (rollout step 3).
+- Android tablet, landscape and large font scales; iOS Safari for the web app.
+- Manual backup export/restore on a device (automated suites only).
+
+---
+
+## Checklist
+
+- [x] Repository discovery (branch, tags, docs, CI, toolchain)
+- [x] Baseline web gates
+- [x] Baseline Android gates
+- [x] Rules / emulator / e2e baseline
+- [x] Audit + issue register
+- [x] Fixes with regression tests
+- [x] Visual evidence (see §9 for what was lost)
+- [x] README + screenshots
+- [x] Release candidate prep (`docs/releases/v2.2.2.md`, version 2.2.2, no tag)
+- [x] Final verification (§2; open items in §3 and §9)
