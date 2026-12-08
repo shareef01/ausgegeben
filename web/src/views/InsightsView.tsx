@@ -488,6 +488,10 @@ function SpendingPaceCard({ pace, currency }: { pace: SpendingPace; currency: st
         </div>
       </div>
 
+      {!isCompleted && pace.fixedExpenses > 0 ? (
+        <p className="insights-metric-card__footnote tabular-nums">{t('insightsPaceFixedNote', { amount: fmt(pace.fixedExpenses) })}</p>
+      ) : null}
+
       <div className="insights-metric-card__progress">
         <div
           className="insights-metric-card__bar"

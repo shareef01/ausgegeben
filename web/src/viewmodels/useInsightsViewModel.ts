@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Category, InsightsUiState, Expense } from '@/models/types';
 import { expenseRepository } from '@/repositories/expenseRepository';
 import { usePreferencesStore } from '@/services/preferencesStore';
+import { useRecurringStore } from '@/services/recurringStore';
 import {
   computeAllTimeAverages,
   computeCashFlowTrend,
@@ -33,6 +34,8 @@ export function useInsightsViewModel() {
   const setAnalyticsPeriod = usePreferencesStore((s) => s.setAnalyticsPeriod);
   const locale = usePreferencesStore((s) => s.locale);
   const monthlyBudget = usePreferencesStore((s) => s.monthlyBudget);
+  // Recurring bills are counted once in the pace projection instead of extrapolated.
+  const recurringTemplates = useRecurringStore((s) => s.rows);
   const [categories, setCategories] = useState<Category[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [priorExpenses, setPriorExpenses] = useState<Expense[]>([]);
@@ -208,7 +211,7 @@ export function useInsightsViewModel() {
     // `today` rather than Date.now(): these only need the day (in progress?, tomorrow's
     // cut-off, day of month), and it makes the cards recompute when the date changes.
     const { comparison, pace, categoryMovers } = range
-      ? computePeriodInsights(expenses, priorExpenses, categories, range, monthlyBudget, today)
+      ? computePeriodInsights(expenses, priorExpenses, categories, range, monthlyBudget, today, recurringTemplates)
       : { comparison: null, pace: null, categoryMovers: [] };
 
     const allTimeAverages = !range ? computeAllTimeAverages(expenses) : null;
@@ -240,6 +243,7 @@ export function useInsightsViewModel() {
     categories,
     range,
     monthlyBudget,
+    recurringTemplates,
     periodKey,
     selectedOption.label,
     loading,

@@ -2,6 +2,7 @@ package com.aus.ausgegeben.util
 
 import com.aus.ausgegeben.data.entity.Category
 import com.aus.ausgegeben.data.entity.Expense
+import com.aus.ausgegeben.data.entity.RecurringTemplate
 import com.aus.ausgegeben.ui.isExpense
 import com.aus.ausgegeben.ui.isIncome
 import com.aus.ausgegeben.ui.isTransfer
@@ -31,6 +32,8 @@ data class SpendingPace(
     val projectedOverBudget: Double?,
     /** Actual expense spending used for the projection (before future-dated rows). */
     val actualExpenses: Double = 0.0,
+    /** Recurring bills counted once in an active month's projection (0 otherwise). */
+    val fixedExpenses: Double = 0.0,
 )
 
 data class CategoryMover(
@@ -142,6 +145,9 @@ fun rowsCountedToDate(
  * @param scheduledExpenses spending dated after today in an active month. People log rent or a
  *   bill before it is due; it is added to the projection once rather than extrapolated as daily
  *   spending, and ignored for past and future months. Mirrors web's computeSpendingPace.
+ * @param fixedExpenses the part of [currentExpenses] that is a recurring bill ([isFixedCost]).
+ *   In an active month it is counted once, and only the rest sets the daily average that is
+ *   projected over the month: rent paid on the 1st no longer reads as rent every day.
  */
 fun computeSpendingPace(
     currentExpenses: Double,
@@ -149,6 +155,7 @@ fun computeSpendingPace(
     nowMillis: Long = System.currentTimeMillis(),
     monthlyBudget: Double? = null,
     scheduledExpenses: Double = 0.0,
+    fixedExpenses: Double = 0.0,
 ): SpendingPace? {
     if (rangeMillis == null) return null
     val (start, end) = rangeMillis
@@ -161,6 +168,9 @@ fun computeSpendingPace(
     val dailyAverage: Double
     val projectedTotal: Double
     val currentExpMinor = CurrencyUtils.toMinorUnits(currentExpenses)
+    // Never more than what was spent: the fixed part is a subset of currentExpenses.
+    val fixedMinor = CurrencyUtils.toMinorUnits(fixedExpenses).coerceIn(0L, max(currentExpMinor, 0L))
+    var countedFixedMinor = 0L
 
     when {
         nowMillis >= end -> {
@@ -177,10 +187,11 @@ fun computeSpendingPace(
             val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
             val dayOfMonth = cal.get(Calendar.DAY_OF_MONTH)
             daysElapsed = min(max(dayOfMonth, 1), daysInMonth)
-            val dailyAverageMinor = (currentExpMinor.toDouble() / daysElapsed.toDouble()).roundToLong()
+            val dailyAverageMinor = ((currentExpMinor - fixedMinor).toDouble() / daysElapsed.toDouble()).roundToLong()
             dailyAverage = CurrencyUtils.fromMinorUnits(dailyAverageMinor)
+            countedFixedMinor = fixedMinor
             projectedTotal = CurrencyUtils.fromMinorUnits(
-                dailyAverageMinor * daysInMonth + CurrencyUtils.toMinorUnits(scheduledExpenses),
+                dailyAverageMinor * daysInMonth + fixedMinor + CurrencyUtils.toMinorUnits(scheduledExpenses),
             )
         }
     }
@@ -206,7 +217,29 @@ fun computeSpendingPace(
         budget = budget,
         projectedOverBudget = projectedOverBudget,
         actualExpenses = currentExpenses,
+        fixedExpenses = CurrencyUtils.fromMinorUnits(countedFixedMinor),
     )
+}
+
+/**
+ * Whether [expense] is a recurring bill for the spending pace: an expense with the same
+ * category and amount (to the cent) as an enabled monthly or yearly expense template.
+ *
+ * Rows a template generates always match it, and so does the same bill logged by hand
+ * (rent entered before its template existed). Daily and weekly templates are left out on
+ * purpose: they recur within the month, so extrapolating them is already right.
+ * Mirrors web `isFixedCost`.
+ */
+fun isFixedCost(expense: Expense, templates: List<RecurringTemplate>): Boolean {
+    if (!expense.isExpense()) return false
+    val minor = CurrencyUtils.toMinorUnits(expense.amount)
+    return templates.any { t ->
+        t.enabled &&
+            t.transactionType == "expense" &&
+            (t.frequency == "monthly" || t.frequency == "yearly") &&
+            t.categoryId == expense.categoryId &&
+            CurrencyUtils.toMinorUnits(t.amount) == minor
+    }
 }
 
 fun computeCategoryMovers(

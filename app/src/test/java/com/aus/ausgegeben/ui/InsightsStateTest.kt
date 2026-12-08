@@ -317,4 +317,69 @@ class InsightsStateTest {
         )
         assertTrue(state.categoryMovers.isEmpty())
     }
+
+    // --- Recurring bills counted once in the pace (I3) ---
+
+    private val rentTemplate = com.aus.ausgegeben.data.entity.RecurringTemplate(
+        id = "6f1c2a10-5b7e-4c1d-9a2b-1d3e5f7a9b01", amount = 950.0, categoryId = "c2", note = "Rent",
+        transactionType = "expense", frequency = "monthly", interval = 1, startDate = "2026-10-01", endDate = null,
+        timeZone = "Europe/Berlin", enabled = true, nextIndex = 2, nextDate = "2026-12-01", createdAt = 1L, updatedAt = 1L,
+    )
+
+    private fun rentMonth() = listOf(
+        dated("c2", 950.0, at(2026, 11, 1, 10)),
+        dated("c1", 70.0, at(2026, 11, 2)),
+        dated("c1", 70.0, at(2026, 11, 12)),
+    )
+
+    @Test
+    fun buildInsightsState_rentMatchingATemplate_isCountedOnce() {
+        val state = buildInsightsState(
+            "EUR", listOf(groceries, dining), rentMonth(), "month:2026-11", truncated = false,
+            monthlyBudget = 1500.0, nowMillis = now, recurringTemplates = listOf(rentTemplate),
+        )
+        // Groceries 140 over 14 days -> 10/day -> 300 for 30 days, plus rent 950 once.
+        val pace = state.pace!!
+        assertEquals(10.0, pace.dailyAverage, 0.0)
+        assertEquals(1250.0, pace.projectedTotal, 0.0)
+        assertEquals(950.0, pace.fixedExpenses, 0.0)
+        assertEquals(1090.0, pace.actualExpenses, 0.0)
+        org.junit.Assert.assertNull(pace.projectedOverBudget)
+    }
+
+    @Test
+    fun buildInsightsState_rentWithoutTemplate_keepsLinearProjection() {
+        val state = buildInsightsState(
+            "EUR", listOf(groceries, dining), rentMonth(), "month:2026-11", truncated = false,
+            monthlyBudget = 1500.0, nowMillis = now,
+        )
+        // 1,090 / 14 = 77.857... -> 77.86 per day x 30.
+        assertEquals(2335.80, state.pace!!.projectedTotal, 0.0)
+        assertEquals(0.0, state.pace!!.fixedExpenses, 0.0)
+        assertEquals(835.80, state.pace!!.projectedOverBudget!!, 0.0)
+    }
+
+    @Test
+    fun buildInsightsState_recurringBillDatedLater_isNotCountedTwice() {
+        val rows = listOf(
+            dated("c1", 70.0, at(2026, 11, 2)),
+            dated("c1", 70.0, at(2026, 11, 12)),
+            dated("c2", 950.0, at(2026, 11, 28)),
+        )
+        val state = buildInsightsState(
+            "EUR", listOf(groceries, dining), rows, "month:2026-11", truncated = false,
+            nowMillis = now, recurringTemplates = listOf(rentTemplate),
+        )
+        assertEquals(1250.0, state.pace!!.projectedTotal, 0.0)
+        assertEquals(0.0, state.pace!!.fixedExpenses, 0.0)
+    }
+
+    @Test
+    fun buildInsightsState_disabledTemplate_isIgnored() {
+        val state = buildInsightsState(
+            "EUR", listOf(groceries, dining), rentMonth(), "month:2026-11", truncated = false,
+            nowMillis = now, recurringTemplates = listOf(rentTemplate.copy(enabled = false)),
+        )
+        assertEquals(2335.80, state.pace!!.projectedTotal, 0.0)
+    }
 }

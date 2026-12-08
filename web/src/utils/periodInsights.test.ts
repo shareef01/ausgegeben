@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Category, Expense } from '@/models/types';
+import type { RecurringTemplate } from '@/services/recurrence';
 import {
   computePeriodInsights,
   computeSpendingPace,
@@ -96,5 +97,48 @@ describe('computePeriodInsights', () => {
     expect(comparison.expenseDelta).toBe(0);
     expect(pace?.projectedTotal).toBe(1000);
     expect(categoryMovers.map((m) => m.categoryId)).toContain('rent');
+  });
+});
+
+describe('computePeriodInsights with recurring bills (I3)', () => {
+  const rentTemplate: RecurringTemplate = {
+    id: '6f1c2a10-5b7e-4c1d-9a2b-1d3e5f7a9b01', amount: 950, categoryId: 'rent', note: 'Rent',
+    transactionType: 'expense', frequency: 'monthly', interval: 1, startDate: '2026-10-01', endDate: null,
+    timeZone: 'Europe/Berlin', enabled: true, nextIndex: 2, nextDate: '2026-12-01', createdAt: 1, updatedAt: 1,
+  };
+  const spent = () => [
+    row(950, new Date(2026, 10, 1, 10), 'rent'),
+    row(70, new Date(2026, 10, 2)),
+    row(70, new Date(2026, 10, 12)),
+  ];
+
+  it('counts rent paid on the 1st once instead of as daily spending', () => {
+    // Dining 140 over 14 days → 10/day → 300 for 30 days, plus rent 950 once.
+    const { pace } = computePeriodInsights(spent(), [], categories, NOV, 1500, NOW, [rentTemplate]);
+    expect(pace?.dailyAverage).toBe(10);
+    expect(pace?.projectedTotal).toBe(1250);
+    expect(pace?.fixedExpenses).toBe(950);
+    expect(pace?.projectedOverBudget).toBeNull();
+    expect(pace?.actualExpenses).toBe(1090);
+  });
+
+  it('keeps the old linear projection when no template matches', () => {
+    // 1,090 / 14 = 77.857… → 77.86 per day × 30.
+    const { pace } = computePeriodInsights(spent(), [], categories, NOV, 1500, NOW, []);
+    expect(pace?.projectedTotal).toBe(2335.8);
+    expect(pace?.fixedExpenses).toBe(0);
+    expect(pace?.projectedOverBudget).toBe(835.8);
+  });
+
+  it('does not count a recurring bill twice when it is dated later this month', () => {
+    const rows = [row(70, new Date(2026, 10, 2)), row(70, new Date(2026, 10, 12)), row(950, new Date(2026, 10, 28), 'rent')];
+    const { pace } = computePeriodInsights(rows, [], categories, NOV, null, NOW, [rentTemplate]);
+    expect(pace?.projectedTotal).toBe(1250);
+    expect(pace?.fixedExpenses).toBe(0);
+  });
+
+  it('ignores a disabled template', () => {
+    const { pace } = computePeriodInsights(spent(), [], categories, NOV, null, NOW, [{ ...rentTemplate, enabled: false }]);
+    expect(pace?.projectedTotal).toBe(2335.8);
   });
 });

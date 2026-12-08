@@ -360,6 +360,7 @@
     <string name="insights_pace_title">Ausgabentempo</string>
     <string name="insights_daily_average">Tagesdurchschnitt</string>
     <string name="insights_projected_total">Prognose Monatsende</string>
+    <string name="insights_pace_fixed_note">Inkl. %1$s wiederkehrende Rechnungen, einmal gezählt</string>
     <string name="insights_days_elapsed">Tag %1$d von %2$d</string>
     <string name="insights_projected_over_budget">Voraussichtlich %1$s über Budget</string>
     <string name="insights_on_track_budget">Im Budgetplan</string>

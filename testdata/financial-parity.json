@@ -133,8 +133,61 @@
         "projectedTotal": 0.0,
         "budget": 500.0,
         "projectedOverBudget": null
+      },
+      {
+        "case": "active month, rent counted once",
+        "note": "1,260.00 spent by the 15th, of which 950.00 is rent matching a monthly template. Daily average = (1,260.00 - 950.00) / 15 = 20.666... -> 20.67; projected = 20.67 x 31 + 950.00 = 1,590.77; over budget by 90.77. Linear extrapolation of the whole 1,260.00 would have read 2,604.00.",
+        "currentExpenses": 1260.0,
+        "fixedExpenses": 950.0,
+        "rangeStart": 1767222000000,
+        "rangeEnd": 1769900400000,
+        "nowMillis": 1768474800000,
+        "monthlyBudget": 1500.0,
+        "daysElapsed": 15,
+        "daysInMonth": 31,
+        "dailyAverage": 20.67,
+        "projectedTotal": 1590.77,
+        "budget": 1500.0,
+        "projectedOverBudget": 90.77,
+        "countedFixed": 950.0
+      },
+      {
+        "case": "past month, fixed costs change nothing",
+        "note": "A finished month is not projected: projected = actual, daily average = 1,260.00 / 31 = 40.645... -> 40.65, and nothing is reported as counted once.",
+        "currentExpenses": 1260.0,
+        "fixedExpenses": 950.0,
+        "rangeStart": 1767222000000,
+        "rangeEnd": 1769900400000,
+        "nowMillis": 1770714000000,
+        "monthlyBudget": 1500.0,
+        "daysElapsed": 31,
+        "daysInMonth": 31,
+        "dailyAverage": 40.65,
+        "projectedTotal": 1260.0,
+        "budget": 1500.0,
+        "projectedOverBudget": null,
+        "countedFixed": 0.0
       }
     ],
+    "fixedCost": {
+      "note": "A row is a recurring bill for the spending pace when it is an expense with the same category and amount (to the cent) as an enabled monthly or yearly expense template. Daily and weekly templates recur within the month, so their rows stay in the daily average.",
+      "templates": [
+        { "id": "6f1c2a10-5b7e-4c1d-9a2b-1d3e5f7a9b01", "amount": 950.0, "categoryId": "cat-rent", "note": "Rent", "transactionType": "expense", "frequency": "monthly", "interval": 1, "startDate": "2026-01-01", "endDate": null, "timeZone": "Europe/Berlin", "enabled": true, "nextIndex": 1, "nextDate": "2026-02-01", "createdAt": 1767222000000, "updatedAt": 1767222000000 },
+        { "id": "6f1c2a10-5b7e-4c1d-9a2b-1d3e5f7a9b02", "amount": 365.0, "categoryId": "cat-bus", "note": "Annual transit pass", "transactionType": "expense", "frequency": "yearly", "interval": 1, "startDate": "2026-01-02", "endDate": null, "timeZone": "Europe/Berlin", "enabled": true, "nextIndex": 1, "nextDate": "2027-01-02", "createdAt": 1767222000000, "updatedAt": 1767222000000 },
+        { "id": "6f1c2a10-5b7e-4c1d-9a2b-1d3e5f7a9b03", "amount": 42.5, "categoryId": "cat-food", "note": "Weekly groceries", "transactionType": "expense", "frequency": "weekly", "interval": 1, "startDate": "2026-01-05", "endDate": null, "timeZone": "Europe/Berlin", "enabled": true, "nextIndex": 2, "nextDate": "2026-01-19", "createdAt": 1767222000000, "updatedAt": 1767222000000 },
+        { "id": "6f1c2a10-5b7e-4c1d-9a2b-1d3e5f7a9b04", "amount": 12.99, "categoryId": "cat-food", "note": "Paused subscription", "transactionType": "expense", "frequency": "monthly", "interval": 1, "startDate": "2026-01-03", "endDate": null, "timeZone": "Europe/Berlin", "enabled": false, "nextIndex": 1, "nextDate": "2026-02-03", "createdAt": 1767222000000, "updatedAt": 1767222000000 }
+      ],
+      "cases": [
+        { "case": "rent matching the monthly template", "amount": 950.0, "categoryId": "cat-rent", "transactionType": "expense", "fixed": true },
+        { "case": "yearly template", "amount": 365.0, "categoryId": "cat-bus", "transactionType": "expense", "fixed": true },
+        { "case": "same amount, other category", "amount": 950.0, "categoryId": "cat-food", "transactionType": "expense", "fixed": false },
+        { "case": "one cent off", "amount": 950.01, "categoryId": "cat-rent", "transactionType": "expense", "fixed": false },
+        { "case": "weekly template stays in the daily average", "amount": 42.5, "categoryId": "cat-food", "transactionType": "expense", "fixed": false },
+        { "case": "disabled template", "amount": 12.99, "categoryId": "cat-food", "transactionType": "expense", "fixed": false },
+        { "case": "income is never a bill", "amount": 950.0, "categoryId": "cat-rent", "transactionType": "income", "fixed": false },
+        { "case": "transfer is never a bill", "amount": 950.0, "categoryId": "cat-rent", "transactionType": "transfer", "fixed": false }
+      ]
+    },
     "periodRanges": {
       "month:2026-01": [1767222000000, 1769900400000],
       "month:2026-02": [1769900400000, 1772319600000],

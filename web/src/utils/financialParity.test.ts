@@ -9,11 +9,13 @@ import {
   computeTotals,
   formatCsvAmount,
   groupByCategory,
+  isFixedCost,
 } from '@/utils/analytics';
 import { analyticsDateRangeMillis, dayKey } from '@/utils/periodUtils';
 import { budgetAllocation, categoryBudgetProgress, type CategoryBudget } from '@/services/categoryBudgets';
 import { createBackup } from '@/services/backupFormat';
 import type { Category, Expense } from '@/models/types';
+import type { RecurringTemplate } from '@/services/recurrence';
 
 /**
  * Cross-platform financial parity: the same synthetic fixture is executed by
@@ -174,6 +176,8 @@ describe('financial parity fixture (shared with Android FinancialParityTest)', (
         [pace.rangeStart, pace.rangeEnd],
         pace.nowMillis,
         pace.monthlyBudget,
+        0,
+        pace.fixedExpenses ?? 0,
       );
       expect(actual, pace.case).toEqual({
         daysElapsed: pace.daysElapsed,
@@ -184,7 +188,23 @@ describe('financial parity fixture (shared with Android FinancialParityTest)', (
         projectedOverBudget: pace.projectedOverBudget,
         actualExpenses: pace.currentExpenses,
         actualOverBudget: pace.currentExpenses > pace.monthlyBudget,
+        fixedExpenses: pace.countedFixed ?? 0,
       });
+    }
+  });
+
+  it('treats only rows matching an enabled monthly or yearly template as recurring bills', () => {
+    const templates: RecurringTemplate[] = expected.fixedCost.templates;
+    for (const c of expected.fixedCost.cases) {
+      const row: Expense = {
+        id: c.case,
+        amount: c.amount,
+        dateMillis: 1768474800000,
+        categoryId: c.categoryId,
+        note: '',
+        transactionType: c.transactionType,
+      };
+      expect(isFixedCost(row, templates), c.case).toBe(c.fixed);
     }
   });
 

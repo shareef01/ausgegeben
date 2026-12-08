@@ -356,6 +356,7 @@ export const de: Record<TranslationKey, string> = {
   insightsPaceTitle: 'ausgabentempo',
   insightsDailyAverage: 'tagesdurchschnitt',
   insightsProjectedTotal: 'prognose monatsende',
+  insightsPaceFixedNote: 'inkl. {amount} wiederkehrende rechnungen, einmal gezählt',
   insightsDaysElapsed: 'tag {day} von {total}',
   insightsProjectedOverBudget: 'voraussichtlich {amount} über budget',
   insightsOnTrackBudget: 'im budgetplan',
