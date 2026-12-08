@@ -13,7 +13,7 @@
 
 The theme choices are System, Light, Dark, AMOLED, Midnight, Ocean, Forest, Sunset, Lavender and Soft Light. System follows the OS. Keep AMOLED black and verify foreground against the surface that actually renders. Preserve the label next to financial color or a progress indicator.
 
-The CSS import order lives in [index.css](../web/src/theme/index.css). Native resets and focus belong in `global.css`. Layout and day-heading placement belong in `layout.css`. Form/category/editor rules and chart/budget styles belong in `pages.css`. Shared Record group surfaces and navigation refinements belong in `polish.css`. The existing `brand.css`, `ios.css`, `oled.css`, `premium.css` and `recurring.css` still carry product-specific rules. Consolidate a component by updating its governing selectors and removing superseded rules.
+The CSS import order lives in [index.css](../web/src/theme/index.css). Native resets and focus belong in `global.css`. Layout and day-heading placement belong in `layout.css`. Form/category/editor rules and chart/budget styles belong in `pages.css`. Navigation, the mobile dock and the app shell belong in `layout.css`, next to the layout rules they refine; recurring-transaction screens belong in `recurring.css`. There are no override layers any more (v2.3 folded `brand.css`, `oled.css`, `polish.css`, `ios.css` and `premium.css` into these files): put a component's theme, breakpoint and state variants directly after its base rules, never in a later file.
 
 ### Reproduce visual QA
 

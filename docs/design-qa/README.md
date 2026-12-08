@@ -148,6 +148,8 @@ Checked against the **real app**: the emulator now starts, using the workaround 
 `TEMP` plus `-Djdk.net.unixdomain.tmpdir` outside Temp. Seed with `scripts/seed-demo-data.mjs`
 and `scripts/seed-qa-data.mjs`.
 
+> **Since v2.3** the override files named below (`brand`, `oled`, `polish`, `ios`, `premium`) no longer exist: their rules were folded into `global.css`, `layout.css` and `pages.css` next to the components they style. This section records the state on 2026-10-29.
+
 **Inventory** (`node web/scripts/css-inventory.mjs`). The stylesheets cascade in this order:
 global → recurring → layout → pages → brand → oled → polish → ios → premium → index. Across them:
 

@@ -208,6 +208,10 @@
   }
 }
 
+.recurring-item--paused {
+  opacity: 0.76;
+}
+
 /* ── Editor: schedule fields, in the add dialog's "date" slot ── */
 .recurring-schedule {
   display: flex;

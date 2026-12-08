@@ -144,6 +144,11 @@ html {
 .text-income { color: var(--color-income-text); }
 .text-expense { color: var(--color-expense-text); }
 .text-on-surface-variant { color: var(--color-on-surface-variant); }
+
+/* Light theme — text contrast improvements */
+[data-theme='light'] .text-on-surface-variant {
+  color: var(--color-on-surface-variant);
+}
 .text-on-background { color: var(--color-on-background); }
 .shadow-2xl { box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.15); }
 .hover\:bg-on-surface\/5:hover { background: color-mix(in srgb, var(--color-on-surface) 5%, transparent); }
@@ -153,6 +158,15 @@ html {
 /* ── Positioning ── */
 .sticky { position: sticky; }
 .fixed { position: fixed; }
+
+/* ═══════════════════════════════════════════════════
+ *  MODAL & SHEET TRANSITIONS — Flagship easing
+ *  ═══════════════════════════════════════════════════ */
+
+/* Overlay backdrop */
+.fixed.inset-0.z-\[200\] {
+  animation: overlay-fade-in 0.25s ease both;
+}
 .absolute { position: absolute; }
 .relative { position: relative; }
 .inset-0 { inset: 0; }
@@ -207,11 +221,30 @@ html {
   }
 }
 
+@media (max-width: 767px) {
+  .sidebar-layout { gap: 12px; }
+}
+
+@media (min-width: 1440px) {
+  .sidebar-layout--record {
+    grid-template-columns: 300px 320px minmax(0, 1fr);
+    gap: 28px;
+  }
+
+  /* Side columns stay beside the list only while they fit the window (RecordView measures
+     this with useFitsViewport). Offset clears the sticky desktop header (~64px). */
+  .sidebar-layout--record [data-sticky] {
+    position: sticky;
+    top: 76px;
+    align-self: start;
+  }
+}
+
 /* ── Sidebar panel ──
    Scrolls with the page at every width. As a sticky box capped at the window height it
    clipped at both ends (the summary card's top cut off, "sort by" past the bottom) behind an
    inner scrollbar. The wide Record layout makes its own columns sticky only when they fit
-   (premium.css, ≥1440px). */
+   (the ≥1440px rules for .sidebar-layout--record above). */
 .sidebar-panel {
   display: flex;
   flex-direction: column;
@@ -223,6 +256,16 @@ html {
 @media (min-width: 1024px) {
   .sidebar-panel {
     gap: 16px;
+  }
+}
+
+@media (max-width: 767px) {
+  .sidebar-panel { gap: 10px; }
+}
+
+@media (min-width: 1440px) {
+  .sidebar-layout--record > .sidebar-panel {
+    display: contents;
   }
 }
 
@@ -260,6 +303,17 @@ html {
   }
 }
 
+@media (max-width: 767px) {
+  .content-col { gap: 14px; }
+}
+
+@media (min-width: 768px) {
+  /* The floating add button is gone on desktop, so no space needs reserving under the list. */
+  .content-col {
+    padding-bottom: 48px;
+  }
+}
+
 /* ── Widget group (summary card + budget bar) ── */
 .widget-stack {
   display: flex;
@@ -271,6 +325,10 @@ html {
   .widget-stack {
     gap: 16px;
   }
+}
+
+@media (max-width: 767px) {
+  .widget-stack { gap: 10px; }
 }
 
 /* ── Page title ── */
@@ -426,4 +484,324 @@ html {
 
 .txn-day-header--upcoming {
   justify-content: flex-start;
+}
+
+/* ── Empty state ── */
+
+.empty-state {
+  padding: 48px 16px;
+}
+
+/* Floating dock that carries the bottom nav pill + add button on mobile.
+   Replaces an undefined arbitrary utility class that left the dock with
+   position:fixed but no bottom offset — pushing it below the viewport. */
+.mobile-dock {
+  position: fixed;
+  bottom: calc(1.25rem + var(--safe-bottom-pad, var(--safe-bottom, 0px)));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  /* Horizontal insets when dock sits outside .app-frame */
+  padding-left: max(0px, var(--safe-left, 0px));
+  padding-right: max(0px, var(--safe-right, 0px));
+  max-width: calc(100vw - 1rem);
+  box-sizing: border-box;
+}
+
+@media (min-width: 768px) {
+  .mobile-dock {
+    display: none;
+  }
+}
+@media (max-width: 379px) {
+  /* Narrow phones (SE / mini): keep the dock from overflowing. The nav items are not pinned to
+   a fixed width here any more: that rule predates the visible labels and squeezed every item
+   to 44px, so "einblicke" and "einstellungen" ran into each other. Items size to their
+   labels (.bottom-nav-pill__item below) and only shrink, truncating the label, when the dock really is full. */
+  .mobile-dock {
+    gap: 0.35rem;
+    bottom: calc(0.85rem + var(--safe-bottom-pad, var(--safe-bottom, 0px)));
+  }
+}
+
+/* Bottom nav + FAB chrome */
+.bottom-nav-pill {
+  background: color-mix(in srgb, var(--color-background) 92%, transparent);
+  border: 1px solid var(--surface-border);
+  box-shadow: var(--shadow-nav-pill);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  /* The pill shares the dock with the FAB: it must be able to shrink, or the two overlap once
+     the items carry labels (caught by the captured mobile screenshot, not by the overflow test). */
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.bottom-nav-pill__item {
+  position: relative;
+  /* Column layout: icon above a visible label (DW-1). The item keeps a 44 px minimum touch
+     target in both axes — the label adds height, it does not shrink the icon. Items may shrink
+     down to that minimum so a long label can never push the FAB out of the dock. */
+  flex: 1 1 auto;
+  min-width: 2.75rem;
+  min-height: 3rem;
+  padding: 0.3rem 0.4rem;
+  border: none;
+  border-radius: 999px;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  line-height: 1;
+  color: var(--color-on-surface-variant);
+  background: transparent;
+  cursor: pointer;
+  transition: color 0.2s ease, background-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
+}
+
+/* Mobile nav label. Long locales ("einstellungen") must never widen the dock past the
+   viewport, so the label truncates rather than pushing the layout. */
+.bottom-nav-pill__label {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: 0.01em;
+  /* Only the item's own width caps the label. A fixed 4.25rem cap cut "einstellungen" to
+     "einstellung…" on every phone, although from 375px up the dock has room for it; now it
+     truncates only where the space really runs out (320px, or large text). */
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bottom-nav-pill__item:hover {
+  color: var(--color-on-background);
+  background: color-mix(in srgb, var(--color-on-surface) 5%, transparent);
+}
+
+.bottom-nav-pill__item:active {
+  transform: scale(0.96);
+}
+
+.bottom-nav-pill__item:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.bottom-nav-pill__item--active {
+  color: var(--color-income-text);
+  background: color-mix(in srgb, var(--color-income) 12%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-income) 22%, transparent);
+}
+
+.bottom-nav-pill__item svg {
+  display: block;
+  flex-shrink: 0;
+}
+
+.fab-add {
+  background: var(--color-income);
+  color: var(--color-on-income, #000000);
+  /* In the mobile dock the FAB is a flex sibling of the pill: it must never shrink or be
+     overlapped by a widening pill. */
+  flex: 0 0 auto;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.16);
+}
+
+:root[data-theme-name='lavender'] .fab-add,
+:root[data-theme-name='soft_light'] .fab-add {
+  background: var(--color-accent);
+  color: var(--color-on-accent, #ffffff);
+}
+
+/* Desktop "add" button — sits in the header after the nav pill. */
+.app-header__add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  width: 46px;
+  height: 46px;
+  padding: 0;
+  border-radius: 999px;
+  font-size: 0.875rem;
+  font-weight: 700;
+  transition: filter 0.2s ease, transform 0.2s ease;
+}
+
+.app-header__add:hover {
+  filter: brightness(1.08);
+}
+
+.app-header__add:active {
+  transform: scale(0.96);
+}
+
+.app-header__add:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 3px;
+}
+
+.app-header__add-label {
+  display: none;
+  white-space: nowrap;
+}
+
+@media (min-width: 1024px) {
+  .app-header__add {
+    width: auto;
+    height: 52px;
+    padding: 0 20px 0 16px;
+  }
+
+  .app-header__add-label {
+    display: inline;
+  }
+}
+
+/* ── Header Branding ── */
+.app-header__brand {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  white-space: nowrap;
+  flex-shrink: 0;
+  background: transparent;
+  border: none;
+  padding: 4px;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 10px;
+  cursor: pointer;
+  color: inherit;
+}
+
+.app-header__brand:hover {
+  background: color-mix(in srgb, var(--color-on-surface) 6%, transparent);
+}
+
+.app-header__brand:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 3px;
+}
+
+.app-header__logo-mark {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  display: block;
+  border-radius: 8px;
+  background: transparent;
+  border: none;
+  overflow: visible;
+}
+
+/* Active nav: solid accent thumb; ink uses on-accent contrast */
+.app-header__nav-item--active {
+  color: var(--color-on-income, #000000);
+  background: transparent;
+  box-shadow: none;
+  transform: none;
+}
+
+/* Accent-forward light themes: surface the palette accent on the primary
+   interactive chrome (active nav + FAB) instead of the semantic finance
+   green, so lavender/soft_light read as their own theme, not plain light.
+   Dark themes already express accent via --color-income, so they're untouched. */
+:root[data-theme-name='lavender'] .app-header__nav-item--active,
+:root[data-theme-name='soft_light'] .app-header__nav-item--active {
+  color: var(--color-on-accent, #ffffff);
+}
+
+:root[data-theme-name='lavender'] .app-header__nav-thumb,
+:root[data-theme-name='soft_light'] .app-header__nav-thumb {
+  background: var(--color-accent);
+}
+
+/* ── Header actions & Privacy Mode toggle ── */
+.app-header__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.app-header__privacy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--surface-border);
+  background: var(--color-surface);
+  color: var(--color-on-surface-variant);
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+
+.app-header__privacy:hover {
+  background: var(--state-hover);
+  color: var(--color-on-surface);
+}
+
+.app-header__privacy--active {
+  color: var(--color-primary);
+  border-color: var(--color-primary);
+  background: color-mix(in srgb, var(--color-primary) 10%, var(--color-surface));
+}
+
+.app-header__privacy:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+/* ── Loading skeleton ──
+   The bars carry only sizing utilities in the markup; colour, surface and
+   separators live here so the placeholder is actually visible while data
+   loads (previously these relied on Tailwind-style arbitrary values that
+   this project never compiles, leaving the skeleton blank). */
+.skeleton-list {
+  border: 1px solid color-mix(in srgb, var(--color-outline) 55%, transparent);
+  background: color-mix(in srgb, var(--color-surface) 80%, transparent);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+.skeleton-row + .skeleton-row {
+  border-top: 1px solid color-mix(in srgb, var(--color-outline) 40%, transparent);
+}
+
+.skeleton {
+  background: color-mix(in srgb, var(--color-on-surface) 8%, transparent);
+}
+
+.skeleton--circle,
+.skeleton--line-short {
+  background: color-mix(in srgb, var(--color-on-surface) 6%, transparent);
+}
+
+/* ── Full-screen overlays / centered modals ──
+   Categories + Add Transaction: pad for notch + home / gesture bar. */
+.safe-overlay {
+  padding-top: max(1rem, var(--safe-top, 0px)) !important;
+  padding-bottom: max(1rem, var(--safe-bottom-pad, var(--safe-bottom, 0px))) !important;
+  padding-left: max(1rem, var(--safe-left, 0px)) !important;
+  padding-right: max(1rem, var(--safe-right, 0px)) !important;
+  box-sizing: border-box;
+}
+
+.safe-overlay--suspended {
+  visibility: hidden;
+  pointer-events: none;
 }
