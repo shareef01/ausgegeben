@@ -62,9 +62,9 @@ class AusgegebenApplication : Application(), Configuration.Provider {
         val authPort = debugSystemProperty("debug.ausgegeben.fb_auth_port").toIntOrNull() ?: 9099
         val firestorePort = debugSystemProperty("debug.ausgegeben.fb_firestore_port").toIntOrNull() ?: 8080
         return try {
-            // 10.0.2.2 = host loopback from the Android emulator
-            FirebaseAuth.getInstance().useEmulator("10.0.2.2", authPort)
-            FirebaseFirestore.getInstance().useEmulator("10.0.2.2", firestorePort)
+            FirebaseAuth.getInstance().useEmulator(FirestoreClient.EMULATOR_HOST, authPort)
+            FirebaseFirestore.getInstance().useEmulator(FirestoreClient.EMULATOR_HOST, firestorePort)
+            FirestoreClient.emulatorFirestorePort = firestorePort
             Log.i(TAG, "Using local Firebase emulators (auth:$authPort, firestore:$firestorePort)")
             true
         } catch (e: Exception) {

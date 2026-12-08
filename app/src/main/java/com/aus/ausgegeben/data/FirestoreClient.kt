@@ -18,6 +18,22 @@ import javax.inject.Singleton
  */
 @Singleton
 class FirestoreClient @Inject constructor() {
+    companion object {
+        private const val TAG = "FirestoreClient"
+        const val CACHE_SIZE_BYTES = 100L * 1024L * 1024L
+
+        /**
+         * Debug builds only: the local Firestore emulator port the application routed the
+         * first instance to. A fresh instance after sign-out must be routed the same way,
+         * or a session meant to stay on local emulators talks to the real project.
+         */
+        @Volatile
+        var emulatorFirestorePort: Int? = null
+
+        /** Host loopback as seen from the Android emulator. */
+        const val EMULATOR_HOST = "10.0.2.2"
+    }
+
     private val expenseWriteLock = Mutex()
     @Volatile
     private var db: FirebaseFirestore = FirebaseFirestore.getInstance()
@@ -47,6 +63,7 @@ class FirestoreClient @Inject constructor() {
             failure = e
         }
         val fresh = FirebaseFirestore.getInstance()
+        emulatorFirestorePort?.let { fresh.useEmulator(EMULATOR_HOST, it) }
         fresh.firestoreSettings = FirebaseFirestoreSettings.Builder()
             .setLocalCacheSettings(
                 PersistentCacheSettings.newBuilder()
@@ -58,8 +75,4 @@ class FirestoreClient @Inject constructor() {
         failure?.let { throw it }
     }
 
-    companion object {
-        private const val TAG = "FirestoreClient"
-        const val CACHE_SIZE_BYTES = 100L * 1024L * 1024L
-    }
 }
