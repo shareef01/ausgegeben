@@ -41,5 +41,5 @@ Firestore rules are supported.
 
 Ausgegeben stores financial transactions per user in Firestore. On-device data is
 protected with platform mechanisms (Android Keystore-sealed preferences,
-opt-in-only durable caching on the web) — see `docs/audit-remediation.md` for the
-current security posture and its documented limitations.
+opt-in-only durable caching on the web) — see `docs/audits/2026-12-release-audit.md` (§7) for the
+current security posture and its documented limitations, and `docs/archive/` for earlier audits.
