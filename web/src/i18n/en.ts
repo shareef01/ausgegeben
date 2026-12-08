@@ -356,6 +356,7 @@ export const en = {
   insightsPaceTitle: 'spending pace',
   insightsDailyAverage: 'daily average',
   insightsProjectedTotal: 'projected total',
+  insightsPaceFixedNote: 'includes {amount} in recurring bills, counted once',
   insightsDaysElapsed: 'day {day} of {total}',
   insightsProjectedOverBudget: 'projected {amount} over budget',
   insightsOnTrackBudget: 'on track for monthly budget',

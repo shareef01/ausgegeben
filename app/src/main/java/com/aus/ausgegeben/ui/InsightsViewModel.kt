@@ -6,7 +6,11 @@ import com.aus.ausgegeben.data.CategoryActions
 import com.aus.ausgegeben.data.ExpenseActions
 import com.aus.ausgegeben.data.TransactionPreferences
 import com.aus.ausgegeben.data.entity.Category
+import com.aus.ausgegeben.data.RecurringRepository
+import com.aus.ausgegeben.data.auth.AuthRepository
 import com.aus.ausgegeben.data.entity.Expense
+import com.aus.ausgegeben.data.entity.RecurringTemplate
+import kotlinx.coroutines.flow.Flow
 import com.aus.ausgegeben.util.AllTimeAverages
 import com.aus.ausgegeben.util.AnalyticsPeriod
 import com.aus.ausgegeben.util.CashFlowPoint
@@ -22,6 +26,7 @@ import com.aus.ausgegeben.util.computeCategoryMovers
 import com.aus.ausgegeben.util.computePeriodComparison
 import com.aus.ausgegeben.util.computeSpendingPace
 import com.aus.ausgegeben.util.isComparisonToDate
+import com.aus.ausgegeben.util.isFixedCost
 import com.aus.ausgegeben.util.localDayFlow
 import com.aus.ausgegeben.util.previousPeriodRange
 import com.aus.ausgegeben.util.startOfTomorrowMillis
@@ -74,11 +79,37 @@ data class InsightsUiState(
 )
 
 @HiltViewModel
-class InsightsViewModel @Inject constructor(
+class InsightsViewModel internal constructor(
     private val categoryActions: CategoryActions,
     private val expenseActions: ExpenseActions,
     private val preferenceManager: TransactionPreferences,
+    /** The signed-in user's recurring templates: their bills are counted once in the pace. */
+    private val recurringTemplates: Flow<List<RecurringTemplate>>,
 ) : ViewModel() {
+
+    @Inject
+    @OptIn(ExperimentalCoroutinesApi::class)
+    constructor(
+        categoryActions: CategoryActions,
+        expenseActions: ExpenseActions,
+        preferenceManager: TransactionPreferences,
+        recurringRepository: RecurringRepository,
+        authRepository: AuthRepository,
+    ) : this(
+        categoryActions,
+        expenseActions,
+        preferenceManager,
+        authRepository.authState.flatMapLatest { user ->
+            if (user == null) flowOf(emptyList()) else recurringRepository.observe(user.uid).map { it.rows }
+        },
+    )
+
+    /** Without a template source (previews and screenshot tests): no bill is treated as recurring. */
+    constructor(
+        categoryActions: CategoryActions,
+        expenseActions: ExpenseActions,
+        preferenceManager: TransactionPreferences,
+    ) : this(categoryActions, expenseActions, preferenceManager, flowOf(emptyList()))
 
     private val _periodKey = MutableStateFlow(AnalyticsPeriod.THIS_MONTH.storageKey)
 
@@ -110,8 +141,10 @@ class InsightsViewModel @Inject constructor(
 
     private val prefsTupleFlow = combine(
         preferenceManager.currencyFlow,
-        preferenceManager.monthlyBudgetFlow
-    ) { currency, budget -> currency to budget }
+        preferenceManager.monthlyBudgetFlow,
+        // The template snapshot re-emits on metadata changes; only real edits matter here.
+        recurringTemplates.distinctUntilChanged(),
+    ) { currency, budget, templates -> Triple(currency, budget, templates) }
 
     private val baseState: StateFlow<InsightsUiState> = combine(
         prefsTupleFlow,
@@ -120,7 +153,7 @@ class InsightsViewModel @Inject constructor(
         // With the day, so the state is rebuilt for the new date even if no row changed.
         periodAndDay,
         expenseActions.dataTruncated,
-    ) { (currency, monthlyBudget), categories, (scopedExpenses, priorExpenses), (periodKey, _), truncated ->
+    ) { (currency, monthlyBudget, templates), categories, (scopedExpenses, priorExpenses), (periodKey, _), truncated ->
         buildInsightsState(
             currency = currency,
             categories = categories,
@@ -129,6 +162,7 @@ class InsightsViewModel @Inject constructor(
             periodKey = periodKey,
             monthlyBudget = monthlyBudget,
             truncated = truncated,
+            recurringTemplates = templates,
         )
     }
         .flowOn(Dispatchers.Default)
@@ -189,6 +223,7 @@ internal fun buildInsightsState(
     priorExpenses: List<Expense> = emptyList(),
     monthlyBudget: Double? = null,
     nowMillis: Long = System.currentTimeMillis(),
+    recurringTemplates: List<RecurringTemplate> = emptyList(),
 ): InsightsUiState {
     val categoryById = categories.associateBy { it.id }
 
@@ -278,6 +313,7 @@ internal fun buildInsightsState(
         var toDateExpenses = 0L
         var toDateIncome = 0L
         var scheduledExpenses = 0L
+        var fixedExpenses = 0L
         val toDateExpenseTotals = mutableMapOf<String, Long>()
         for (expense in scoped) {
             val scheduled = inProgress && expense.dateMillis >= cutoff
@@ -289,6 +325,7 @@ internal fun buildInsightsState(
                         scheduledExpenses += minor
                     } else {
                         toDateExpenses += minor
+                        if (isFixedCost(expense, recurringTemplates)) fixedExpenses += minor
                         toDateExpenseTotals[expense.categoryId] =
                             (toDateExpenseTotals[expense.categoryId] ?: 0L) + minor
                     }
@@ -310,6 +347,7 @@ internal fun buildInsightsState(
             nowMillis = nowMillis,
             monthlyBudget = monthlyBudget,
             scheduledExpenses = CurrencyUtils.fromMinorUnits(scheduledExpenses),
+            fixedExpenses = CurrencyUtils.fromMinorUnits(fixedExpenses),
         )
 
         // Without a prior period every category would read "0.00 → X", contradicting the

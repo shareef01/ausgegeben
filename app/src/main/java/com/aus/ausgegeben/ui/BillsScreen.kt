@@ -1007,6 +1007,14 @@ private fun SpendingPaceCard(
                 }
             }
 
+            if (!isCompleted && CurrencyUtils.toMinorUnits(pace.fixedExpenses) > 0L) {
+                Text(
+                    text = stringResource(R.string.insights_pace_fixed_note, fmt(pace.fixedExpenses)),
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                    color = BillsAuroraTokens.slate(),
+                )
+            }
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()

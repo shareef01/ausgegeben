@@ -3,6 +3,7 @@ package com.aus.ausgegeben.util
 import com.aus.ausgegeben.data.entity.Category
 import com.aus.ausgegeben.data.entity.CategoryBudget
 import com.aus.ausgegeben.data.entity.Expense
+import com.aus.ausgegeben.data.entity.RecurringTemplate
 import com.aus.ausgegeben.data.entity.budgetAllocation
 import com.aus.ausgegeben.data.entity.categoryBudgetProgress
 import com.aus.ausgegeben.ui.buildInsightsState
@@ -320,8 +321,10 @@ class FinancialParityTest {
                     c.getLong("rangeStart") to c.getLong("rangeEnd"),
                     c.getLong("nowMillis"),
                     c.getDouble("monthlyBudget"),
+                    fixedExpenses = c.optDouble("fixedExpenses", 0.0),
                 ),
             ) { "no pace for ${c.getString("case")}" }
+            assertMoney(c.optDouble("countedFixed", 0.0), actual.fixedExpenses, "fixedExpenses")
             assertEquals(c.getInt("daysElapsed"), actual.daysElapsed)
             assertEquals(c.getInt("daysInMonth"), actual.daysInMonth)
             assertMoney(c.getDouble("dailyAverage"), actual.dailyAverage, "dailyAverage")
@@ -338,6 +341,30 @@ class FinancialParityTest {
             } else {
                 assertMoney(c.getDouble("projectedOverBudget"), actual.projectedOverBudget!!, "projectedOverBudget")
             }
+        }
+    }
+
+    @Test
+    fun onlyRowsMatchingAnEnabledMonthlyOrYearlyTemplateAreRecurringBills() {
+        val section = expected.getJSONObject("fixedCost")
+        val templateJson = section.getJSONArray("templates")
+        val templates = (0 until templateJson.length()).map { i ->
+            val o = templateJson.getJSONObject(i)
+            val map = o.keys().asSequence().associateWith { k -> o.get(k).takeUnless { it == JSONObject.NULL } }
+            RecurringTemplate.from(o.getString("id"), map)
+        }
+        val cases = section.getJSONArray("cases")
+        for (i in 0 until cases.length()) {
+            val c = cases.getJSONObject(i)
+            val row = Expense(
+                id = "fixed-$i",
+                amount = c.getDouble("amount"),
+                dateMillis = 1768474800000L,
+                categoryId = c.getString("categoryId"),
+                note = "",
+                transactionType = c.getString("transactionType"),
+            )
+            assertEquals(c.getString("case"), c.getBoolean("fixed"), isFixedCost(row, templates))
         }
     }
 

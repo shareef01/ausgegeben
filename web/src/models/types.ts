@@ -99,6 +99,8 @@ export interface SpendingPace {
   actualExpenses: number;
   /** True when actual spending is already over the month's budget. */
   actualOverBudget: boolean;
+  /** Recurring bills counted once in an active month's projection (0 otherwise). */
+  fixedExpenses: number;
 }
 
 export interface CategoryMover {

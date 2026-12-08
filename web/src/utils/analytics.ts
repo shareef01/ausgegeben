@@ -10,6 +10,7 @@ import type {
 import { analyticsDateRangeMillis, dayKey } from '@/utils/periodUtils';
 import { getLocale, localeTag } from '@/i18n';
 import { fromMinorUnits, toMinorUnits } from '@/utils/money';
+import type { RecurringTemplate } from '@/services/recurrence';
 
 export function isExpense(e: { transactionType: string }): boolean {
   return e.transactionType === 'expense';
@@ -302,6 +303,9 @@ export function computePeriodComparison(
  * @param currentExpenses spending that has already happened (in an active month: dated today or earlier)
  * @param scheduledExpenses spending dated after today in an active month. It is added to the
  *   projection once rather than extrapolated, and ignored for past and future months.
+ * @param fixedExpenses the part of [currentExpenses] that is a recurring bill (`isFixedCost`).
+ *   In an active month it is counted once, and only the rest sets the daily average that is
+ *   projected over the month: rent paid on the 1st no longer reads as rent every day.
  */
 export function computeSpendingPace(
   currentExpenses: number,
@@ -309,6 +313,7 @@ export function computeSpendingPace(
   nowMillis = Date.now(),
   monthlyBudget: number | null = null,
   scheduledExpenses = 0,
+  fixedExpenses = 0,
 ): SpendingPace | null {
   if (!rangeMillis) return null;
   const [start, end] = rangeMillis;
@@ -320,6 +325,9 @@ export function computeSpendingPace(
   let projectedTotal: number;
 
   const currentExpMinor = toMinorUnits(currentExpenses);
+  // Never more than what was spent: the fixed part is a subset of currentExpenses.
+  const fixedMinor = Math.min(Math.max(toMinorUnits(fixedExpenses), 0), Math.max(currentExpMinor, 0));
+  let countedFixedMinor = 0;
 
   if (nowMillis >= end) {
     // Past month: entire month elapsed
@@ -336,9 +344,10 @@ export function computeSpendingPace(
     const d = new Date(nowMillis);
     const dayOfMonth = d.getDate();
     daysElapsed = Math.min(Math.max(dayOfMonth, 1), daysInMonth);
-    const dailyAverageMinor = Math.round(currentExpMinor / daysElapsed);
+    const dailyAverageMinor = Math.round((currentExpMinor - fixedMinor) / daysElapsed);
     dailyAverage = fromMinorUnits(dailyAverageMinor);
-    projectedTotal = fromMinorUnits(dailyAverageMinor * daysInMonth + toMinorUnits(scheduledExpenses));
+    countedFixedMinor = fixedMinor;
+    projectedTotal = fromMinorUnits(dailyAverageMinor * daysInMonth + fixedMinor + toMinorUnits(scheduledExpenses));
   }
 
   const budget = monthlyBudget && monthlyBudget > 0 ? monthlyBudget : null;
@@ -360,7 +369,30 @@ export function computeSpendingPace(
     projectedOverBudget,
     actualExpenses: currentExpenses,
     actualOverBudget: budget !== null && currentExpMinor > toMinorUnits(budget),
+    fixedExpenses: fromMinorUnits(countedFixedMinor),
   };
+}
+
+/**
+ * Whether [expense] is a recurring bill for the spending pace: an expense with the same
+ * category and amount (to the cent) as an enabled monthly or yearly expense template.
+ *
+ * Rows a template generates always match it, and so does the same bill logged by hand
+ * (rent entered before its template existed). Daily and weekly templates are left out on
+ * purpose: they recur within the month, so extrapolating them is already right.
+ * Mirrors Android `isFixedCost`.
+ */
+export function isFixedCost(expense: Expense, templates: readonly RecurringTemplate[]): boolean {
+  if (!isExpense(expense)) return false;
+  const minor = toMinorUnits(expense.amount);
+  return templates.some(
+    (t) =>
+      t.enabled &&
+      t.transactionType === 'expense' &&
+      (t.frequency === 'monthly' || t.frequency === 'yearly') &&
+      t.categoryId === expense.categoryId &&
+      toMinorUnits(t.amount) === minor,
+  );
 }
 
 export function computeCategoryMovers(
@@ -415,7 +447,8 @@ export function computeCategoryMovers(
  * While [rangeMillis] contains [nowMillis] (the month is in progress), rows dated after
  * today are scheduled rather than spent: the comparison and movers use only rows up to
  * today (`priorExpenses` is already cut to the same days), and the pace card extrapolates
- * those and then adds the scheduled spending once. Movers are empty without prior data,
+ * those and then adds the scheduled spending once. Recurring bills among them ([templates],
+ * see `isFixedCost`) are counted once too instead of being extrapolated. Movers are empty without prior data,
  * where every category would otherwise read "€0.00 → X" under "first recorded month".
  */
 export function computePeriodInsights(
@@ -425,6 +458,7 @@ export function computePeriodInsights(
   rangeMillis: [number, number],
   monthlyBudget: number | null,
   nowMillis = Date.now(),
+  templates: readonly RecurringTemplate[] = [],
 ): { comparison: PeriodComparison; pace: SpendingPace | null; categoryMovers: CategoryMover[] } {
   const inProgress = nowMillis >= rangeMillis[0] && nowMillis < rangeMillis[1];
   const { toDate, scheduled } = inProgress
@@ -448,6 +482,7 @@ export function computePeriodInsights(
       nowMillis,
       monthlyBudget,
       computeTotals(scheduled).totalExpenses,
+      computeTotals(toDate.filter((e) => isFixedCost(e, templates))).totalExpenses,
     ),
     categoryMovers: hasPriorData
       ? computeCategoryMovers(
