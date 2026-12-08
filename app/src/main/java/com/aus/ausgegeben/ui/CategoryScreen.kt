@@ -110,7 +110,7 @@ fun CategoryScreen(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        text = stringResource(R.string.category_total_count, categories.count { it.id != "0" }),
+                        text = categories.count { it.id != "0" }.let { pluralStringResource(R.plurals.category_total_count, it, it) },
                         style = MaterialTheme.typography.bodySmall,
                         color = readableSecondaryColor(),
                     )

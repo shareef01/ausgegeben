@@ -128,7 +128,6 @@
     <string name="settings_replace_backup_explain">Dies ersetzt deine aktuellen Daten durch den Inhalt der Sicherung. Vor Beginn der Änderungen wird automatisch ein Sicherheits-Snapshot erstellt.</string>
     <string name="settings_replace_backup_preflight">Backup-Transaktionen: %1$d\nBackup-Kategorien: %2$d\n\nZu entfernende aktuelle Transaktionen: %3$d\nBetroffene aktuelle Kategorien: %4$d\nBehaltene aktuelle Kategorien (nicht in der Sicherung): %5$d\n\nVor Beginn der Änderungen wird ein Sicherheits-Snapshot erstellt.</string>
     <string name="settings_replace_success">daten erfolgreich ersetzt</string>
-    <string name="settings_replace_failed">ersetzen der daten fehlgeschlagen: %1$s</string>
     <string name="settings_replace_fingerprint_mismatch">Die ausgewählte Sicherung passt nicht zum unvollständigen Vorgang.</string>
     <string name="settings_replace_unresolved_banner">eine vorherige backup-ersetzung wurde nicht abgeschlossen.</string>
     <string name="settings_replace_resume">ersetzung fortsetzen</string>
@@ -265,7 +264,10 @@
 
     <!-- Categories -->
     <string name="screen_categories">Kategorien</string>
-    <string name="category_total_count">%1$d gesamt</string>
+    <plurals name="category_total_count">
+        <item quantity="one">%1$d gesamt</item>
+        <item quantity="other">%1$d gesamt</item>
+    </plurals>
     <string name="category_new">neu</string>
     <string name="category_empty_title">noch keine kategorien</string>
     <string name="category_empty_subtitle">tippe auf neu, um deine erste kategorie zu erstellen</string>
@@ -291,7 +293,6 @@
     <string name="picker_hour">Stunde</string>
     <string name="picker_minute">Minute</string>
     <string name="category_edit">bearbeiten</string>
-    <string name="category_add">kategorie hinzufügen</string>
     <string name="category_error_add_failed">kategorie konnte nicht hinzugefügt werden</string>
     <string name="category_error_update_failed">kategorie konnte nicht aktualisiert werden</string>
     <string name="category_error_delete_failed">kategorie konnte nicht gelöscht werden</string>
@@ -322,9 +323,6 @@
     <!-- Bills charts -->
     <string name="bills_section_expenses">ausgaben</string>
     <string name="bills_section_income">einnahmen</string>
-    <string name="bills_total_income">gesamteinnahmen</string>
-    <string name="bills_total_expense">gesamtausgaben</string>
-    <string name="bills_total_transfers">gesamttransfers</string>
     <string name="add_delete_category_fallback">verknüpfte transaktionen werden zu „nicht kategorisiert" verschoben.</string>
     <plurals name="add_delete_category_linked">
         <item quantity="one">%1$d verknüpfte transaktion wird zu „nicht kategorisiert" verschoben.</item>
@@ -389,7 +387,6 @@
     <string name="record_row_actions_for">Weitere Aktionen: %1$s</string>
     <string name="desc_transfer_row">%1$s Transfer von %2$s. %3$s</string>
     <string name="record_category_filter">Nach Kategorie filtern</string>
-    <string name="filter_all_categories">Alle Kategorien</string>
     <string name="record_pick_month">monat wählen</string>
     <string name="record_clear_month_filter">zurück zu diesem monat</string>
     <string name="record_gesture_hints">Nach links wischen zum Löschen · Nach rechts wischen zum Bearbeiten · Lange drücken für mehr</string>
@@ -406,9 +403,6 @@
     <string name="category_deduplicate_confirm">Zusammenführen</string>
     <string name="settings_deduplicate_label">kategorien deduplizieren</string>
     <string name="auth_content_desc_back">Zurück</string>
-    <string name="auth_content_desc_password_visibility">Passwortsichtbarkeit umschalten</string>
-    <string name="chart_content_desc_cashflow">Cashflow-Diagramm mit Einnahmen- und Ausgabentrends</string>
-    <string name="chart_content_desc_income_expense">Einnahmen- und Ausgabenübersicht</string>
     <string name="add_unsaved_changes_title">Ungespeicherte Änderungen</string>
     <string name="add_unsaved_changes_body">Du hast ungespeicherte Änderungen. Verwerfen?</string>
     <string name="add_discard">Verwerfen</string>

@@ -146,6 +146,7 @@ fun RecordScreen(
 
     val haptics = rememberAppHaptics()
     val isWide = isWideScreen()
+    val compactHeight = isCompactHeight()
     val listState = rememberLazyListState()
     val hasBudgetBar = uiState.toolbar.listPeriod == RecordListPeriod.THIS_MONTH.key && uiState.data.monthlyBudget != null
     val toolbarItemIndex = if (hasBudgetBar) 3 else 2
@@ -248,6 +249,7 @@ fun RecordScreen(
                     }
                     
                     FinanceSummaryCard(
+                        compact = compactHeight,
                         expenseTotal = expenseTotal,
                         incomeTotal = incomeTotal,
                         net = net,
