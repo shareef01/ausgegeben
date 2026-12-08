@@ -3,7 +3,7 @@ import { useEffect } from 'react';
 /**
  * Lock document body scroll while a modal/sheet is open.
  *
- * Setting `document.body.style.overflow` from here does nothing: ios.css declares
+ * Setting `document.body.style.overflow` from here does nothing: global.css declares
  * `overflow-y: auto !important` on body (it has to, to undo an inherited lock), and
  * an !important rule in a stylesheet outranks a normal inline style. So the lock is
  * a class, which wins on specificity while still being !important.

@@ -18,7 +18,14 @@ body {
   color: var(--color-on-background);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  text-rendering: optimizeLegibility;
+  text-rendering: optimizeLegibility;/* ── Force Body Scroll ── */
+  position: relative !important;
+  height: auto !important;
+  min-height: 100dvh;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  -webkit-tap-highlight-color: transparent;
+  background-color: var(--color-background);
 }
 
 /* select included: without it every <select> fell back to the system UI font. */
@@ -159,7 +166,6 @@ a {
   }
 }
 
-
 /* Tab panel transitions — a soft rise + settle when a view becomes active */
 .tab-panel--animate-in {
   animation: tab-in var(--dur-slow, 0.5s) var(--ease-spring, cubic-bezier(0.175, 0.885, 0.32, 1.1)) both;
@@ -276,7 +282,8 @@ input[type='number'] {
   transition:
     transform var(--dur-base, 0.28s) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
     background-color var(--dur-base, 0.2s) ease,
-    box-shadow var(--dur-base, 0.2s) ease;
+    box-shadow var(--dur-base, 0.2s) ease;/* ── Calm Fintech Refinement: remove decorative neon glows & enforce crisp hierarchy ── */
+  box-shadow: none;
 }
 
 @media (min-width: 768px) {
@@ -425,6 +432,11 @@ input[type='number'] {
   }
 }
 
+[data-theme='dark'] body,
+[data-theme='dark'] .app-shell {
+  background: var(--color-background);
+}
+
 .app-header__nav-item:focus-visible {
   outline: 2px solid var(--color-focus);
   outline-offset: 2px;
@@ -494,5 +506,98 @@ input[type='number'] {
 
 [data-theme='light'] ::-webkit-scrollbar-thumb:hover {
   background: rgba(0, 0, 0, 0.15);
+}
+
+/**
+ * OLED Dark Theme — clean, minimal overrides
+ */
+
+[data-theme='dark'] {
+  --color-label-muted: var(--color-on-surface-variant);
+  --color-balance-positive: var(--color-income-text);
+  --color-balance-negative: var(--color-expense-text);
+  --color-stat-value: var(--color-on-background);
+}
+
+/* ── Input autofill ── */
+[data-theme='dark'] input:-webkit-autofill,
+[data-theme='dark'] input:-webkit-autofill:hover,
+[data-theme='dark'] input:-webkit-autofill:focus {
+  -webkit-box-shadow: 0 0 0px 1000px var(--color-surface-variant) inset;
+  -webkit-text-fill-color: var(--color-on-background);
+  transition: background-color 5000s ease-in-out 0s;
+}
+
+[data-theme='light'] input:-webkit-autofill,
+[data-theme='light'] input:-webkit-autofill:hover,
+[data-theme='light'] input:-webkit-autofill:focus {
+  -webkit-box-shadow: 0 0 0px 1000px var(--color-surface-variant) inset;
+  -webkit-text-fill-color: var(--color-on-background);
+  caret-color: var(--color-on-background);
+  transition: background-color 5000s ease-in-out 0s;
+}
+
+/**
+ * Mobile / PWA layout — iPhone + Pixel / Android Chrome
+ */
+
+:root {
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);/** ═══════════════════════════════════════════════════
+ *  PREMIUM MASTER LAYOUT
+ *  ═══════════════════════════════════════════════════ */
+
+/* ── Global Layout Reset ── */
+  --app-max-width: 1360px;
+}
+
+/* Modal scroll lock (useBodyScrollLock). Has to out-specify the body rule above,
+   whose !important would otherwise swallow it — hence body.is-scroll-locked rather
+   than a bare class. position: fixed is what actually holds on iOS Safari; overflow
+   alone lets the page scroll behind the sheet. The offset keeps the page visually
+   still while pinned, and the hook restores scroll on release. */
+body.is-scroll-locked {
+  position: fixed !important;
+  top: var(--scroll-lock-top, 0px);
+  left: 0;
+  right: 0;
+  width: 100%;
+  overflow: hidden !important;
+  overscroll-behavior: none;
+}
+@supports (-webkit-touch-callout: none) {
+  /* iOS Safari: fill-available avoids address-bar bounce; leave Android on dvh. */
+  html {
+    height: -webkit-fill-available;
+  }
+
+  body {
+    min-height: -webkit-fill-available;
+    -webkit-overflow-scrolling: touch;
+  }
+}
+
+/* ── App-like scroll behavior ──
+   Stop pull-to-refresh (Pixel/Chrome) and scroll chaining from
+   reloading or rubber-banding the installed app. */
+html,
+body {
+  overscroll-behavior-y: none;
+}
+@media (min-width: 1440px) {
+  /* ── Record page, wide desktop (≥1440px): three columns ──
+   At 1920px the 1360px frame left wide empty strips on both sides, while the left column
+   was too tall to fit the window. Use the width instead: summary | filters | transactions.
+   The aside becomes `display: contents`, and the columns follow DOM order, so reading order,
+   tab order and visual order agree (summary → filters → list). An earlier version placed the
+   filters to the right of the list, which sent keyboard focus right and then back left. */
+  :root {
+    --app-max-width: 1680px;
+  }
+}
+
+:root[data-high-contrast='true'] :focus-visible {
+  outline: 3px solid var(--color-focus);
+  outline-offset: 2px;
 }
 

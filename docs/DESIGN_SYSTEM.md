@@ -16,7 +16,7 @@ Ausgegeben adopts a calm, precision-focused personal finance identity inspired b
 
 The canonical token definitions live in [`design-tokens.json`](../design-tokens.json) at the repository root and are consumed/verified by:
 
-- **Web:** `web/src/theme/tokens.ts`, `web/src/theme/index.css`, `web/src/theme/premium.css`, `web/src/theme/oled.css`, verified automatically by `web/src/theme/tokens.test.ts`.
+- **Web:** `web/src/theme/tokens.ts`, `web/src/theme/index.css`, verified automatically by `web/src/theme/tokens.test.ts`.
 - **Android:** `app/src/main/java/com/aus/ausgegeben/ui/theme/DesignTokens.kt`, `Color.kt`, `ThemePalettes.kt`, `AppTheme.kt`, `Theme.kt`, verified automatically by `app/src/test/java/com/aus/ausgegeben/ui/theme/ThemeContrastTest.kt`.
 
 ### 2.1 Spacing & Layout Tokens
