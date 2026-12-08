@@ -1,7 +1,7 @@
 # Ausgegeben — release audit and working log (2026-12)
 
 **Base commit:** `6089a2c5` (`main`, tag `v2.2.1`, working tree clean) · **Working branch:** `release/v2.2.2` (local only)
-**Release candidate:** v2.2.2. Notes, migration, rollout, rollback and the publication checklist are in [`docs/releases/v2.2.2.md`](../releases/v2.2.2.md).
+**Release:** v2.2.2 (released 2026-12-08). Notes, migration, rollout, rollback and the publication checklist are in [`docs/releases/v2.2.2.md`](../releases/v2.2.2.md).
 **Host:** Linux, Node 24.22.3, npm 11.19.1, OpenJDK 21.0.13.1, Android SDK 37, Playwright Chromium.
 
 This file is the persistent log for the December 2026 release audit. It is written so the
