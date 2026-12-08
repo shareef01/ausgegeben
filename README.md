@@ -1,181 +1,314 @@
-# Ausgegeben — Personal Finance Tracker
+# Ausgegeben
 
-**Ausgegeben** is an offline-capable, cross-platform personal finance tracker I built for Android and the web.
+*German for "spent".*
 
-I built Ausgegeben because I wanted a fast, private, and distraction-free tool to track my day-to-day spending, monthly budgets, and recurring bills across my phone and laptop without relying on third-party banking aggregators, subscription services, or intrusive ads.
+Ausgegeben is a personal finance tracker I built for Android and the web. It started as a
+quick way to log what I spend on my phone and see where the month went. It became a study in
+financial correctness, offline resilience and distributed state. Recording an expense is one
+tap. The interesting part was keeping the same records consistent across two independently
+written clients, unreliable networks, recurring schedules and backup restores, without a
+server of my own.
 
-[Launch Web App](https://aus01.web.app) · [Download Android APK](https://github.com/shareef01/ausgegeben/releases/latest)
+I use it daily. I wanted a fast, private, distraction-free tool for spending, monthly
+budgets and recurring bills across my phone and laptop, without bank aggregators,
+subscriptions or ads.
 
----
-
-## Screenshots
-
-### Web (PWA)
-
-<p>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/web/web-record-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/web/web-record-light.png">
-    <img src="docs/screenshots/web/web-record-light.png" alt="Ausgegeben transaction record in web app" width="49%">
-  </picture>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/web/web-insights-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/web/web-insights-light.png">
-    <img src="docs/screenshots/web/web-insights-light.png" alt="Ausgegeben spending insights in web app" width="49%">
-  </picture>
-</p>
-
-### Android
+[Web app](https://aus01.web.app) · [Android releases](https://github.com/shareef01/ausgegeben/releases) · [Development guide](docs/development.md)
 
 <p>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/android/record-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/android/record-light.png">
-    <img src="docs/screenshots/android/record-light.png" alt="Ausgegeben transaction record on Android" width="32%">
-  </picture>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/android/insights-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/android/insights-light.png">
-    <img src="docs/screenshots/android/insights-light.png" alt="Ausgegeben spending insights on Android" width="32%">
-  </picture>
+  <img src="docs/screenshots/web/web-record-light.png" alt="Record view on desktop web: monthly summary, budget, filters and the grouped transaction list" width="100%">
+</p>
+<p>
+  <img src="docs/screenshots/android/record-light.png" alt="Record screen on Android" width="24%">
+  <img src="docs/screenshots/android/insights-light.png" alt="Insights screen on Android" width="24%">
+  <img src="docs/screenshots/web/mobile-add-dark.png" alt="Adding a transaction on mobile web" width="24%">
+  <img src="docs/screenshots/web/mobile-insights-dark.png" alt="Insights on mobile web" width="24%">
 </p>
 
-*Screenshots are generated automatically from clean demo accounts using local Firebase emulators. The web shots are taken at 1600×1000, where the record page switches to its three-column desktop layout.*
+<sub>Every screenshot is captured from the running apps against local Firebase emulators
+seeded with a synthetic account (`web/scripts/seed-demo-data.mjs`). More in
+[docs/screenshots](docs/screenshots).</sub>
 
 ---
 
-## Features
+## What it does
 
-- **Fast Transaction Logging:** Log expenses, income, and account transfers in seconds with custom categories and notes.
-- **Category Budgets & Trends:** Set monthly spending targets per category, track spending velocity against month progress, and view cash flow breakdowns.
-- **Recurring Transactions:** Automate periodic expenses and bills with deterministic scheduling that prevents duplicate charges even after network dropouts.
-- **Offline-First Resilience:** Transactions queue locally and sync to Cloud Firestore when the connection returns. On the web, the queue lives in the open tab by default. Trusted-device offline storage keeps the queue across browser restarts.
-- **Search & Filtering:** Instant client-side search by note, amount, date range, transaction type, or category.
-- **Safe Backup & Restore:** Export and import versioned, integrity-checked JSON backups with automatic safety snapshots before destructive replace operations.
-- **Privacy & Security:** Zero third-party ad networks, no analytics trackers, and strict Firebase security rules that enforce complete account isolation.
-- **Localization & Themes** — English and German, four display currencies (EUR, USD, GBP, CHF), System mode, and nine explicit palettes including AMOLED.
-- **Built for Every Screen Size:** On the web the layout adapts from a single column on phones to a three-column desktop view (summary, transactions, filters) that keeps the totals and filters in view while you scroll.
-- **Android Reminders:** Configurable daily notification reminders powered by Android WorkManager.
+- Log expenses, income and transfers. Each one gets a category, a note and a date.
+- **Record**: transactions grouped by day, with a month summary (net cash flow, earned,
+  spent), a monthly budget bar, search, type/category/amount filters and sorting.
+- **Insights**: spending by category, a cash-flow chart, a spending-pace projection,
+  comparison with the same days last month, and the categories that moved most.
+- Monthly category budgets with warning thresholds, plus an overall monthly limit.
+- Recurring templates (rent, salary, subscriptions) that the app records when they come due.
+- Versioned JSON backups with merge or full-replace restore, and CSV export.
+- English and German, four display currencies, light/dark/AMOLED and several palettes.
+
+Currency is a **display setting**. Amounts are stored as entered, and switching from EUR to
+CHF changes the symbol and formatting, not the numbers. The app says so where you change it.
 
 ---
 
-## Tech Stack
+## Architecture
 
-| Layer | Technologies | Highlights |
+```mermaid
+flowchart LR
+  subgraph Android["Android · Kotlin, Compose, Hilt"]
+    AUI[Compose screens] --> AVM[ViewModels]
+    AVM --> AREPO[Repositories]
+    AREPO --> ACACHE[(Firestore SDK<br/>persistent disk cache)]
+    WM[WorkManager<br/>reminders] -.-> AREPO
+  end
+  subgraph Web["Web · React, TypeScript, Zustand"]
+    WUI[Views] --> WVM[View-model hooks]
+    WVM --> WREPO[Repositories]
+    WREPO --> WCACHE[(Firestore SDK<br/>memory cache, or IndexedDB<br/>on a trusted device)]
+    SW[Service worker<br/>update prompt] -.-> WUI
+  end
+  ACACHE <-->|sync| FS
+  WCACHE <-->|sync| FS
+  subgraph Firebase["Firebase (Spark plan)"]
+    AUTH[Authentication<br/>email + verification]
+    FS[(Cloud Firestore<br/>users/uid/…)]
+    RULES{{Security rules<br/>ownership, schema,<br/>revisions, restore fencing}}
+    RULES --- FS
+  end
+  FX[[testdata/*.json<br/>shared contract fixtures]] -.->|same cases| AVM
+  FX -.->|same cases| WVM
+```
+
+There is no application server. Each client talks to Firestore through the official SDK,
+and Firestore's security rules are the only trusted layer. They enforce ownership, document
+schemas, cent-granular amounts, monotonic revisions and the restore lease. All of a user's
+data lives under `users/{uid}/` (expenses, categories, budgets, recurring templates and
+receipts, preferences, restore journal and snapshot).
+
+| Layer | Choice | Why |
 |---|---|---|
-| **Android Client** | Kotlin, Jetpack Compose, Material 3, Hilt, WorkManager, DataStore | Modern declarative UI, single-activity architecture, offline persistence, and signed release builds. |
-| **Web Client** | React 19, TypeScript, Vite, Zustand | Responsive PWA from phone to wide desktop, custom accessible UI components, and fast cold-start performance. |
-| **Backend & Sync** | Firebase Authentication, Cloud Firestore | Serverless Spark architecture; isolated per-user document trees secured by fine-grained Firestore security rules. |
-| **Shared Contracts** | Cross-platform JSON test fixtures | Shared mathematical parity suites (`testdata/money-parity.json`, `testdata/financial-parity.json`, `testdata/budget-spend-parity.json`) verify identical parsing, rounding, aggregation, and budget progress across Kotlin and TypeScript. |
-| **CI / CD** | GitHub Actions | Automated linting, unit tests, CSS token validation, Android compilation, and release packaging pinned by commit SHAs. Web-only and docs-only pull requests skip the Android build and emulator tests; every tagged release re-runs all of them. |
+| Android | Kotlin, Jetpack Compose, Material 3, Hilt, WorkManager, DataStore | Native feel, reliable background reminders, and a phone that works fully offline. |
+| Web | React 19, TypeScript, Vite, Zustand, vite-plugin-pwa | Fast on a laptop, installable, and no framework heavier than the problem. |
+| Backend | Firebase Authentication + Cloud Firestore | Offline sync and per-user security without running a server. Spark (free) plan by design. |
+| Contracts | JSON fixtures in `testdata/` run by both test suites | The two clients cannot share code, so they share test cases. |
+| Diagnostics | A small Cloudflare Worker (`tools/error-endpoint`) | Opt-in crash reports with redaction, outside the Firebase quota. |
+
+### Why two native clients instead of one cross-platform app
+
+The project began as an Android app. I added the web client a few days later because I
+wanted to review spending on a laptop. A shared codebase (React Native, Flutter, Kotlin
+Multiplatform) would have removed duplicated logic. It would also have meant giving up either
+Compose on the phone or a light, plain web app. I kept both native and paid for that in
+discipline: shared fixtures, mirrored Firestore path registries, and a cross-platform design
+token file (`design-tokens.json`) so the two clients feel like one product without forcing
+web conventions onto Android or the reverse.
+
+The history shows the stack settling. The first Android version kept its data in Room.
+About three weeks in I removed Room and let Firestore's own offline cache be the only
+store on the device. The same change added idempotency keys against double submission and
+fixed several crashes (`fix: remove Room/SQLite, migrate to pure Firestore, fix crashes`).
+One store per client, with the SDK owning sync, is the model everything since builds on.
 
 ---
 
-## How It Works
+## Engineering challenges
 
-```text
-┌─────────────────────────┐          ┌─────────────────────────┐
-│     Android Client      │          │     React Web (PWA)     │
-│ (Kotlin, Compose, Hilt) │          │  (TypeScript, Vite,     │
-│                         │          │   Zustand)              │
-└────────────┬────────────┘          └────────────┬────────────┘
-             │                                    │
-             │   Firestore SDK Offline Cache      │
-             ▼                                    ▼
-┌──────────────────────────────────────────────────────────────┐
-│                    Cloud Firestore                           │
-│  users/{uid}/expenses                                        │
-│  users/{uid}/categories                                      │
-│  users/{uid}/categoryBudgets                                 │
-│  users/{uid}/recurringTransactions                           │
-│  users/{uid}/recurringOccurrences                            │
-│  users/{uid}/settings/preferences                            │
-│  users/{uid}/restoreSnapshot                                 │
-│  users/{uid}/meta/* (dedupe, restoreOperation, accountDeletion) │
-└──────────────────────────────────────────────────────────────┘
-```
+### 1. Money that adds up the same everywhere
 
-1. **User Data Isolation:** Every authenticated user writes exclusively within `users/{uid}/*`. Firestore security rules reject any read or write attempted outside the caller's verified UID.
-2. **Local Cache First:** Both clients can queue offline saves through the Firestore cache. Web Record marks rows with pending writes until the server acknowledges them, and PWA updates prompt before reloading so active restores, sign-out, account deletion, or unsaved drafts are never interrupted. Keep a memory-only browser tab open until pending writes sync.
-3. **Idempotent Recurring Engine:** Recurring transaction instances are keyed by deterministic SHA-256 receipts derived from `templateId + "\n" + scheduledDate`. Even if network sync stutters or multiple tabs run simultaneously, an occurrence is materialized at most once.
-4. **Disaster Recovery:** A full JSON export (schema v3) includes expenses, categories, category budgets, recurring templates/receipts, and preferences. During a replace restore, the client acquires a fenced `meta/restoreOperation` lease and creates a reversible pre-restore safety snapshot before applying records in budgeted batches.
+**Problem.** `0.1 + 0.2 !== 0.3` in both JavaScript and Kotlin. A total that is off by a cent
+is a bug in a finance app, and two clients summing the same rows in slightly different
+ways show two different totals for one month.
+
+**Decision.** Amounts are stored as decimal numbers, because that is what both SDKs and older
+backups already used. Every aggregation converts to integer minor units (cents) first, sums
+integers and converts back once for display (`web/src/utils/money.ts`,
+`CurrencyUtils.toMinorUnits`). The Firestore rules refuse any amount that is not a whole
+number of cents, so non-cent values never get into the data.
+
+**Verification.** `testdata/money-parity.json` pins parsing ("1.234,56" in German, "1,234.56"
+in English, ambiguous input refused rather than guessed), rounding and formatting.
+`financial-parity.json` pins totals, day groups, transfer exclusion and averages, and
+`budget-spend-parity.json` pins budget progress across month, DST and midnight boundaries.
+The same JSON files run through the production functions in Vitest and in JUnit, so the two
+implementations cannot drift apart without a red build.
+
+**Trade-off.** Storing integers directly would be cleaner. Migrating every stored document and
+every historical backup was not worth it when the rules already guarantee cent precision at
+the boundary.
+
+### 2. Recurring transactions that never double-count
+
+**Problem.** There is no server to run a scheduler. The clients have to materialise "rent,
+monthly on the 1st" themselves. A phone and a laptop opening at the same moment, a retry after
+a timeout, or a restore must not create the same rent payment twice.
+
+**Decision.** Each occurrence has a deterministic identity: the SHA-256 of
+`["recurring-v1", templateId, "2026-12-01"]` becomes the expense's document id, and an
+immutable receipt `recurringOccurrences/{templateId}_{date}` records it. One Firestore
+transaction reads the template, receipt and expense, then creates the expense and receipt and
+advances the template's cursor. A second device doing the same work collides on the same
+document id and loses.
+
+**Verification.** `testdata/receipt-identity.json` checks that both platforms derive the same
+ids. Emulator tests race two authenticated clients on the same occurrence and replay committed
+writes after simulated timeouts. Calendar edge cases (31 January → 28/29 February → 31 March,
+leap years, DST gaps) have their own unit suites.
+
+**Trade-off.** Catch-up happens when an app opens or reconnects, at most 20 occurrences per
+pass. It is not a background job, so a template does nothing while no client is open. These
+are scheduled records in a ledger, not bank payments, and the app does not claim otherwise.
+
+### 3. Offline first, without silent loss
+
+**Problem.** Expenses get logged on the underground, on flights, in shops with no signal.
+Losing one silently is worse than refusing to save it.
+
+**Decision.** Writes go through the Firestore SDK's offline queue. Android keeps a persistent
+disk cache. The web defaults to a memory cache, so a shared computer keeps nothing after the
+tab closes. IndexedDB persistence is opt-in per device ("trusted device offline storage").
+Rows with unacknowledged writes show a pending badge. Sign-out, account switching and PWA
+updates check the pending-write queue first and warn instead of discarding it. An expense
+submission journal makes a retried save idempotent: the same operation id always lands as
+the same document.
+
+**Conflict model, stated honestly.** Concurrent edits of the same transaction are
+last-writer-wins at document level. The rules refuse a revision older than the stored one,
+so a stale offline edit cannot overwrite a newer one. Equal revisions both land and the later
+commit wins. There is no field-level merge. Preferences use transactions with strictly
+increasing revisions.
+
+**Verification.** Emulator tests cut the network with a TCP proxy mid-write and check that
+exactly one remote document results. Playwright covers multiple tabs, account switching and
+sign-out with queued writes. The Android recovery suite (15 scenarios) rebuilds the production
+object graph against the emulators.
+
+### 4. Restore turned out to be a concurrency problem
+
+**Problem.** "Replace all data with this backup" looks like delete-then-insert. With two
+devices online it is a distributed operation. Another client can write in the middle of it,
+the browser can close halfway, and Firestore batches are capped in size.
+
+**Decision.** A full replace is a journalled, fenced operation. Before it deletes anything the
+client writes a safety snapshot of the current data (`restoreSnapshot/`, chunked and bounded
+by the rules) and acquires a time-limited lease at `meta/restoreOperation`. Every batch updates
+the journal in the same commit. While the lease is active the rules reject financial writes
+from any client that does not hold it, so a stale writer cannot slip a row into a
+half-restored account. An interrupted restore resumes or rolls back from the snapshot.
+Recurring receipts are only ever added, never deleted, so a restore cannot make history
+generate twice.
+
+**Verification.** Failure injection at each phase (preparing, applying, rolling back), lease
+expiry, stale writers and concurrent second clients, in both the web emulator suite and the
+Android recovery suite. Backups carry an integrity fingerprint. It catches corruption and
+mismatched files. It is **not** a signature or encryption, and the export screen says the
+file is unencrypted.
+
+**Trade-off.** All of this runs in the client, which is the cost of staying on the free plan.
+A server-side restore would be simpler. I chose the rules plus a lease, and documented the
+residual risks in [docs/maintenance.md](docs/maintenance.md).
+
+### 5. Two clients, one product
+
+Android and web share a token file for colour, type scale, spacing and radii, then follow
+their own platform conventions: Material navigation, predictive back and a bottom bar on
+Android; a header nav, keyboard shortcuts and a three-column desktop layout on the web.
+Numbers use tabular figures and the app language's separators, expenses and income are
+colour-coded with an arrow so colour is never the only signal, and dates logged ahead of time
+are marked "upcoming" and left out of "spent so far". The
+[feature-parity matrix](docs/FEATURE_PARITY.md) tracks the intentional differences.
 
 ---
 
-## Live Demo & Download
+## Why Firebase
 
-- **Web Application:** [aus01.web.app](https://aus01.web.app) (Installable Progressive Web App)
-- **Android Releases:** [GitHub Releases](https://github.com/shareef01/ausgegeben/releases) (Signed, installable APKs)
-
----
-
-## Running Locally
-
-### Prerequisites
-
-- **Node.js:** 22+
-- **JDK:** 21+ (matching modern Android Studio JBR)
-- **Android Studio:** Ladybug or newer with Android SDK 37 (for Android development)
-
-### Web App Setup
-
-```bash
-cd web
-npm install
-
-# Copy example environment configuration
-cp .env.example .env.local
-
-# Start the Vite development server
-npm run dev
-```
-
-Run test suite and quality checks:
-```bash
-npm test              # Run unit tests (Vitest)
-npm run lint          # TypeScript typecheck
-npm run lint:css      # Validate CSS class token coverage
-npm run build         # Production PWA build
-```
-
-Refresh the README web screenshots from seeded demo data (needs the Firebase emulators running):
-```bash
-node scripts/seed-demo-data.mjs
-npx vite --mode emulator --port 5173      # in a second terminal
-node scripts/capture-screenshots.mjs
-```
-
-### Android Setup
-
-1. Open the project root in **Android Studio**.
-2. Create an empty `app/google-services.json` or copy the CI placeholder:
-   ```powershell
-   Copy-Item app/google-services.ci.json app/google-services.json
-   ```
-3. Run the debug build and tests via Gradle:
-   ```powershell
-   .\gradlew.bat assembleProdDebug
-   .\gradlew.bat testProdDebugUnitTest
-   ```
-
-*(See [ANDROID_STUDIO.md](ANDROID_STUDIO.md) and [FIREBASE_SETUP.md](FIREBASE_SETUP.md) for full emulator configuration details.)*
+- **Offline sync done properly.** Writing my own sync engine would have become the whole
+  project.
+- **Security rules as the backend.** All authorisation is declarative and tested: 155 rule
+  tests run against the emulator, covering cross-account isolation, schema, revisions and the
+  restore fence.
+- **Free to run.** The Spark plan means no billing, so the design keeps reads, writes and
+  index fan-out inside the free quota (bounded snapshots, index exemptions on large fields).
+- **Cost of that choice.** No server-side jobs (recurring, account deletion and restore are
+  client-driven), App Check is not enforced (Play Integrity cannot attest a sideloaded
+  GitHub APK), and quota is shared across all accounts.
 
 ---
 
-## Project Status
+## Testing and quality
 
-Ausgegeben is an active personal project designed for my daily personal use and featured on my software engineering portfolio. The codebase is maintained with strict test coverage, automated security regression gates, and reproducible builds.
+| Suite | What it proves |
+|---|---|
+| Web unit (Vitest), about 800 tests | Parsing, aggregation, budgets, recurrence, backup format, auth/session lifecycle |
+| Android unit (JUnit + Robolectric), about 510 tests | The same contracts in Kotlin, ViewModels, repositories, backup and restore planning |
+| Shared fixtures (`testdata/`) | Kotlin and TypeScript produce identical results for money, totals, budgets, receipts and snapshots |
+| Firestore rules (emulator), 155 tests | Ownership, schema, cent precision, revisions, restore fencing, account-deletion tombstone |
+| Emulator integration, 190 tests | Repositories, restore failure injection, recurring races, offline cut-over |
+| Android recovery (emulator), 15 scenarios | Ambiguous outcomes, retries, sign-out with pending writes, receipt quarantine |
+| Playwright e2e (Chromium) | Session lifecycle, cross-tab accounts, filters, budgets, recurring, responsive layouts |
+| CI | Every action pinned by SHA, dependency review, signed-release verification and an emulator boot of the release APK before publishing |
+
+The counts are from the v2.2.2 release candidate run. The current numbers and exact commands are in
+[docs/audits/2026-12-release-audit.md](docs/audits/2026-12-release-audit.md).
 
 ---
 
-The [UI/UX audit](docs/ui-ux-audit.md) records verified changes and outstanding device checks. The [design guide](docs/ui-ux-design-spec.md) documents the shared visual rules and how to reproduce the screenshots.
+## Security and privacy
 
-## Author
+- No analytics, no ads, no third-party SDKs beyond Firebase.
+- Every document path is owner-scoped. Writes require a verified email. Account deletion
+  writes a tombstone that freezes the account before data is swept.
+- The web stores nothing financial on disk unless the device is explicitly trusted. Privacy
+  mode hides amounts on screen.
+- Android excludes app data from device backups, and release builds forbid cleartext
+  traffic, strip debug logging and are minified with R8.
+- Crash reports are off by default. When enabled, they go to a first-party Worker and are redacted (no amounts, notes,
+  user ids or tokens).
+- Firebase web configuration is public by design. Secrets (signing keys, Worker
+  configuration) live only in CI secrets and are never committed.
 
-Created and maintained by **Shareef** ([@shareef01](https://github.com/shareef01)).
+Reporting a vulnerability: [SECURITY.md](SECURITY.md).
 
 ---
 
-## License
+## Lessons and trade-offs
 
-This project is licensed under the MIT License — see the [LICENSE](LICENSE) file for details.
+- **Shared tests beat shared code** when two clients are deliberately separate. Most of the
+  cross-platform bugs I found were cases where the two clients disagreed, and each one now has
+  a fixture.
+- **Make the invariant unforgeable at the boundary.** Cent precision, revision order and the
+  restore lease live in the security rules, so a buggy or old client cannot break them.
+- **Determinism is cheaper than coordination.** Deterministic ids made recurring materialisation
+  and retries safe without locks or a server.
+- **Be honest in the UI.** Currency is display-only, backups are not encrypted, recurring is not
+  a bank standing order. Each of these is stated where the user meets it.
+- **What I would do differently:** store integer minor units from day one, and introduce the
+  shared fixtures before the second client rather than after the first parity bug.
+
+---
+
+## Status and limitations
+
+Actively used and maintained. Releases are tagged on GitHub; the web app is deployed to
+Firebase Hosting.
+
+- Recurring transactions materialise when a client opens, not on a server schedule.
+- Concurrent edits are last-writer-wins per transaction; there is no merge UI.
+- The spending-pace projection is linear, so a large bill early in the month (rent on the
+  1st) inflates it.
+- The web app's offline queue lives in the open tab unless the device is trusted.
+- App Check is not enforced (see above). The free plan's quota is shared across accounts.
+- Screen-reader support is tested with automated checks and labelled controls; a full manual
+  TalkBack and VoiceOver audit has not been done.
+
+---
+
+## Further reading
+
+- [Development guide](docs/development.md): build, run, test, emulators, screenshots
+- [Maintenance and release process](docs/maintenance.md)
+- [Recurring transactions contract](docs/recurring-transactions.md)
+- [Design system](docs/DESIGN_SYSTEM.md) and [feature parity](docs/FEATURE_PARITY.md)
+- [Accessibility notes](docs/ACCESSIBILITY.md)
+- [December 2026 release audit](docs/audits/2026-12-release-audit.md)
+- [Firebase setup](FIREBASE_SETUP.md) · [Android Studio](ANDROID_STUDIO.md)
+
+---
+
+Built and maintained by Shareef ([@shareef01](https://github.com/shareef01)). MIT licensed, see [LICENSE](LICENSE).
