@@ -45,15 +45,6 @@ button {
   border: 0;
 }
 
-.btn-interactive {
-  transition: transform 0.2s cubic-bezier(0.2, 0, 0, 1), opacity 0.2s ease, filter 0.2s ease;
-}
-
-.btn-interactive:active {
-  transform: scale(0.96);
-  opacity: 0.9;
-}
-
 /* ── Focus-visible: accessible outline ring ── */
 :focus-visible {
   outline: 3px solid var(--color-focus);
@@ -218,8 +209,6 @@ a {
 .tabular-nums,
 .money,
 .money--body,
-.money--hero-display,
-.money--stat,
 .transaction-row__amount,
 .budget-bar__labels,
 .budget-bar__status,
@@ -229,25 +218,6 @@ a {
 input[type='number'] {
   font-variant-numeric: tabular-nums;
   font-feature-settings: 'tnum' 1, 'lnum' 1;
-}
-
-.money--hero-display {
-  font-size: clamp(2.5rem, 8vw, 4rem);
-  font-weight: 900;
-  letter-spacing: -0.05em;
-  line-height: 1;
-  color: var(--color-on-background);
-  background: var(--hero-balance-gradient, none);
-  -webkit-background-clip: unset;
-  background-clip: unset;
-  -webkit-text-fill-color: unset;
-  filter: none;
-}
-
-.money--hero-display[style*='--hero-balance-gradient'],
-.finance-summary-card__balance .money--hero-display {
-  /* solid readable color; tone classes override via parent */
-  color: inherit;
 }
 
 /* ── App header (mark + icon nav) ── */

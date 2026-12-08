@@ -1,18 +1,6 @@
 /** Brand — signature "A" geometric mark with emerald gradient */
 
-.app-brand-icon {
-  display: inline-flex;
-  flex-shrink: 0;
-}
-
-.app-brand-icon svg {
-  display: block;
-}
-
 /* Subtle glow pulse on the brand icon */
-.app-brand-icon svg rect:first-of-type {
-  transition: stroke-opacity 0.8s ease;
-}
 
 .auth-page__app-icon:hover svg rect:first-of-type,
 .onboarding-card__app-icon:hover svg rect:first-of-type {

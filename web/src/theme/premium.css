@@ -188,27 +188,6 @@
   outline-offset: 2px;
 }
 
-.record-filters-toggle__chevron {
-  flex-shrink: 0;
-  transition: transform 0.2s var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
-}
-
-.record-filters-toggle__chevron--open {
-  transform: rotate(180deg);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .record-filters-toggle__chevron {
-    transition: none;
-  }
-}
-
-.record-toolbar {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
 /* ── Mobile density: on phones the balance hero + filter card were eating
    most of the first screen, pushing the transaction list below the fold.
    Trim padding/gaps so more of the list is visible at rest. Desktop
@@ -359,7 +338,6 @@
 }
 
 .finance-stat-chip__value,
-.finance-stat-chip .money--stat,
 .finance-stat-chip .money {
   /* 72px = chip padding, icon and gap: the room left for the amount on a row of its own. */
   font-size: min(0.875rem, calc((100cqi - 72px) / (var(--group-money-chars, var(--money-chars, 10)) * 0.62)));
@@ -852,34 +830,6 @@
 }
 
 /* ── Custom accessible Category Budget progress bar (replaces native <progress>) ── */
-.category-budget-track {
-  width: 100%;
-  height: 8px;
-  border-radius: 999px;
-  background: var(--color-surface-variant);
-  border: 1px solid var(--hairline-border);
-  overflow: hidden;
-}
-
-.category-budget-track__fill {
-  height: 100%;
-  border-radius: 999px;
-  transition: width var(--dur-base) var(--ease-out);
-}
-
-.category-budget-track__fill--normal {
-  background: var(--color-primary);
-}
-
-.category-budget-track__fill--warning,
-.category-budget-track__fill--projected {
-  background: var(--color-warning);
-}
-
-.category-budget-track__fill--reached,
-.category-budget-track__fill--over {
-  background: var(--color-expense);
-}
 
 /* ── PWA Update Banner ── */
 .pwa-update-banner {
