@@ -272,9 +272,6 @@ input[type='number'] {
   border-radius: var(--nav-radius);
   pointer-events: none;
   background: var(--color-income);
-  box-shadow:
-    0 1px 0 color-mix(in srgb, #ffffff 28%, transparent) inset,
-    0 4px 16px color-mix(in srgb, var(--color-income) 36%, transparent);
   transform: translateX(calc(var(--nav-i) * (var(--nav-w) + var(--nav-gap))));
   transition:
     transform var(--dur-base, 0.28s) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),

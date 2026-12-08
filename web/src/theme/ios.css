@@ -48,10 +48,6 @@ body.is-scroll-locked {
     min-height: -webkit-fill-available;
     -webkit-overflow-scrolling: touch;
   }
-
-  .app-shell {
-    min-height: -webkit-fill-available;
-  }
 }
 
 /* ── UI Anchor Stability ── */

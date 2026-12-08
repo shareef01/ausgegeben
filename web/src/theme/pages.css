@@ -956,9 +956,6 @@
   font-weight: 800;
   color: var(--color-on-income, #000000);
   background: var(--color-income);
-  box-shadow:
-    0 1px 0 color-mix(in srgb, #ffffff 28%, transparent) inset,
-    0 4px 14px color-mix(in srgb, var(--color-income) 32%, transparent);
 }
 
 .segmented__item--active.segmented__item--expense {
@@ -1530,12 +1527,6 @@
   text-transform: none;
   letter-spacing: 0.01em;
   color: var(--color-on-surface-variant);
-}
-
-@media (min-width: 768px) {
-  .content-col {
-    padding-bottom: 88px;
-  }
 }
 
 /* ═══════════════════════════════════════════════════

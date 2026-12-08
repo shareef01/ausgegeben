@@ -7,10 +7,6 @@
   --app-max-width: 1360px;
 }
 
-@media (min-width: 768px) {
-  :root { --workspace-padding: 32px; }
-}
-
 /* ── Header Branding ── */
 .app-header__brand {
   display: inline-flex;
@@ -378,7 +374,6 @@
   font-size: 0.8125rem;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
-  opacity: 0.85;
 }
 
 @media (min-width: 768px) {
@@ -833,22 +828,8 @@
 
 /* ── PWA Update Banner ── */
 .pwa-update-banner {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 14px;
   margin-bottom: 12px;
-  border-radius: 14px;
-  background: var(--color-surface);
-  border: 1px solid var(--color-outline);
   font-size: 0.875rem;
-}
-
-.pwa-update-banner__actions {
-  display: inline-flex;
-  gap: 8px;
 }
 
 /* ── High-Contrast & Forced-Colors Accessibility ── */

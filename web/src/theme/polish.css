@@ -384,7 +384,6 @@
 .fab-add {
   background: var(--color-income);
   color: var(--color-on-income, #000000);
-  box-shadow: 0 3px 10px color-mix(in srgb, var(--color-background) 28%, transparent);
   /* In the mobile dock the FAB is a flex sibling of the pill: it must never shrink or be
      overlapped by a widening pill. */
   flex: 0 0 auto;
