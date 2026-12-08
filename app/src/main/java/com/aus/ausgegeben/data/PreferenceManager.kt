@@ -52,6 +52,8 @@ class PreferenceManager @Inject constructor(
         val LANGUAGE = stringPreferencesKey("language")
         /** LWW clock shared with web (`users/{uid}/settings/preferences.updatedAt`). */
         val PREFERENCES_UPDATED_AT = stringPreferencesKey("preferences_updated_at")
+        /** The account whose cloud preferences these local values were last synced with. */
+        val PREFERENCES_BOUND_UID = stringPreferencesKey("preferences_bound_uid_enc")
         /**
          * Durable journal of EVERY unresolved submission attempt (DATA-2). Members are
          * sealed `operationId|createdAt` blobs — the set key itself carries no user
@@ -216,6 +218,16 @@ class PreferenceManager @Inject constructor(
         .distinctUntilChanged()
 
     suspend fun preferencesUpdatedAt(): Long = preferencesUpdatedAtFlow.first()
+
+    /** See [prefsSyncAction]: null until an account's preferences were applied or written here. */
+    suspend fun preferencesBoundUid(): String? =
+        crypto.open(dataFlow().first()[PreferencesKeys.PREFERENCES_BOUND_UID])
+
+    suspend fun bindPreferencesTo(uid: String) {
+        context.dataStore.edit { preferences ->
+            preferences.putSealed(PreferencesKeys.PREFERENCES_BOUND_UID, uid)
+        }
+    }
 
     suspend fun reminderTime(): Pair<Int, Int> {
         val prefs = dataFlow().first()
@@ -585,6 +597,7 @@ class PreferenceManager @Inject constructor(
             preferences.remove(PreferencesKeys.MONTHLY_BUDGET)
             preferences.remove(PreferencesKeys.LAST_CLOUD_SYNC_AT)
             preferences.remove(PreferencesKeys.PREFERENCES_UPDATED_AT)
+            preferences.remove(PreferencesKeys.PREFERENCES_BOUND_UID)
             preferences.remove(PreferencesKeys.CURRENCY)
             preferences.remove(PreferencesKeys.ANALYTICS_PERIOD)
             preferences.remove(PreferencesKeys.ONBOARDING_COMPLETE)
