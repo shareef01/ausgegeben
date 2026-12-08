@@ -10,13 +10,14 @@ import { ActionRow } from '@/components/ActionRow';
 import { useRecordViewModel } from '@/viewmodels/useRecordViewModel';
 import { usePreferencesStore } from '@/services/preferencesStore';
 import { useRecurringStore } from '@/services/recurringStore';
-import { pluralKey, useTranslation, type Locale } from '@/i18n';
+import { localeTag, pluralKey, useTranslation, type Locale } from '@/i18n';
 import { groupRecordRows } from '@/utils/recordGrouping';
 import type { Expense, Category, TransactionTypeFilter, TransactionSortOrder } from '@/models/types';
 import { formatAmount, colorIntToHex } from '@/utils/currency';
-import { fromMinorUnits, toMinorUnits } from '@/utils/money';
 import { topExpenseCategoryShare } from '@/utils/analytics';
 import { toDateInputValue } from '@/utils/periodUtils';
+import { upcomingRecurringExpenses } from '@/utils/upcomingRecurring';
+import { formatDueDate } from '@/components/recurringDraft';
 import { useHaptics } from '@/hooks/useHaptics';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useFitsViewport } from '@/hooks/useFitsViewport';
@@ -139,11 +140,8 @@ export function RecordView({ onEdit, onAdd }: RecordViewProps) {
   const upcomingScheduledBills = useMemo(() => {
     const todayIso = toDateInputValue(today);
     const horizonIso = toDateInputValue(today + 30 * 86_400_000);
-    const due = recurringRows
-      .filter((r) => r.enabled && r.transactionType === 'expense' && r.nextDate && r.nextDate >= todayIso && r.nextDate <= horizonIso)
-      .sort((a, b) => (a.nextDate ?? '').localeCompare(b.nextDate ?? ''));
-    const totalMinor = due.reduce((acc, r) => acc + toMinorUnits(r.amount), 0);
-    return { items: due.slice(0, 3), count: due.length, total: fromMinorUnits(totalMinor) };
+    const due = upcomingRecurringExpenses(recurringRows, todayIso, horizonIso);
+    return { ...due, items: due.items.slice(0, 3) };
   }, [recurringRows, today]);
 
   const handleTopCategoryDrillDown = useCallback(() => {
@@ -236,11 +234,11 @@ export function RecordView({ onEdit, onAdd }: RecordViewProps) {
                   {upcomingScheduledBills.items.map((bill) => {
                     const cat = catMap.get(bill.categoryId);
                     return (
-                      <li key={bill.id} className="upcoming-bills-card__row">
+                      <li key={bill.key} className="upcoming-bills-card__row">
                         <span className="upcoming-bills-card__name">
                           {bill.note?.trim() || cat?.name || t('recordUnknownCategory')}
                         </span>
-                        <span className="upcoming-bills-card__date tabular-nums">{bill.nextDate}</span>
+                        <span className="upcoming-bills-card__date tabular-nums">{formatDueDate(bill.date, localeTag(locale))}</span>
                         <span className="upcoming-bills-card__amount tabular-nums">
                           {maskAmount(formatAmount(bill.amount, currency, true, locale), privacyMode)}
                         </span>
