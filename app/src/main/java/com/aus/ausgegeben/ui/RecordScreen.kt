@@ -166,6 +166,23 @@ fun RecordScreen(
     val twoPane = compactHeight && isWide
     val toolbarItemIndex = toolbarItemIndexFor(twoPane, hasBudgetBar, hasBillsCard)
 
+    // The single-pane list starts with the title, summary, budget and bills items that the
+    // side pane takes over in phone landscape, so the same index is a different row in each
+    // layout. On rotation, shift the saved position by those items to keep the same rows.
+    var listIsTwoPane by rememberSaveable { mutableStateOf(twoPane) }
+    LaunchedEffect(twoPane) {
+        if (twoPane == listIsTwoPane) return@LaunchedEffect
+        val headerItems = toolbarItemIndexFor(twoPane = false, hasBudgetBar, hasBillsCard)
+        val first = listState.firstVisibleItemIndex
+        val offset = listState.firstVisibleItemScrollOffset
+        when {
+            twoPane && first >= headerItems -> listState.scrollToItem(first - headerItems, offset)
+            twoPane -> listState.scrollToItem(0)
+            first > 0 || offset > 0 -> listState.scrollToItem(first + headerItems, offset)
+        }
+        listIsTwoPane = twoPane
+    }
+
     var isSearchExpanded by rememberSaveable { mutableStateOf(false) }
     var showFilters by rememberSaveable { mutableStateOf(false) }
     var scrolledForSearch by remember { mutableStateOf(false) }
