@@ -12,6 +12,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -151,7 +153,8 @@ fun RecordScreen(
     val compactHeight = isCompactHeight()
     val listState = rememberLazyListState()
     val hasBudgetBar = uiState.toolbar.listPeriod == RecordListPeriod.THIS_MONTH.key && uiState.data.monthlyBudget != null
-    val toolbarItemIndex = if (hasBudgetBar) 3 else 2
+    val twoPane = compactHeight && isWide
+    val toolbarItemIndex = if (twoPane) 0 else if (hasBudgetBar) 3 else 2
 
     var isSearchExpanded by rememberSaveable { mutableStateOf(false) }
     var showFilters by rememberSaveable { mutableStateOf(false) }
@@ -169,160 +172,185 @@ fun RecordScreen(
         }
     }
 
+    // Phone landscape (I17): a wide but short window shows the title, summary and budget in a
+    // side pane, so the toolbar and the first transactions start at the top of the screen.
+    val titleContent: @Composable () -> Unit = {
+        ScreenTitle(
+            title = stringResource(R.string.nav_record),
+            action = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs),
+                ) {
+                    if (onTogglePrivacyMode != null) {
+                        AppIconButton(
+                            onClick = onTogglePrivacyMode,
+                            icon = if (privacyMode) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            contentDescription = stringResource(
+                                if (privacyMode) R.string.privacy_mode_show else R.string.privacy_mode_hide
+                            ),
+                            tint = if (privacyMode) MaterialTheme.colorScheme.primary else readableSecondaryColor(),
+                        )
+                    }
+                    // The side pane is too narrow for it; the navigation rail has its own add button.
+                    if (isWide && !twoPane) {
+                        AppButton(
+                            onClick = onAddTransaction,
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = contrastColorOn(MaterialTheme.colorScheme.primary),
+                        ) {
+                            Text(stringResource(R.string.nav_add_transaction))
+                        }
+                    }
+                }
+            },
+        )
+    }
+    val heroContent: @Composable () -> Unit = {
+        // Rows dated after today are listed but not counted while the period includes today.
+        val summaryExpenses = uiState.data.summaryExpenses
+        val sequence = remember(summaryExpenses) { summaryExpenses.asSequence() }
+
+        // sumMoney adds in cents: sumOf drifted (64.01 + 0.04 + 35.95 > 100.00), which
+        // showed a budget spent exactly to the cent as over budget.
+        val expenseTotal = remember(sequence) { sequence.filter { it.isExpense() }.map { it.amount }.sumMoney() }
+        val incomeTotal = remember(sequence) { sequence.filter { it.isIncome() }.map { it.amount }.sumMoney() }
+        val transferTotal = remember(sequence) { sequence.filter { it.isTransfer() }.map { it.amount }.sumMoney() }
+        val net = remember(incomeTotal, expenseTotal) {
+            CurrencyUtils.fromMinorUnits(CurrencyUtils.toMinorUnits(incomeTotal) - CurrencyUtils.toMinorUnits(expenseTotal))
+        }
+        val topPeriodCategory = remember(summaryExpenses, categoryById) {
+            val totals = mutableMapOf<String, Long>()
+            var totalExpMinor = 0L
+            summaryExpenses.forEach { e ->
+                if (e.isExpense()) {
+                    val m = CurrencyUtils.toMinorUnits(e.amount)
+                    totalExpMinor += m
+                    totals[e.categoryId] = (totals[e.categoryId] ?: 0L) + m
+                }
+            }
+            val best = totals.maxByOrNull { it.value }
+            if (best != null && best.value > 0L && totalExpMinor > 0L) {
+                val name = categoryById[best.key]?.name?.takeIf { it.isNotBlank() }
+                if (name != null) Triple(best.key, name, best.value to totalExpMinor) else null
+            } else null
+        }
+
+        FinanceSummaryCard(
+            compact = compactHeight && !twoPane,
+            expenseTotal = expenseTotal,
+            incomeTotal = incomeTotal,
+            net = net,
+            currencyCode = currencyCode,
+            periodLabel = listPeriodLabel,
+            transferTotal = transferTotal,
+            privacyMode = privacyMode,
+            footnote = topPeriodCategory?.let { (catId, name, pair) ->
+                {
+                    val sharePct = ((pair.first * 100.0) / pair.second).let { kotlin.math.round(it).toInt() }
+                    val amtStr = if (privacyMode) "•••••" else CurrencyUtils.formatAmount(CurrencyUtils.fromMinorUnits(pair.first), currencyCode)
+                    val label = stringResource(R.string.record_most_spent_on, name)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(AppRadius.md))
+                            .clickable {
+                                haptics.light()
+                                viewModel.setTypeFilter(TransactionTypeFilter.EXPENSE)
+                                viewModel.setCategoryFilter(catId)
+                            }
+                            .padding(vertical = 6.dp, horizontal = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                hyphens = androidx.compose.ui.text.style.Hyphens.Auto,
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                        AutoScalingText(
+                            text = "$amtStr · $sharePct%",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            minFontSize = 9.sp,
+                            color = readableSecondaryColor(),
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            },
+        )
+    }
+    val monthlyBudget = uiState.data.monthlyBudget
+    val budgetContent: (@Composable () -> Unit)? =
+        if (uiState.toolbar.listPeriod == RecordListPeriod.THIS_MONTH.key && monthlyBudget != null) {
+            {
+                val budget = monthlyBudget
+                    val monthSpent = remember(uiState.data.monthExpenses) {
+                        uiState.data.monthExpenses.asSequence().filter { it.isExpense() }.map { it.amount }.sumMoney()
+                    }
+                    // F-05: future-dated current-month expenses are shown separately;
+                    // they never move `spent`/the progress bar.
+                    val monthUpcoming = remember(uiState.data.monthUpcomingExpenses) {
+                        uiState.data.monthUpcomingExpenses.asSequence()
+                            .filter { it.isExpense() }
+                            .map { it.amount }
+                            .sumMoney()
+                    }
+                    BudgetProgressBar(
+                        spent = monthSpent,
+                        incomplete = uiState.dataTruncated,
+                        budget = budget,
+                        currencyCode = currencyCode,
+                        upcoming = monthUpcoming,
+                        privacyMode = privacyMode,
+                    )
+            }
+        } else null
+
     // Pillar 1: Ambient Aurora Wrap
     Box(modifier = modifier.fillMaxSize().background(AppAurora.background())) {
         Box(modifier = Modifier.fillMaxSize().background(AppAurora.brush(opacity = if (isAppDarkTheme()) 0.15f else 0.1f, center = Offset(1000f, 0f))))
 
         // Law: Centered Monolith constraint for large displays
-        Box(
+        Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = if (isWide) 32.dp else 0.dp),
-            contentAlignment = Alignment.TopCenter
+                .padding(horizontal = if (twoPane) AppSpacing.md else if (isWide) 32.dp else 0.dp),
+            horizontalArrangement = Arrangement.spacedBy(
+                if (twoPane) AppSpacing.md else 0.dp,
+                Alignment.CenterHorizontally,
+            ),
         ) {
+            if (twoPane) {
+                Column(
+                    modifier = Modifier
+                        .width(RecordSidePaneWidth)
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = AppSpacing.lg),
+                ) {
+                    titleContent()
+                    heroContent()
+                    budgetContent?.invoke()
+                }
+            }
             LazyColumn(
                 state = listState,
                 modifier = Modifier
+                    .weight(1f, fill = twoPane)
                     .fillMaxHeight()
                     .widthIn(max = 800.dp)
                     .imePadding(),
                 contentPadding = recordListBottomPadding()
             ) {
-                item(key = "title") {
-                    ScreenTitle(
-                        title = stringResource(R.string.nav_record),
-                        action = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs),
-                            ) {
-                                if (onTogglePrivacyMode != null) {
-                                    AppIconButton(
-                                        onClick = onTogglePrivacyMode,
-                                        icon = if (privacyMode) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                        contentDescription = stringResource(
-                                            if (privacyMode) R.string.privacy_mode_show else R.string.privacy_mode_hide
-                                        ),
-                                        tint = if (privacyMode) MaterialTheme.colorScheme.primary else readableSecondaryColor(),
-                                    )
-                                }
-                                if (isWide) {
-                                    AppButton(
-                                        onClick = onAddTransaction,
-                                        containerColor = MaterialTheme.colorScheme.primary,
-                                        contentColor = contrastColorOn(MaterialTheme.colorScheme.primary),
-                                    ) {
-                                        Text(stringResource(R.string.nav_add_transaction))
-                                    }
-                                }
-                            }
-                        },
-                    )
-                }
-
-                item(key = "hero") {
-                    // Rows dated after today are listed but not counted while the period includes today.
-                    val summaryExpenses = uiState.data.summaryExpenses
-                    val sequence = remember(summaryExpenses) { summaryExpenses.asSequence() }
-                    
-                    // sumMoney adds in cents: sumOf drifted (64.01 + 0.04 + 35.95 > 100.00), which
-                    // showed a budget spent exactly to the cent as over budget.
-                    val expenseTotal = remember(sequence) { sequence.filter { it.isExpense() }.map { it.amount }.sumMoney() }
-                    val incomeTotal = remember(sequence) { sequence.filter { it.isIncome() }.map { it.amount }.sumMoney() }
-                    val transferTotal = remember(sequence) { sequence.filter { it.isTransfer() }.map { it.amount }.sumMoney() }
-                    val net = remember(incomeTotal, expenseTotal) {
-                        CurrencyUtils.fromMinorUnits(CurrencyUtils.toMinorUnits(incomeTotal) - CurrencyUtils.toMinorUnits(expenseTotal))
-                    }
-                    val topPeriodCategory = remember(summaryExpenses, categoryById) {
-                        val totals = mutableMapOf<String, Long>()
-                        var totalExpMinor = 0L
-                        summaryExpenses.forEach { e ->
-                            if (e.isExpense()) {
-                                val m = CurrencyUtils.toMinorUnits(e.amount)
-                                totalExpMinor += m
-                                totals[e.categoryId] = (totals[e.categoryId] ?: 0L) + m
-                            }
-                        }
-                        val best = totals.maxByOrNull { it.value }
-                        if (best != null && best.value > 0L && totalExpMinor > 0L) {
-                            val name = categoryById[best.key]?.name?.takeIf { it.isNotBlank() }
-                            if (name != null) Triple(best.key, name, best.value to totalExpMinor) else null
-                        } else null
-                    }
-                    
-                    FinanceSummaryCard(
-                        compact = compactHeight,
-                        expenseTotal = expenseTotal,
-                        incomeTotal = incomeTotal,
-                        net = net,
-                        currencyCode = currencyCode,
-                        periodLabel = listPeriodLabel,
-                        transferTotal = transferTotal,
-                        privacyMode = privacyMode,
-                        footnote = topPeriodCategory?.let { (catId, name, pair) ->
-                            {
-                                val sharePct = ((pair.first * 100.0) / pair.second).let { kotlin.math.round(it).toInt() }
-                                val amtStr = if (privacyMode) "•••••" else CurrencyUtils.formatAmount(CurrencyUtils.fromMinorUnits(pair.first), currencyCode)
-                                val label = stringResource(R.string.record_most_spent_on, name)
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(AppRadius.md))
-                                        .clickable {
-                                            haptics.light()
-                                            viewModel.setTypeFilter(TransactionTypeFilter.EXPENSE)
-                                            viewModel.setCategoryFilter(catId)
-                                        }
-                                        .padding(vertical = 6.dp, horizontal = 8.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                ) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            fontWeight = FontWeight.SemiBold,
-                                            hyphens = androidx.compose.ui.text.style.Hyphens.Auto,
-                                        ),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        textAlign = TextAlign.Center,
-                                    )
-                                    AutoScalingText(
-                                        text = "$amtStr · $sharePct%",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                        minFontSize = 9.sp,
-                                        color = readableSecondaryColor(),
-                                        textAlign = TextAlign.Center,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                }
-                            }
-                        },
-                    )
-                }
-
-                if (uiState.toolbar.listPeriod == RecordListPeriod.THIS_MONTH.key) {
-                    uiState.data.monthlyBudget?.let { budget ->
-                        item(key = "budget") {
-                            val monthSpent = remember(uiState.data.monthExpenses) {
-                                uiState.data.monthExpenses.asSequence().filter { it.isExpense() }.map { it.amount }.sumMoney()
-                            }
-                            // F-05: future-dated current-month expenses are shown separately;
-                            // they never move `spent`/the progress bar.
-                            val monthUpcoming = remember(uiState.data.monthUpcomingExpenses) {
-                                uiState.data.monthUpcomingExpenses.asSequence()
-                                    .filter { it.isExpense() }
-                                    .map { it.amount }
-                                    .sumMoney()
-                            }
-                            BudgetProgressBar(
-                                spent = monthSpent,
-                                incomplete = uiState.dataTruncated,
-                                budget = budget,
-                                currencyCode = currencyCode,
-                                upcoming = monthUpcoming,
-                                privacyMode = privacyMode,
-                            )
-                        }
-                    }
+                if (!twoPane) {
+                    item(key = "title") { titleContent() }
+                    item(key = "hero") { heroContent() }
+                    budgetContent?.let { content -> item(key = "budget") { content() } }
                 }
 
                 stickyHeader(key = "toolbar") {
@@ -1547,3 +1575,6 @@ fun TransactionRow(
         }
     }
 }
+
+/** Width of the summary pane beside the list in phone landscape (I17). */
+private val RecordSidePaneWidth = 320.dp
