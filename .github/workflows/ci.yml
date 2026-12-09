@@ -235,66 +235,30 @@ jobs:
 
       - run: chmod +x gradlew
 
-      # AVD snapshot cache, following android-emulator-runner's documented pattern: on a
-      # miss, one run creates the AVD, cold-boots it and saves a snapshot; every later run
-      # boots from that snapshot instead. Each test run starts from the same saved state
-      # (-no-snapshot-save keeps a run from writing back into it). The key names every
-      # input that shapes the AVD, so changing any of them makes a fresh one. As with the
-      # Gradle cache, only pushes to main save it; a PR that misses still builds its own
-      # AVD and runs the tests, it just does not store the result.
-      - name: Restore AVD snapshot
-        id: avd_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.android/avd/*
-            ~/.android/adb*
-          key: avd-api29-google_apis-x86_64-pixel_6-v1
-
-      - name: Create AVD and generate snapshot for caching
-        if: steps.avd_cache.outputs.cache-hit != 'true'
-        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
-        with:
-          api-level: 29
-          target: google_apis
-          arch: x86_64
-          profile: pixel_6
-          force-avd-creation: false
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          disable-animations: false
-          script: echo "Generated AVD snapshot for caching."
-
-      - name: Save AVD snapshot
-        if: steps.avd_cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.android/avd/*
-            ~/.android/adb*
-          key: ${{ steps.avd_cache.outputs.cache-primary-key }}
-
       # api-level 29 is the project's minSdk — the configuration least likely to be
       # covered by whatever device development happens on. The AVD is a pixel_6 profile:
       # a phone-sized screen with a software navigation bar, which the 411dp design-QA
       # cases and the gesture/3-button navigation test need.
       #
-      # The run boots the AVD itself instead of through android-emulator-runner: after a
-      # snapshot restore the action pokes the device before its system services are back
-      # ("No service published for: input") and fails before any test runs. The script
-      # waits until those services answer (see its header).
-      # The same SDK pieces android-emulator-runner installs before it launches an AVD.
-      - name: Install emulator and system image
+      # Every run cold-boots a fresh AVD. A cached quick-boot snapshot (#228) came up
+      # unstable after restore: first "No service published for: input", then, with a
+      # readiness wait, "DeadSystemException" on the first input event. The script waits
+      # until system services answer before it touches the device (see its header).
+      - name: Install emulator and system image, create the AVD
         run: |
           sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           (yes || true) | "$sdkmanager" --licenses > /dev/null
           "$sdkmanager" --install platform-tools emulator "system-images;android-29;google_apis;x86_64" > /dev/null
           echo "ANDROID_AVD_HOME=$HOME/.android/avd" >> "$GITHUB_ENV"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          mkdir -p "$HOME/.android/avd"
+          echo no | ANDROID_AVD_HOME="$HOME/.android/avd" "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" \
+            create avd --force -n test -k "system-images;android-29;google_apis;x86_64" -d pixel_6
 
       - name: Run instrumentation tests
         env:
           AVD_NAME: test
-          EMULATOR_OPTIONS: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          EMULATOR_OPTIONS: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
         run: bash scripts/ci-run-instrumentation.sh
 
       - name: Print failed instrumentation test details

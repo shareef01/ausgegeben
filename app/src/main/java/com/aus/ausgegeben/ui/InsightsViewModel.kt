@@ -336,7 +336,7 @@ internal fun buildInsightsState(
         // Monthly and yearly bills still due this month with no row yet are added once too.
         if (inProgress) {
             scheduledExpenses += CurrencyUtils.toMinorUnits(
-                pendingRecurringBills(recurringTemplates, scoped, nowMillis, range.second)
+                pendingRecurringBills(recurringTemplates, scoped, nowMillis, range.first, range.second)
             )
         }
 
