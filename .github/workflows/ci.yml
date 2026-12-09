@@ -274,22 +274,28 @@ jobs:
           key: ${{ steps.avd_cache.outputs.cache-primary-key }}
 
       # api-level 29 is the project's minSdk — the configuration least likely to be
-      # covered by whatever device development happens on.
+      # covered by whatever device development happens on. The AVD is a pixel_6 profile:
+      # a phone-sized screen with a software navigation bar, which the 411dp design-QA
+      # cases and the gesture/3-button navigation test need.
+      #
+      # The run boots the AVD itself instead of through android-emulator-runner: after a
+      # snapshot restore the action pokes the device before its system services are back
+      # ("No service published for: input") and fails before any test runs. The script
+      # waits until those services answer (see its header).
+      # The same SDK pieces android-emulator-runner installs before it launches an AVD.
+      - name: Install emulator and system image
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          (yes || true) | "$sdkmanager" --licenses > /dev/null
+          "$sdkmanager" --install platform-tools emulator "system-images;android-29;google_apis;x86_64" > /dev/null
+          echo "ANDROID_AVD_HOME=$HOME/.android/avd" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+
       - name: Run instrumentation tests
-        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
-        with:
-          api-level: 29
-          target: google_apis
-          arch: x86_64
-          # A phone-sized screen with a software navigation bar. Without a profile the AVD is
-          # 320x640 with hardware keys, so the 411dp design-QA cases and the gesture/3-button
-          # navigation test have nothing to run against.
-          profile: pixel_6
-          # Reuse the AVD restored or created above rather than recreating it.
-          force-avd-creation: false
-          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          disable-animations: true
-          script: ./gradlew connectedProdDebugAndroidTest --no-daemon
+        env:
+          AVD_NAME: test
+          EMULATOR_OPTIONS: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+        run: bash scripts/ci-run-instrumentation.sh
 
       - name: Print failed instrumentation test details
         if: failure()

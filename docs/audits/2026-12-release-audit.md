@@ -94,6 +94,34 @@ release builds (they make no local-network connections), and iOS Safari.
 
 ---
 
+## 2c. Release candidate run (v2.4.0)
+
+Run on 2026-12-09 at `5e9f3fec` plus the version bump and release notes, on `release/v2.4.0`,
+the same way as §2 (alt emulator ports).
+
+| Gate | Command | Exit | Result |
+|---|---|---|---|
+| Typecheck, CSS, telemetry, hooks lint | `npm run lint`, `lint:css`, `lint:telemetry`, `lint:hooks` | 0 | PASS |
+| Prod env guard | `npm run test:prod-env` | 0 | PASS |
+| Web unit tests | `npx vitest run` | 0 | PASS: 73 files / 814 tests |
+| Web build | `npm run build` | 0 | PASS: 38 precache entries (1476 KiB) |
+| npm audit | `npm audit --audit-level=high` | 0 | PASS: 0 vulnerabilities |
+| Firestore rules | `vitest.rules.config.ts` in `emulators:exec --only firestore` | 0 | PASS: 4 files / 155 tests |
+| Emulator integration | `vitest.emulator.config.ts` in `emulators:exec --only firestore` | 0 | PASS: 21 files / 190 tests |
+| Playwright e2e | `npx playwright test` in `emulators:exec --only auth,firestore` | 0 | PASS: 41 tests |
+| Android recovery | `RECOVERY_FIREBASE_CONFIG=firebase.emulator.alt.json bash scripts/run-firestore-recovery-tests.sh` | 0 | PASS: 15/15, 0 skipped |
+| Android unit, lint, debug APK | `./gradlew testProdDebugUnitTest lintProdDebug assembleProdDebug` | 0 | PASS: 544 tests, 0 failed, 15 skipped (the emulator scenarios above); lint 0 errors, 29 warnings; 0 compiler warnings |
+| Android R8 | `./gradlew :app:minifyProdReleaseWithR8` | 0 | PASS |
+| Android release, unsigned | `./gradlew assembleProdRelease` in a clean worktree with no `keystore.properties` | 0 | PASS: `app-prod-release-unsigned.apk`, 7.5 MB, versionName 2.4.0, versionCode 20400 (> 20300), targetSdk 37, no `ACCESS_LOCAL_NETWORK` permission. Unsigned by design here; CI signs it |
+
+Manual checks for the changes are in their PRs and rows: #226 (typing, sheets and pickers on
+an API 37 AVD), #227 and I17 (landscape and rotation), #231 (pace on web and Android with a
+pending bill), #232 (the upcoming bills card), and §9 (web backup, offline, WebKit at iPhone
+sizes). Not verified here: a real phone, an upgrade install over v2.3.0, and iOS Safari on a
+real iPhone.
+
+---
+
 ## 3. Issue register
 
 Severity: **P0** data loss or security exposure in normal use · **P1** wrong data or a
