@@ -323,7 +323,8 @@ class InsightsStateTest {
     private val rentTemplate = com.aus.ausgegeben.data.entity.RecurringTemplate(
         id = "6f1c2a10-5b7e-4c1d-9a2b-1d3e5f7a9b01", amount = 950.0, categoryId = "c2", note = "Rent",
         transactionType = "expense", frequency = "monthly", interval = 1, startDate = "2026-10-01", endDate = null,
-        timeZone = "Europe/Berlin", enabled = true, nextIndex = 2, nextDate = "2026-12-01", createdAt = 1L, updatedAt = 1L,
+        // The zone the tests run in (CI is UTC), so its dates fall on the same month edges as at().
+        timeZone = java.util.TimeZone.getDefault().id, enabled = true, nextIndex = 2, nextDate = "2026-12-01", createdAt = 1L, updatedAt = 1L,
     )
 
     private fun rentMonth() = listOf(

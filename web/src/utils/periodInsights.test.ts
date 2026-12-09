@@ -19,6 +19,10 @@ function row(amount: number, date: Date, categoryId = 'dining', transactionType:
   return { id: `e${seq}`, amount, dateMillis: date.getTime(), categoryId, note: '', transactionType, updatedAt: 0 } as Expense;
 }
 
+// Templates use the zone these tests run in (CI is UTC), so their dates fall on the same
+// month edges as the device-local ranges below.
+const DEVICE_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
 // November 2026 is in progress on the 14th, mid-afternoon.
 const NOV: [number, number] = [new Date(2026, 10, 1).getTime(), new Date(2026, 11, 1).getTime()];
 const NOW = new Date(2026, 10, 14, 15, 30).getTime();
@@ -104,7 +108,7 @@ describe('computePeriodInsights with recurring bills (I3)', () => {
   const rentTemplate: RecurringTemplate = {
     id: '6f1c2a10-5b7e-4c1d-9a2b-1d3e5f7a9b01', amount: 950, categoryId: 'rent', note: 'Rent',
     transactionType: 'expense', frequency: 'monthly', interval: 1, startDate: '2026-10-01', endDate: null,
-    timeZone: 'Europe/Berlin', enabled: true, nextIndex: 2, nextDate: '2026-12-01', createdAt: 1, updatedAt: 1,
+    timeZone: DEVICE_ZONE, enabled: true, nextIndex: 2, nextDate: '2026-12-01', createdAt: 1, updatedAt: 1,
   };
   const spent = () => [
     row(950, new Date(2026, 10, 1, 10), 'rent'),
@@ -148,7 +152,7 @@ describe('computePeriodInsights with bills not recorded yet', () => {
   const rentDue: RecurringTemplate = {
     id: '6f1c2a10-5b7e-4c1d-9a2b-1d3e5f7a9b11', amount: 950, categoryId: 'rent', note: 'Rent',
     transactionType: 'expense', frequency: 'monthly', interval: 1, startDate: '2026-10-28', endDate: null,
-    timeZone: 'Europe/Berlin', enabled: true, nextIndex: 1, nextDate: '2026-11-28', createdAt: 1, updatedAt: 1,
+    timeZone: DEVICE_ZONE, enabled: true, nextIndex: 1, nextDate: '2026-11-28', createdAt: 1, updatedAt: 1,
   };
   const dining = () => [row(70, new Date(2026, 10, 2)), row(70, new Date(2026, 10, 12))];
 

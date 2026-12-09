@@ -10,7 +10,7 @@ import type {
 import { analyticsDateRangeMillis, dayKey } from '@/utils/periodUtils';
 import { getLocale, localeTag } from '@/i18n';
 import { fromMinorUnits, toMinorUnits } from '@/utils/money';
-import { localDateAt, occurrenceDate, type RecurringTemplate } from '@/services/recurrence';
+import { localDateAt, occurrenceDate, occurrenceMillis, type RecurringTemplate } from '@/services/recurrence';
 
 export function isExpense(e: { transactionType: string }): boolean {
   return e.transactionType === 'expense';
@@ -405,8 +405,10 @@ const MAX_PENDING_PER_TEMPLATE = 31;
  * average. Occurrences start at each template's cursor (`nextIndex`), so nothing the
  * materializer has generated is counted, and an occurrence is skipped when a row with the
  * same category and amount already sits on its date (the bill logged by hand ahead of time).
- * Days are each template's local days. Returns the total in currency units.
- * Mirrors Android `pendingRecurringBills`.
+ * "Today" and the dates are each template's local days. An occurrence belongs to the month
+ * its generated row will land in: the row is stamped at the start of its day in the
+ * template's zone (`occurrenceMillis`), so that instant is compared with `rangeEndMillis`.
+ * Returns the total in currency units. Mirrors Android `pendingRecurringBills`.
  */
 export function pendingRecurringBills(
   templates: readonly RecurringTemplate[],
@@ -419,11 +421,10 @@ export function pendingRecurringBills(
     if (!t.enabled || t.transactionType !== 'expense' || !Number.isInteger(t.nextIndex)) continue;
     if (t.frequency !== 'monthly' && t.frequency !== 'yearly') continue;
     const today = localDateAt(nowMillis, t.timeZone);
-    const lastDay = localDateAt(rangeEndMillis - 1, t.timeZone);
     const amountMinor = toMinorUnits(t.amount);
     for (let index = t.nextIndex, n = 0; n < MAX_PENDING_PER_TEMPLATE; index++, n++) {
       const date = occurrenceDate(t, index);
-      if (date === null || date > lastDay) break;
+      if (date === null || occurrenceMillis(date, t.timeZone) >= rangeEndMillis) break;
       if (date < today) continue; // overdue: the next sync records it as a row
       const logged = expenses.some(
         (e) =>

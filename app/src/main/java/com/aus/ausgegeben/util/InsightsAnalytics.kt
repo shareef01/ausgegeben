@@ -253,8 +253,10 @@ private const val MAX_PENDING_PER_TEMPLATE = 31
  * average. Occurrences start at each template's cursor (`nextIndex`), so nothing the
  * materializer has generated is counted, and an occurrence is skipped when a row with the
  * same category and amount already sits on its date (the bill logged by hand ahead of time).
- * Days are each template's local days. Returns the total in currency units.
- * Mirrors web `pendingRecurringBills`.
+ * "Today" and the dates are each template's local days. An occurrence belongs to the month
+ * its generated row will land in: the row is stamped at the start of its day in the
+ * template's zone ([Recurrence.millis]), so that instant is compared with [rangeEndMillis].
+ * Returns the total in currency units. Mirrors web `pendingRecurringBills`.
  */
 fun pendingRecurringBills(
     templates: List<RecurringTemplate>,
@@ -268,11 +270,10 @@ fun pendingRecurringBills(
         if (t.frequency != "monthly" && t.frequency != "yearly") continue
         // A template with an unknown zone never passed validation; skip it rather than throw.
         val today = runCatching { Recurrence.localDate(nowMillis, t.timeZone) }.getOrNull() ?: continue
-        val lastDay = Recurrence.localDate(rangeEndMillis - 1, t.timeZone)
         val amountMinor = CurrencyUtils.toMinorUnits(t.amount)
         for (index in t.nextIndex until t.nextIndex + MAX_PENDING_PER_TEMPLATE) {
             val date = Recurrence.date(t, index) ?: break
-            if (date > lastDay) break
+            if (Recurrence.millis(date, t.timeZone) >= rangeEndMillis) break
             if (date < today) continue // overdue: the next sync records it as a row
             val logged = expenses.any { e ->
                 e.isExpense() &&
