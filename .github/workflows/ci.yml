@@ -109,7 +109,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           cache-provider: basic
-          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+          cache-read-only: false # TEMP(PR 228 timing): revert before merge
 
       # No `with.packages` override before this fix defaulted to "tools platform-tools"
       # (see this action's action.yml at the pinned SHA) — this job never calls adb
@@ -209,7 +209,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           cache-provider: basic
-          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+          cache-read-only: false # TEMP(PR 228 timing): revert before merge
 
       # The runner exposes /dev/kvm but not to the runner user, and without
       # acceleration the emulator is too slow to finish.
@@ -265,7 +265,7 @@ jobs:
           script: echo "Generated AVD snapshot for caching."
 
       - name: Save AVD snapshot
-        if: steps.avd_cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        if: steps.avd_cache.outputs.cache-hit != 'true' # TEMP(PR 228 timing): revert before merge
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -429,7 +429,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           cache-provider: basic
-          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+          cache-read-only: false # TEMP(PR 228 timing): revert before merge
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
         with:
           packages: ''
