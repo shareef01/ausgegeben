@@ -227,12 +227,17 @@ regenerated screenshots.
 - Signed release APK: the production keystore is not on this machine, so the locally
   built release artifact is unsigned. CI signs and verifies it at release time.
 - Upgrade in place from v2.2.1 on a real phone (rollout step 3).
-- iOS Safari for the web app. Playwright's WebKit was tried as a stand-in but could not start on this host (missing system libraries that need `sudo apt-get`), so not even an engine-level check was run.
+- iOS Safari on a real iPhone. Only the WebKit engine stand-in below was run.
 
 **Checked afterwards (2026-12-09), web in a real browser:** a Playwright-driven Chromium session clicked through the dev build (`vite --mode emulator`) against the local emulators with the synthetic demo account; the script was not committed.
 
 - Backup: the Settings export produced `ausgegeben-backup-<date>.json` (40 transactions, 10 categories). After one transaction was deleted and another edited (62.40 → 70.00), "add data from json backup" brought the deleted row back and reverted the edit (net €1,667.66 again). After a further edit, "replace all data with json backup" showed its preflight (0 transactions to remove), reported success, and the restored data survived a reload.
 - Offline: with the browser offline, a new transaction (12.34) and an edit (62.40 → 64.00) showed at once with "pending sync" tags and the "changes waiting to sync" and "no internet connection" banners, and did not reach the emulator. Back online, both were on the server within 30 s, and a second browser that never saw them loaded them (net €1,667.66 − 12.34 − 1.60 = €1,653.72).
+- WebKit as a stand-in for Safari: the full Playwright suite on `main` (c753d260), run in Linux WebKit from the official Playwright Docker image (v1.65.1) at three sizes: Desktop Safari, iPhone SE (3rd gen) and iPhone 15 Pro Max. 119 of 123 passed, including the mobile filter-sheet suite at both iPhone sizes. The four failures are not app defects:
+  - Two desktop tests (`layout.spec.ts` at 768 px, `responsive.spec.ts` at 1440 px) failed because Linux WebKit draws a 5 px classic scrollbar, and WebKit evaluates width media queries without it. At exactly 768 or 1440 px the next layout starts 5 px later, so the phone dock or the two-column Record layout is still showing. iOS Safari and default macOS Safari use overlay scrollbars, so this doesn't happen there. With "always show scrollbars" on macOS, the switch moves by a few pixels, and both layouts are valid at that width.
+  - `recordFilters.spec.ts` timed out at both iPhone sizes. It is a desktop-layout test (the filter chips sit in the sidebar), and on phones they are in a sheet. The phone version of that flow, `recordFiltersMobile.spec.ts`, passed at both sizes.
+
+  This covers the engine, not the device: there is no iOS browser UI, on-screen keyboard, real touch input or Safari storage policy.
 - The same account shows the same totals and the same upcoming bill on web and Android (net €1,667.66, earned €3,024.99, spent €1,357.33; rent €950.00 due 1 January).
 
 ---
