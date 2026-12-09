@@ -456,6 +456,10 @@ fun MainApp(
                                         dataError = listenerError,
                                         onRetryDataError = { repository.retryListeners() },
                                         onAddTransaction = overlay::openAddFlow,
+                                        // Only the signed-in account's templates, never a previous account's.
+                                        recurringTemplates = recurringSnapshot.rows.takeIf {
+                                            recurringSnapshot.owner != null && recurringSnapshot.owner == currentUser?.uid
+                                        } ?: emptyList(),
                                         onExpenseClick = { expense -> overlay.openEditFlow(expense, currentUser?.uid) },
                                         onExpenseDeleted = { expense ->
                                             scope.launch {

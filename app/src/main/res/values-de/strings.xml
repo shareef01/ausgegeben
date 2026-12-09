@@ -107,6 +107,11 @@
     <string name="settings_restore_backup_summary">sicherung enthält %1$s und %2$s. währung: %3$s.</string>
     <string name="settings_restore_backup_budget">monatliches budget: %1$s.</string>
     <string name="settings_restore_success">sicherung wiederhergestellt: %1$s, %2$s</string>
+    <string name="record_upcoming_bills">Anstehende geplante Buchungen</string>
+    <plurals name="record_upcoming_subtitle">
+        <item quantity="one">%1$d geplant in den nächsten 30 Tagen</item>
+        <item quantity="other">%1$d geplant in den nächsten 30 Tagen</item>
+    </plurals>
     <plurals name="count_transactions">
         <item quantity="one">%1$d transaktion</item>
         <item quantity="other">%1$d transaktionen</item>

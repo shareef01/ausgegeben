@@ -58,6 +58,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aus.ausgegeben.R
 import com.aus.ausgegeben.data.entity.Category
 import com.aus.ausgegeben.data.entity.Expense
+import com.aus.ausgegeben.data.entity.RecurringTemplate
 import com.aus.ausgegeben.ui.components.*
 import com.aus.ausgegeben.ui.theme.*
 import com.aus.ausgegeben.util.*
@@ -93,6 +94,8 @@ fun RecordScreen(
     onExpenseDuplicated: () -> Unit = {},
     onExpenseDuplicateFailed: (String?) -> Unit = {},
     onAddTransaction: () -> Unit = {},
+    /** The signed-in user's recurring templates, for the upcoming-bills card. */
+    recurringTemplates: List<RecurringTemplate> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -152,9 +155,16 @@ fun RecordScreen(
     val isWide = isWideScreen()
     val compactHeight = isCompactHeight()
     val listState = rememberLazyListState()
+    // Recurring bills due in the next 30 days that have no row yet (web parity), shown while
+    // the list is on this month, like the budget bar. Device-local days, as on the web.
+    val upcomingBills = remember(recurringTemplates, todayStart) {
+        val today = java.time.Instant.ofEpochMilli(todayStart).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+        upcomingRecurringExpenses(recurringTemplates, today.toString(), today.plusDays(30).toString())
+    }
     val hasBudgetBar = uiState.toolbar.listPeriod == RecordListPeriod.THIS_MONTH.key && uiState.data.monthlyBudget != null
+    val hasBillsCard = uiState.toolbar.listPeriod == RecordListPeriod.THIS_MONTH.key && upcomingBills.count > 0
     val twoPane = compactHeight && isWide
-    val toolbarItemIndex = if (twoPane) 0 else if (hasBudgetBar) 3 else 2
+    val toolbarItemIndex = toolbarItemIndexFor(twoPane, hasBudgetBar, hasBillsCard)
 
     var isSearchExpanded by rememberSaveable { mutableStateOf(false) }
     var showFilters by rememberSaveable { mutableStateOf(false) }
@@ -284,6 +294,17 @@ fun RecordScreen(
             },
         )
     }
+    val billsContent: (@Composable () -> Unit)? =
+        if (hasBillsCard) {
+            {
+                UpcomingBillsCard(
+                    bills = upcomingBills,
+                    categoryById = categoryById,
+                    currencyCode = currencyCode,
+                    privacyMode = privacyMode,
+                )
+            }
+        } else null
     val monthlyBudget = uiState.data.monthlyBudget
     val budgetContent: (@Composable () -> Unit)? =
         if (uiState.toolbar.listPeriod == RecordListPeriod.THIS_MONTH.key && monthlyBudget != null) {
@@ -336,6 +357,7 @@ fun RecordScreen(
                     titleContent()
                     heroContent()
                     budgetContent?.invoke()
+                    billsContent?.invoke()
                 }
             }
             LazyColumn(
@@ -351,6 +373,7 @@ fun RecordScreen(
                     item(key = "title") { titleContent() }
                     item(key = "hero") { heroContent() }
                     budgetContent?.let { content -> item(key = "budget") { content() } }
+                    billsContent?.let { content -> item(key = "upcoming-bills") { content() } }
                 }
 
                 stickyHeader(key = "toolbar") {
@@ -1578,3 +1601,10 @@ fun TransactionRow(
 
 /** Width of the summary pane beside the list in phone landscape (I17). */
 private val RecordSidePaneWidth = 320.dp
+
+/**
+ * Index of the toolbar in the Record list: after the title and summary, then the optional
+ * budget bar and bills card. In the two-pane layout those sit in the side pane instead.
+ */
+private fun toolbarItemIndexFor(twoPane: Boolean, hasBudgetBar: Boolean, hasBillsCard: Boolean): Int =
+    if (twoPane) 0 else 2 + (if (hasBudgetBar) 1 else 0) + (if (hasBillsCard) 1 else 0)
