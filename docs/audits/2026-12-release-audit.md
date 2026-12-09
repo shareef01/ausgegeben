@@ -227,8 +227,13 @@ regenerated screenshots.
 - Signed release APK: the production keystore is not on this machine, so the locally
   built release artifact is unsigned. CI signs and verifies it at release time.
 - Upgrade in place from v2.2.1 on a real phone (rollout step 3).
-- iOS Safari for the web app.
-- Backup restore and offline checks on web were covered by the automated suites only; the manual runs were on Android.
+- iOS Safari for the web app. Playwright's WebKit was tried as a stand-in but could not start on this host (missing system libraries that need `sudo apt-get`), so not even an engine-level check was run.
+
+**Checked afterwards (2026-12-09), web in a real browser:** a Playwright-driven Chromium session clicked through the dev build (`vite --mode emulator`) against the local emulators with the synthetic demo account; the script was not committed.
+
+- Backup: the Settings export produced `ausgegeben-backup-<date>.json` (40 transactions, 10 categories). After one transaction was deleted and another edited (62.40 → 70.00), "add data from json backup" brought the deleted row back and reverted the edit (net €1,667.66 again). After a further edit, "replace all data with json backup" showed its preflight (0 transactions to remove), reported success, and the restored data survived a reload.
+- Offline: with the browser offline, a new transaction (12.34) and an edit (62.40 → 64.00) showed at once with "pending sync" tags and the "changes waiting to sync" and "no internet connection" banners, and did not reach the emulator. Back online, both were on the server within 30 s, and a second browser that never saw them loaded them (net €1,667.66 − 12.34 − 1.60 = €1,653.72).
+- The same account shows the same totals and the same upcoming bill on web and Android (net €1,667.66, earned €3,024.99, spent €1,357.33; rent €950.00 due 1 January).
 
 ---
 
