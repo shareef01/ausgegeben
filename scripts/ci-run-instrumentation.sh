@@ -32,19 +32,36 @@ stop_emulator() {
 }
 trap stop_emulator EXIT
 
+# The binder services the first adb commands and the test run use: `input` for the key
+# event, `package` to install the APKs, `activity` and `window` to start and draw them
+# (`settings put` also goes through `activity`). NOT_READY names what is still missing.
+SERVICES=(input package activity window)
+NOT_READY=""
 ready() {
-  [ "$(adb -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] || return 1
-  local service
-  for service in input package activity window settings; do
-    adb -s "$SERIAL" shell service check "$service" 2>/dev/null | grep -q ': found' || return 1
+  local booted service
+  booted="$(adb -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')"
+  if [ "$booted" != 1 ]; then NOT_READY="sys.boot_completed='$booted'"; return 1; fi
+  for service in "${SERVICES[@]}"; do
+    if ! adb -s "$SERIAL" shell service check "$service" 2>/dev/null | grep -q ': found'; then
+      NOT_READY="service $service"; return 1
+    fi
   done
 }
 
 echo "Waiting for $SERIAL (up to ${BOOT_TIMEOUT_SECONDS}s)..."
 deadline=$((SECONDS + BOOT_TIMEOUT_SECONDS))
+next_report=$((SECONDS + 30))
 until ready; do
   if ! kill -0 "$EMULATOR_PID" 2>/dev/null; then echo "Emulator exited before it was ready." >&2; exit 1; fi
-  if [ "$SECONDS" -ge "$deadline" ]; then echo "Emulator not ready after ${BOOT_TIMEOUT_SECONDS}s." >&2; exit 1; fi
+  if [ "$SECONDS" -ge "$deadline" ]; then
+    echo "Emulator not ready after ${BOOT_TIMEOUT_SECONDS}s (waiting on: ${NOT_READY:-adb})." >&2
+    adb devices -l >&2 || true
+    exit 1
+  fi
+  if [ "$SECONDS" -ge "$next_report" ]; then
+    echo "  still waiting after ${SECONDS}s on: ${NOT_READY:-adb}"
+    next_report=$((SECONDS + 30))
+  fi
   sleep 2
 done
 echo "Emulator ready after ${SECONDS}s."
