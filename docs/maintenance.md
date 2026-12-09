@@ -152,7 +152,7 @@ Do not deploy Firestore rules without their indexes. The local emulator serves u
 - Git Bash rewrites Android device paths unless `MSYS_NO_PATHCONV=1` is set. Do not pipe binary `adb exec-out` output through PowerShell redirection; capture on-device and pull it, or use the Node screenshot script.
 - The Firestore emulator REST API returns 403 without `Authorization: Bearer owner`. A parsed response with no `documents` after that error is not an empty database.
 - Firestore writes require a verified email. Emulator accounts must also be marked verified.
-- Web emulator mode is `npm run dev -- --mode emulator`. Android debug builds use emulators when `debug.ausgegeben.fb_emulators` is set to `1` before the app starts.
+- Web emulator mode is `npm run dev -- --mode emulator`. Android debug builds use emulators when `debug.ausgegeben.fb_emulators` is set to `1` before the app starts; on Android 17+ they also need the debug-only `ACCESS_LOCAL_NETWORK` permission granted (see `docs/development.md`).
 - Pin `ANDROID_SERIAL` to an AVD before any `connected*` task. Gradle otherwise runs against every attached device and may uninstall an existing app to resolve a signature conflict.
 - Screenshot automation must use an AVD and the seeded demo account. Never capture a personal device containing real financial data.
 - Compose instrumentation requires an unlocked display. A device behind secure keyguard can report `No compose hierarchies found` even when the app itself launches.

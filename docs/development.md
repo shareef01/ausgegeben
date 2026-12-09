@@ -104,6 +104,9 @@ adb -s emulator-5554 shell setprop debug.ausgegeben.fb_emulators 1   # 10.0.2.2:
 # alternate ports (firebase.emulator.alt.json):
 adb -s emulator-5554 shell setprop debug.ausgegeben.fb_auth_port 9399
 adb -s emulator-5554 shell setprop debug.ausgegeben.fb_firestore_port 8380
+# Android 17+ (targetSdk 37): 10.0.2.2 counts as a local-network address, so grant the
+# debug-only local network permission once per install, or every request times out:
+adb -s emulator-5554 shell pm grant com.aus.ausgegeben android.permission.ACCESS_LOCAL_NETWORK
 ```
 
 The Android app reads its project id from `app/google-services.json`, so seed the emulator
