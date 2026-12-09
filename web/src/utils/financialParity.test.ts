@@ -10,6 +10,7 @@ import {
   formatCsvAmount,
   groupByCategory,
   isFixedCost,
+  pendingRecurringBills,
 } from '@/utils/analytics';
 import { analyticsDateRangeMillis, dayKey } from '@/utils/periodUtils';
 import { budgetAllocation, categoryBudgetProgress, type CategoryBudget } from '@/services/categoryBudgets';
@@ -206,6 +207,13 @@ describe('financial parity fixture (shared with Android FinancialParityTest)', (
       };
       expect(isFixedCost(row, templates), c.case).toBe(c.fixed);
     }
+  });
+
+  it('adds monthly and yearly bills not recorded yet this month, each once', () => {
+    const section = expected.pendingBills;
+    const templates: RecurringTemplate[] = section.templates;
+    const rows: Expense[] = section.expenses;
+    expect(pendingRecurringBills(templates, rows, section.nowMillis, section.rangeEnd)).toBe(section.total);
   });
 
   it('resolves month ranges at local midnight, including the DST month', () => {

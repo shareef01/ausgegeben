@@ -369,6 +369,31 @@ class FinancialParityTest {
     }
 
     @Test
+    fun monthlyAndYearlyBillsNotRecordedYetAreAddedOnce() {
+        val section = expected.getJSONObject("pendingBills")
+        val templateJson = section.getJSONArray("templates")
+        val templates = (0 until templateJson.length()).map { i ->
+            val o = templateJson.getJSONObject(i)
+            val map = o.keys().asSequence().associateWith { k -> o.get(k).takeUnless { it == JSONObject.NULL } }
+            RecurringTemplate.from(o.getString("id"), map)
+        }
+        val rowJson = section.getJSONArray("expenses")
+        val rows = (0 until rowJson.length()).map { i ->
+            val o = rowJson.getJSONObject(i)
+            Expense(
+                id = o.getString("id"),
+                amount = o.getDouble("amount"),
+                dateMillis = o.getLong("dateMillis"),
+                categoryId = o.getString("categoryId"),
+                note = o.getString("note"),
+                transactionType = o.getString("transactionType"),
+            )
+        }
+        val actual = pendingRecurringBills(templates, rows, section.getLong("nowMillis"), section.getLong("rangeEnd"))
+        assertMoney(section.getDouble("total"), actual, "pending bills")
+    }
+
+    @Test
     fun monthRangesResolveAtLocalMidnightIncludingDst() {
         val wanted = expected.getJSONObject("periodRanges")
         for (key in wanted.keys()) {

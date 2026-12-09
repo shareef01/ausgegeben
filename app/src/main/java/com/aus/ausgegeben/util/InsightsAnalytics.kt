@@ -2,6 +2,7 @@ package com.aus.ausgegeben.util
 
 import com.aus.ausgegeben.data.entity.Category
 import com.aus.ausgegeben.data.entity.Expense
+import com.aus.ausgegeben.data.entity.Recurrence
 import com.aus.ausgegeben.data.entity.RecurringTemplate
 import com.aus.ausgegeben.ui.isExpense
 import com.aus.ausgegeben.ui.isIncome
@@ -240,6 +241,49 @@ fun isFixedCost(expense: Expense, templates: List<RecurringTemplate>): Boolean {
             t.categoryId == expense.categoryId &&
             CurrencyUtils.toMinorUnits(t.amount) == minor
     }
+}
+
+/** Upper bound per template: a monthly or yearly bill is due at most a few times in a month. */
+private const val MAX_PENDING_PER_TEMPLATE = 31
+
+/**
+ * Recurring bills due from [nowMillis] to the end of the month that have not been recorded
+ * yet, for the spending pace. Only enabled monthly and yearly expense templates count (the
+ * same ones [isFixedCost] counts once); daily and weekly ones are already in the daily
+ * average. Occurrences start at each template's cursor (`nextIndex`), so nothing the
+ * materializer has generated is counted, and an occurrence is skipped when a row with the
+ * same category and amount already sits on its date (the bill logged by hand ahead of time).
+ * Days are each template's local days. Returns the total in currency units.
+ * Mirrors web `pendingRecurringBills`.
+ */
+fun pendingRecurringBills(
+    templates: List<RecurringTemplate>,
+    expenses: List<Expense>,
+    nowMillis: Long,
+    rangeEndMillis: Long,
+): Double {
+    var totalMinor = 0L
+    for (t in templates) {
+        if (!t.enabled || t.transactionType != "expense") continue
+        if (t.frequency != "monthly" && t.frequency != "yearly") continue
+        // A template with an unknown zone never passed validation; skip it rather than throw.
+        val today = runCatching { Recurrence.localDate(nowMillis, t.timeZone) }.getOrNull() ?: continue
+        val lastDay = Recurrence.localDate(rangeEndMillis - 1, t.timeZone)
+        val amountMinor = CurrencyUtils.toMinorUnits(t.amount)
+        for (index in t.nextIndex until t.nextIndex + MAX_PENDING_PER_TEMPLATE) {
+            val date = Recurrence.date(t, index) ?: break
+            if (date > lastDay) break
+            if (date < today) continue // overdue: the next sync records it as a row
+            val logged = expenses.any { e ->
+                e.isExpense() &&
+                    e.categoryId == t.categoryId &&
+                    CurrencyUtils.toMinorUnits(e.amount) == amountMinor &&
+                    Recurrence.localDate(e.dateMillis, t.timeZone) == date
+            }
+            if (!logged) totalMinor += amountMinor
+        }
+    }
+    return CurrencyUtils.fromMinorUnits(totalMinor)
 }
 
 fun computeCategoryMovers(

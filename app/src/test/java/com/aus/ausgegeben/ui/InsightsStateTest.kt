@@ -384,4 +384,36 @@ class InsightsStateTest {
         )
         assertEquals(2335.80, state.pace!!.projectedTotal, 0.0)
     }
+
+    // --- Bills due later this month that have no row yet ---
+
+    // Rent is due on the 28th and the materializer has not reached it (cursor at index 1).
+    private val rentDue = rentTemplate.copy(
+        id = "6f1c2a10-5b7e-4c1d-9a2b-1d3e5f7a9b11", startDate = "2026-10-28", nextIndex = 1, nextDate = "2026-11-28",
+    )
+
+    private fun diningOnly() = listOf(dated("c1", 70.0, at(2026, 11, 2)), dated("c1", 70.0, at(2026, 11, 12)))
+
+    @Test
+    fun buildInsightsState_billDueLaterWithoutRow_isAddedOnce() {
+        val state = buildInsightsState(
+            "EUR", listOf(groceries, dining), diningOnly(), "month:2026-11", truncated = false,
+            monthlyBudget = 1000.0, nowMillis = now, recurringTemplates = listOf(rentDue),
+        )
+        // Groceries 140 over 14 days -> 10/day -> 300 for 30 days, plus rent 950 due on the 28th.
+        val pace = state.pace!!
+        assertEquals(1250.0, pace.projectedTotal, 0.0)
+        assertEquals(250.0, pace.projectedOverBudget!!, 0.0)
+        assertEquals(140.0, pace.actualExpenses, 0.0)
+    }
+
+    @Test
+    fun buildInsightsState_billDueLaterLoggedAhead_isNotAddedAgain() {
+        val rows = diningOnly() + dated("c2", 950.0, at(2026, 11, 28, 9))
+        val state = buildInsightsState(
+            "EUR", listOf(groceries, dining), rows, "month:2026-11", truncated = false,
+            nowMillis = now, recurringTemplates = listOf(rentDue),
+        )
+        assertEquals(1250.0, state.pace!!.projectedTotal, 0.0)
+    }
 }

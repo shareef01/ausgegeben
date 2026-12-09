@@ -142,3 +142,33 @@ describe('computePeriodInsights with recurring bills (I3)', () => {
     expect(pace?.projectedTotal).toBe(2335.8);
   });
 });
+
+describe('computePeriodInsights with bills not recorded yet', () => {
+  // Rent is due on the 28th and the materializer has not reached it (cursor at index 1).
+  const rentDue: RecurringTemplate = {
+    id: '6f1c2a10-5b7e-4c1d-9a2b-1d3e5f7a9b11', amount: 950, categoryId: 'rent', note: 'Rent',
+    transactionType: 'expense', frequency: 'monthly', interval: 1, startDate: '2026-10-28', endDate: null,
+    timeZone: 'Europe/Berlin', enabled: true, nextIndex: 1, nextDate: '2026-11-28', createdAt: 1, updatedAt: 1,
+  };
+  const dining = () => [row(70, new Date(2026, 10, 2)), row(70, new Date(2026, 10, 12))];
+
+  it('adds a bill due later this month once', () => {
+    // Dining 140 over 14 days → 10/day → 300 for 30 days, plus rent 950 due on the 28th.
+    const { pace } = computePeriodInsights(dining(), [], categories, NOV, 1000, NOW, [rentDue]);
+    expect(pace?.projectedTotal).toBe(1250);
+    expect(pace?.projectedOverBudget).toBe(250);
+    expect(pace?.actualExpenses).toBe(140);
+  });
+
+  it('does not add it again when the bill was logged ahead for its date', () => {
+    const rows = [...dining(), row(950, new Date(2026, 10, 28, 9), 'rent')];
+    const { pace } = computePeriodInsights(rows, [], categories, NOV, null, NOW, [rentDue]);
+    expect(pace?.projectedTotal).toBe(1250);
+  });
+
+  it('leaves finished months alone', () => {
+    const later = new Date(2026, 11, 5).getTime();
+    const { pace } = computePeriodInsights(dining(), [], categories, NOV, null, later, [rentDue]);
+    expect(pace?.projectedTotal).toBe(140);
+  });
+});
