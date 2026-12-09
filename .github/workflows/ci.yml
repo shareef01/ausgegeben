@@ -99,6 +99,18 @@ jobs:
           distribution: temurin
           java-version: 21
 
+      # Caches the Gradle distribution, resolved dependencies and artifact transforms
+      # (dexed/jetified libraries) between runs; without it every run downloads Gradle
+      # 9.9.3 and every dependency and transforms them from scratch. Only pushes to main
+      # write the cache: PR runs (forks included) restore it read-only, so a PR cannot
+      # seed an entry that a later main or release-gate run would pick up. 'basic' is the
+      # action's open-source GitHub-Actions-cache provider rather than the default
+      # 'enhanced' one, which is a separately licensed closed-source service.
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-provider: basic
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+
       # No `with.packages` override before this fix defaulted to "tools platform-tools"
       # (see this action's action.yml at the pinned SHA) — this job never calls adb
       # (no device/emulator, only testProdDebugUnitTest/lintProdDebug/assembleProdDebug
@@ -131,13 +143,15 @@ jobs:
       # lintDebug catches manifest/config errors (e.g. a stray WorkManager
       # initializer silently dropping the Hilt worker factory) that compile fine
       # but break at runtime — and that would otherwise only surface in release.
-      - run: ./gradlew testProdDebugUnitTest lintProdDebug assembleProdDebug --no-daemon
-
-      # minifyEnabled/shrinkResources only apply to the release build type, so a
-      # debug-only CI never executes R8 — ProGuard breakage would first appear in
-      # a build handed to users. Unsigned output is fine; running R8 is the point.
-      - name: Build release (runs R8)
-        run: ./gradlew assembleProdRelease --no-daemon
+      #
+      # assembleProdRelease: minifyEnabled/shrinkResources only apply to the release
+      # build type, so a debug-only CI never executes R8 — ProGuard breakage would first
+      # appear in a build handed to users. Unsigned output is fine; running R8 is the
+      # point. It shares this invocation with the debug tasks so Gradle starts, configures
+      # the project and loads the configuration cache once instead of twice; any failing
+      # task still fails the step. (gradle.properties sizes the heap for both variants.)
+      - name: Unit tests, lint, debug build and release build (runs R8)
+        run: ./gradlew testProdDebugUnitTest lintProdDebug assembleProdDebug assembleProdRelease --no-daemon
 
   # GitHub cannot read the Kotlin DSL + version catalog on its own, so the dependency
   # graph held no Android packages and Dependabot never alerted on them (security audit
@@ -165,7 +179,12 @@ jobs:
       # keeps the real one out of a job holding a write token.
       - run: cp app/google-services.ci.json app/google-services.json
 
+      # dependency-submission runs setup-gradle internally, Gradle User Home caching
+      # included, so no separate setup-gradle step is needed. This job only runs on
+      # pushes to main, which is where the cache is meant to be written.
       - uses: gradle/actions/dependency-submission@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-provider: basic
 
   # ExportFileProviderTest guards a security boundary — that file_paths.xml exposes
   # the exports subdir and nothing above it — and MainActivityLaunchTest catches a
@@ -185,6 +204,12 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+
+      # See the `android` job: restore-only on pull requests, written on main.
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-provider: basic
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
       # The runner exposes /dev/kvm but not to the runner user, and without
       # acceleration the emulator is too slow to finish.
@@ -210,6 +235,44 @@ jobs:
 
       - run: chmod +x gradlew
 
+      # AVD snapshot cache, following android-emulator-runner's documented pattern: on a
+      # miss, one run creates the AVD, cold-boots it and saves a snapshot; every later run
+      # boots from that snapshot instead. Each test run starts from the same saved state
+      # (-no-snapshot-save keeps a run from writing back into it). The key names every
+      # input that shapes the AVD, so changing any of them makes a fresh one. As with the
+      # Gradle cache, only pushes to main save it; a PR that misses still builds its own
+      # AVD and runs the tests, it just does not store the result.
+      - name: Restore AVD snapshot
+        id: avd_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: avd-api29-google_apis-x86_64-pixel_6-v1
+
+      - name: Create AVD and generate snapshot for caching
+        if: steps.avd_cache.outputs.cache-hit != 'true'
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 29
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          force-avd-creation: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: false
+          script: echo "Generated AVD snapshot for caching."
+
+      - name: Save AVD snapshot
+        if: steps.avd_cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: ${{ steps.avd_cache.outputs.cache-primary-key }}
+
       # api-level 29 is the project's minSdk — the configuration least likely to be
       # covered by whatever device development happens on.
       - name: Run instrumentation tests
@@ -222,6 +285,9 @@ jobs:
           # 320x640 with hardware keys, so the 411dp design-QA cases and the gesture/3-button
           # navigation test have nothing to run against.
           profile: pixel_6
+          # Reuse the AVD restored or created above rather than recreating it.
+          force-avd-creation: false
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           script: ./gradlew connectedProdDebugAndroidTest --no-daemon
 
@@ -358,6 +424,12 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+      # See the `android` job: restore-only on pull requests, written on main. The runner
+      # keeps passing --no-build-cache and --rerun, so the recovery tests always execute.
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-provider: basic
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
         with:
           packages: ''
