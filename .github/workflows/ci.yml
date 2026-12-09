@@ -295,7 +295,7 @@ jobs:
         env:
           AVD_NAME: test
           EMULATOR_OPTIONS: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-        run: scripts/ci-run-instrumentation.sh
+        run: bash scripts/ci-run-instrumentation.sh
 
       - name: Print failed instrumentation test details
         if: failure()
