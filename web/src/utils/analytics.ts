@@ -10,7 +10,7 @@ import type {
 import { analyticsDateRangeMillis, dayKey } from '@/utils/periodUtils';
 import { getLocale, localeTag } from '@/i18n';
 import { fromMinorUnits, toMinorUnits } from '@/utils/money';
-import type { RecurringTemplate } from '@/services/recurrence';
+import { localDateAt, occurrenceDate, occurrenceMillis, type RecurringTemplate } from '@/services/recurrence';
 
 export function isExpense(e: { transactionType: string }): boolean {
   return e.transactionType === 'expense';
@@ -395,6 +395,50 @@ export function isFixedCost(expense: Expense, templates: readonly RecurringTempl
   );
 }
 
+/** Upper bound per template: a monthly or yearly bill is due at most a few times in a month. */
+const MAX_PENDING_PER_TEMPLATE = 31;
+
+/**
+ * Recurring bills due from `nowMillis` to the end of the month that have not been recorded
+ * yet, for the spending pace. Only enabled monthly and yearly expense templates count (the
+ * same ones `isFixedCost` counts once); daily and weekly ones are already in the daily
+ * average. Occurrences start at each template's cursor (`nextIndex`), so nothing the
+ * materializer has generated is counted, and an occurrence is skipped when a row with the
+ * same category and amount already sits on its date (the bill logged by hand ahead of time).
+ * "Today" and the dates are each template's local days. An occurrence belongs to the month
+ * its generated row will land in: the row is stamped at the start of its day in the
+ * template's zone (`occurrenceMillis`), so that instant is compared with `rangeEndMillis`.
+ * Returns the total in currency units. Mirrors Android `pendingRecurringBills`.
+ */
+export function pendingRecurringBills(
+  templates: readonly RecurringTemplate[],
+  expenses: readonly Expense[],
+  nowMillis: number,
+  rangeEndMillis: number,
+): number {
+  let totalMinor = 0;
+  for (const t of templates) {
+    if (!t.enabled || t.transactionType !== 'expense' || !Number.isInteger(t.nextIndex)) continue;
+    if (t.frequency !== 'monthly' && t.frequency !== 'yearly') continue;
+    const today = localDateAt(nowMillis, t.timeZone);
+    const amountMinor = toMinorUnits(t.amount);
+    for (let index = t.nextIndex, n = 0; n < MAX_PENDING_PER_TEMPLATE; index++, n++) {
+      const date = occurrenceDate(t, index);
+      if (date === null || occurrenceMillis(date, t.timeZone) >= rangeEndMillis) break;
+      if (date < today) continue; // overdue: the next sync records it as a row
+      const logged = expenses.some(
+        (e) =>
+          isExpense(e) &&
+          e.categoryId === t.categoryId &&
+          toMinorUnits(e.amount) === amountMinor &&
+          localDateAt(e.dateMillis, t.timeZone) === date,
+      );
+      if (!logged) totalMinor += amountMinor;
+    }
+  }
+  return fromMinorUnits(totalMinor);
+}
+
 export function computeCategoryMovers(
   currentExpensesMap: Map<string, number>,
   priorExpensesMap: Map<string, number>,
@@ -448,7 +492,8 @@ export function computeCategoryMovers(
  * today are scheduled rather than spent: the comparison and movers use only rows up to
  * today (`priorExpenses` is already cut to the same days), and the pace card extrapolates
  * those and then adds the scheduled spending once. Recurring bills among them ([templates],
- * see `isFixedCost`) are counted once too instead of being extrapolated. Movers are empty without prior data,
+ * see `isFixedCost`) are counted once too instead of being extrapolated, and so are monthly
+ * and yearly bills still due this month that have no row yet (`pendingRecurringBills`). Movers are empty without prior data,
  * where every category would otherwise read "€0.00 → X" under "first recorded month".
  */
 export function computePeriodInsights(
@@ -481,7 +526,11 @@ export function computePeriodInsights(
       rangeMillis,
       nowMillis,
       monthlyBudget,
-      computeTotals(scheduled).totalExpenses,
+      // Bills dated after today count once: rows logged ahead and bills not recorded yet.
+      fromMinorUnits(
+        toMinorUnits(computeTotals(scheduled).totalExpenses) +
+          (inProgress ? toMinorUnits(pendingRecurringBills(templates, expenses, nowMillis, rangeMillis[1])) : 0),
+      ),
       computeTotals(toDate.filter((e) => isFixedCost(e, templates))).totalExpenses,
     ),
     categoryMovers: hasPriorData

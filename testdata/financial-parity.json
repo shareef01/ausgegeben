@@ -188,6 +188,25 @@
         { "case": "transfer is never a bill", "amount": 950.0, "categoryId": "cat-rent", "transactionType": "transfer", "fixed": false }
       ]
     },
+    "pendingBills": {
+      "note": "Monthly and yearly expense bills due from today to the end of the month that have no row yet are added to an active month's projection once. Now is 2026-01-15 12:00 in Berlin. Counted: rent due on the 30th (950.00) and a bill due today (20.00), 970.00 in all. Skipped: a streaming bill due on the 20th that was already logged by hand on that date, a yearly pass next due in 2027, a weekly template (already in the daily average), a bill overdue since the 10th (the next sync records it), a disabled template and an income template.",
+      "nowMillis": 1768474800000,
+      "rangeEnd": 1769900400000,
+      "templates": [
+        {"id": "6f1c2a10-5b7e-4c1d-9a2b-1d3e5f7a9c01", "amount": 950.0, "categoryId": "cat-rent", "note": "Rent", "transactionType": "expense", "frequency": "monthly", "interval": 1, "startDate": "2026-01-30", "endDate": null, "timeZone": "Europe/Berlin", "enabled": true, "nextIndex": 0, "nextDate": "2026-01-30", "createdAt": 1767222000000, "updatedAt": 1767222000000},
+        {"id": "6f1c2a10-5b7e-4c1d-9a2b-1d3e5f7a9c02", "amount": 12.99, "categoryId": "cat-media", "note": "Streaming", "transactionType": "expense", "frequency": "monthly", "interval": 1, "startDate": "2025-12-20", "endDate": null, "timeZone": "Europe/Berlin", "enabled": true, "nextIndex": 1, "nextDate": "2026-01-20", "createdAt": 1767222000000, "updatedAt": 1767222000000},
+        {"id": "6f1c2a10-5b7e-4c1d-9a2b-1d3e5f7a9c03", "amount": 365.0, "categoryId": "cat-bus", "note": "Annual transit pass", "transactionType": "expense", "frequency": "yearly", "interval": 1, "startDate": "2026-01-02", "endDate": null, "timeZone": "Europe/Berlin", "enabled": true, "nextIndex": 1, "nextDate": "2027-01-02", "createdAt": 1767222000000, "updatedAt": 1767222000000},
+        {"id": "6f1c2a10-5b7e-4c1d-9a2b-1d3e5f7a9c04", "amount": 42.5, "categoryId": "cat-food", "note": "Weekly groceries", "transactionType": "expense", "frequency": "weekly", "interval": 1, "startDate": "2026-01-05", "endDate": null, "timeZone": "Europe/Berlin", "enabled": true, "nextIndex": 2, "nextDate": "2026-01-19", "createdAt": 1767222000000, "updatedAt": 1767222000000},
+        {"id": "6f1c2a10-5b7e-4c1d-9a2b-1d3e5f7a9c05", "amount": 30.0, "categoryId": "cat-phone", "note": "Phone", "transactionType": "expense", "frequency": "monthly", "interval": 1, "startDate": "2026-01-10", "endDate": null, "timeZone": "Europe/Berlin", "enabled": true, "nextIndex": 0, "nextDate": "2026-01-10", "createdAt": 1767222000000, "updatedAt": 1767222000000},
+        {"id": "6f1c2a10-5b7e-4c1d-9a2b-1d3e5f7a9c06", "amount": 99.0, "categoryId": "cat-gym", "note": "Paused gym", "transactionType": "expense", "frequency": "monthly", "interval": 1, "startDate": "2026-01-25", "endDate": null, "timeZone": "Europe/Berlin", "enabled": false, "nextIndex": 0, "nextDate": "2026-01-25", "createdAt": 1767222000000, "updatedAt": 1767222000000},
+        {"id": "6f1c2a10-5b7e-4c1d-9a2b-1d3e5f7a9c07", "amount": 2000.0, "categoryId": "cat-salary", "note": "Salary", "transactionType": "income", "frequency": "monthly", "interval": 1, "startDate": "2026-01-28", "endDate": null, "timeZone": "Europe/Berlin", "enabled": true, "nextIndex": 0, "nextDate": "2026-01-28", "createdAt": 1767222000000, "updatedAt": 1767222000000},
+        {"id": "6f1c2a10-5b7e-4c1d-9a2b-1d3e5f7a9c08", "amount": 20.0, "categoryId": "cat-cloud", "note": "Cloud storage", "transactionType": "expense", "frequency": "monthly", "interval": 1, "startDate": "2026-01-15", "endDate": null, "timeZone": "Europe/Berlin", "enabled": true, "nextIndex": 0, "nextDate": "2026-01-15", "createdAt": 1767222000000, "updatedAt": 1767222000000}
+      ],
+      "expenses": [
+        {"id": "pb-1", "amount": 12.99, "categoryId": "cat-media", "dateMillis": 1768896000000, "transactionType": "expense", "note": "Streaming, logged ahead"}
+      ],
+      "total": 970.0
+    },
     "periodRanges": {
       "month:2026-01": [1767222000000, 1769900400000],
       "month:2026-02": [1769900400000, 1772319600000],
