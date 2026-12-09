@@ -73,7 +73,7 @@ npm run dev -- --mode emulator
 bash scripts/run-firestore-recovery-tests.sh
 ```
 
-Android debug builds connect to the local emulators when `debug.ausgegeben.fb_emulators=1` is set on the device/AVD before app launch. Emulator test accounts must still have `emailVerified: true` because production rules enforce email verification.
+Android debug builds connect to the local emulators when `debug.ausgegeben.fb_emulators=1` is set on the device/AVD before app launch. On Android 17 or later also grant the debug-only local network permission (`adb shell pm grant com.aus.ausgegeben android.permission.ACCESS_LOCAL_NETWORK`); without it, connections to the emulator host `10.0.2.2` time out. Emulator test accounts must still have `emailVerified: true` because production rules enforce email verification.
 
 ## Incomplete account deletion
 

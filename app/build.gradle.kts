@@ -71,11 +71,13 @@ plugins {
 android {
     namespace = "com.aus.ausgegeben"
     compileSdk = 37
+    // Compose 1.13 (BoM 2026.12) requires compiling against API 37.1.
+    compileSdkMinor = 1
 
     defaultConfig {
         applicationId = "com.aus.ausgegeben"
         minSdk = 29
-        targetSdk = 36
+        targetSdk = 37
         // Overridable so the release workflow can stamp a tag-derived version.
         // Android refuses to install an APK whose versionCode is not higher than
         // the one already installed, so publishing every GitHub release with a

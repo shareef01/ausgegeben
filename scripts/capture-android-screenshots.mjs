@@ -109,6 +109,13 @@ mkdirSync(OUT_DIR, { recursive: true });
 console.log(`device: ${serial}`);
 
 adb(['install', '-r', '-t', APK], { stdio: 'inherit' });
+// targetSdk 37: reaching the emulator host (10.0.2.2) needs the debug-only local network
+// permission on Android 17+. Older system images don't know it, so a failure is ignored.
+try {
+  adb(['shell', 'pm', 'grant', PACKAGE, 'android.permission.ACCESS_LOCAL_NETWORK'], { stdio: 'ignore' });
+} catch {
+  // Not an Android 17+ image: local network access is implied by INTERNET there.
+}
 // Read before Firebase initializes, so it has to be set before the app starts.
 adb(['shell', 'setprop', 'debug.ausgegeben.fb_emulators', '1']);
 adb(['shell', 'am', 'force-stop', PACKAGE]);
