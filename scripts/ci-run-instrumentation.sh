@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# Boots an existing AVD (from the CI snapshot cache, or created by an earlier step) and runs
-# the instrumentation tests on it.
+# Boots an existing AVD (created by an earlier CI step) and runs the instrumentation tests
+# on it.
 #
-# Replaces android-emulator-runner for the test run because of a race after a snapshot
-# restore: sys.boot_completed is already 1 in the restored state, so the action sends its
-# first `adb shell input keyevent 82` before system services are published again, and
-# the step fails with "No service published for: input" before any test runs. Here the
+# Used instead of android-emulator-runner, which sends its first `adb shell input
+# keyevent 82` as soon as sys.boot_completed is 1. That failed on restored quick-boot
+# snapshots ("No service published for: input"), so CI now cold-boots, and here the
 # device counts as ready only once the services the tests rely on answer.
 #
 # Environment: AVD_NAME (default "test", the action's default), EMULATOR_PORT (default
