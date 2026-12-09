@@ -213,7 +213,7 @@ describe('financial parity fixture (shared with Android FinancialParityTest)', (
     const section = expected.pendingBills;
     const templates: RecurringTemplate[] = section.templates;
     const rows: Expense[] = section.expenses;
-    expect(pendingRecurringBills(templates, rows, section.nowMillis, section.rangeEnd)).toBe(section.total);
+    expect(pendingRecurringBills(templates, rows, section.nowMillis, section.rangeStart, section.rangeEnd)).toBe(section.total);
   });
 
   it('resolves month ranges at local midnight, including the DST month', () => {

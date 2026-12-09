@@ -417,4 +417,38 @@ class InsightsStateTest {
         )
         assertEquals(1250.0, state.pace!!.projectedTotal, 0.0)
     }
+
+    @Test
+    fun buildInsightsState_billPaidByHandEarlierInMonth_isNotAddedAgain() {
+        // Rent paid on the 10th for the 28th: counted once as a recorded fixed cost, not again as due.
+        val rows = diningOnly() + dated("c2", 950.0, at(2026, 11, 10, 9))
+        val state = buildInsightsState(
+            "EUR", listOf(groceries, dining), rows, "month:2026-11", truncated = false,
+            nowMillis = now, recurringTemplates = listOf(rentDue),
+        )
+        assertEquals(1250.0, state.pace!!.projectedTotal, 0.0)
+        assertEquals(950.0, state.pace!!.fixedExpenses, 0.0)
+    }
+
+    @Test
+    fun buildInsightsState_billEnteredForAnotherDayLater_isNotAddedAgain() {
+        val rows = diningOnly() + dated("c2", 950.0, at(2026, 11, 26, 9))
+        val state = buildInsightsState(
+            "EUR", listOf(groceries, dining), rows, "month:2026-11", truncated = false,
+            nowMillis = now, recurringTemplates = listOf(rentDue),
+        )
+        assertEquals(1250.0, state.pace!!.projectedTotal, 0.0)
+    }
+
+    @Test
+    fun buildInsightsState_rowGeneratedForOneBill_doesNotCoverAnotherWithSameAmount() {
+        // Two 950 bills in the same category: rentTemplate generated on the 1st, rentDue still due on the 28th.
+        val rows = diningOnly() + dated("c2", 950.0, at(2026, 11, 1))
+        val state = buildInsightsState(
+            "EUR", listOf(groceries, dining), rows, "month:2026-11", truncated = false,
+            nowMillis = now, recurringTemplates = listOf(rentTemplate, rentDue),
+        )
+        // 300 extrapolated + 950 recorded on the 1st + 950 still due on the 28th.
+        assertEquals(2200.0, state.pace!!.projectedTotal, 0.0)
+    }
 }

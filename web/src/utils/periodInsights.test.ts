@@ -170,6 +170,31 @@ describe('computePeriodInsights with bills not recorded yet', () => {
     expect(pace?.projectedTotal).toBe(1250);
   });
 
+  it('does not add it again when the bill was paid by hand earlier in the month', () => {
+    // Rent paid on the 10th for the 28th: counted once as a recorded fixed cost, not again as due.
+    const rows = [...dining(), row(950, new Date(2026, 10, 10, 9), 'rent')];
+    const { pace } = computePeriodInsights(rows, [], categories, NOV, null, NOW, [rentDue]);
+    expect(pace?.projectedTotal).toBe(1250);
+    expect(pace?.fixedExpenses).toBe(950);
+  });
+
+  it('does not add it again when the bill was entered for another day later in the month', () => {
+    const rows = [...dining(), row(950, new Date(2026, 10, 26, 9), 'rent')];
+    const { pace } = computePeriodInsights(rows, [], categories, NOV, null, NOW, [rentDue]);
+    expect(pace?.projectedTotal).toBe(1250);
+  });
+
+  it('does not let a row generated for one bill cover another bill with the same amount', () => {
+    // Two 950 bills in the same category: one generated on the 1st (cursor past it), one due on the 28th.
+    const firstOfMonth: RecurringTemplate = {
+      ...rentDue, id: '6f1c2a10-5b7e-4c1d-9a2b-1d3e5f7a9b12', startDate: '2026-10-01', nextIndex: 2, nextDate: '2026-12-01',
+    };
+    const rows = [...dining(), row(950, new Date(2026, 10, 1), 'rent')];
+    const { pace } = computePeriodInsights(rows, [], categories, NOV, null, NOW, [firstOfMonth, rentDue]);
+    // 300 extrapolated dining + 950 recorded on the 1st + 950 still due on the 28th.
+    expect(pace?.projectedTotal).toBe(2200);
+  });
+
   it('leaves finished months alone', () => {
     const later = new Date(2026, 11, 5).getTime();
     const { pace } = computePeriodInsights(dining(), [], categories, NOV, null, later, [rentDue]);

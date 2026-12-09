@@ -389,7 +389,7 @@ class FinancialParityTest {
                 transactionType = o.getString("transactionType"),
             )
         }
-        val actual = pendingRecurringBills(templates, rows, section.getLong("nowMillis"), section.getLong("rangeEnd"))
+        val actual = pendingRecurringBills(templates, rows, section.getLong("nowMillis"), section.getLong("rangeStart"), section.getLong("rangeEnd"))
         assertMoney(section.getDouble("total"), actual, "pending bills")
     }
 

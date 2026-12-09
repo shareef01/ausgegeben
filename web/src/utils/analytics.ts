@@ -402,39 +402,66 @@ const MAX_PENDING_PER_TEMPLATE = 31;
  * Recurring bills due from `nowMillis` to the end of the month that have not been recorded
  * yet, for the spending pace. Only enabled monthly and yearly expense templates count (the
  * same ones `isFixedCost` counts once); daily and weekly ones are already in the daily
- * average. Occurrences start at each template's cursor (`nextIndex`), so nothing the
- * materializer has generated is counted, and an occurrence is skipped when a row with the
- * same category and amount already sits on its date (the bill logged by hand ahead of time).
- * "Today" and the dates are each template's local days. An occurrence belongs to the month
- * its generated row will land in: the row is stamped at the start of its day in the
- * template's zone (`occurrenceMillis`), so that instant is compared with `rangeEndMillis`.
+ * average. "Today" and the dates are each template's local days. An occurrence belongs to
+ * the month its generated row will land in: the row is stamped at the start of its day in
+ * the template's zone (`occurrenceMillis`), so that instant is compared with the range.
+ *
+ * Bills are matched to the month's rows by category and amount, the way `isFixedCost`
+ * matches them, and by count rather than by date: a bill paid by hand a few days before or
+ * after its due date still covers it. For each category and amount, the month's
+ * occurrences are those already generated (before the template's cursor, `nextIndex`),
+ * those overdue (the next sync generates them) and those still due. Rows cover the
+ * generated and overdue ones first; any rows left over cover bills still due, and only
+ * the rest are added. `expenses` must be the month's rows.
  * Returns the total in currency units. Mirrors Android `pendingRecurringBills`.
  */
 export function pendingRecurringBills(
   templates: readonly RecurringTemplate[],
   expenses: readonly Expense[],
   nowMillis: number,
+  rangeStartMillis: number,
   rangeEndMillis: number,
 ): number {
-  let totalMinor = 0;
+  type Bills = { amountMinor: number; recordedOrOverdue: number; due: number };
+  const byKey = new Map<string, Bills>();
+  const keyOf = (categoryId: string, amountMinor: number) => JSON.stringify([categoryId, amountMinor]);
   for (const t of templates) {
     if (!t.enabled || t.transactionType !== 'expense' || !Number.isInteger(t.nextIndex)) continue;
     if (t.frequency !== 'monthly' && t.frequency !== 'yearly') continue;
     const today = localDateAt(nowMillis, t.timeZone);
+    const inRange = (date: string) => {
+      const millis = occurrenceMillis(date, t.timeZone);
+      return millis >= rangeStartMillis && millis < rangeEndMillis;
+    };
     const amountMinor = toMinorUnits(t.amount);
+    const key = keyOf(t.categoryId, amountMinor);
+    const bills = byKey.get(key) ?? { amountMinor, recordedOrOverdue: 0, due: 0 };
+    // Generated this month: walk back from the cursor until the month starts.
+    for (let index = t.nextIndex - 1, n = 0; index >= 0 && n < MAX_PENDING_PER_TEMPLATE; index--, n++) {
+      const date = occurrenceDate(t, index);
+      if (date === null || occurrenceMillis(date, t.timeZone) < rangeStartMillis) break;
+      if (inRange(date)) bills.recordedOrOverdue++;
+    }
+    // Not generated yet: overdue ones the next sync records, then the ones still due.
     for (let index = t.nextIndex, n = 0; n < MAX_PENDING_PER_TEMPLATE; index++, n++) {
       const date = occurrenceDate(t, index);
       if (date === null || occurrenceMillis(date, t.timeZone) >= rangeEndMillis) break;
-      if (date < today) continue; // overdue: the next sync records it as a row
-      const logged = expenses.some(
-        (e) =>
-          isExpense(e) &&
-          e.categoryId === t.categoryId &&
-          toMinorUnits(e.amount) === amountMinor &&
-          localDateAt(e.dateMillis, t.timeZone) === date,
-      );
-      if (!logged) totalMinor += amountMinor;
+      if (!inRange(date)) continue;
+      if (date < today) bills.recordedOrOverdue++;
+      else bills.due++;
     }
+    byKey.set(key, bills);
+  }
+  const rows = new Map<string, number>();
+  for (const e of expenses) {
+    if (!isExpense(e)) continue;
+    const key = keyOf(e.categoryId, toMinorUnits(e.amount));
+    if (byKey.has(key)) rows.set(key, (rows.get(key) ?? 0) + 1);
+  }
+  let totalMinor = 0;
+  for (const [key, bills] of byKey) {
+    const paidEarly = Math.min(bills.due, Math.max(0, (rows.get(key) ?? 0) - bills.recordedOrOverdue));
+    totalMinor += (bills.due - paidEarly) * bills.amountMinor;
   }
   return fromMinorUnits(totalMinor);
 }
@@ -529,7 +556,7 @@ export function computePeriodInsights(
       // Bills dated after today count once: rows logged ahead and bills not recorded yet.
       fromMinorUnits(
         toMinorUnits(computeTotals(scheduled).totalExpenses) +
-          (inProgress ? toMinorUnits(pendingRecurringBills(templates, expenses, nowMillis, rangeMillis[1])) : 0),
+          (inProgress ? toMinorUnits(pendingRecurringBills(templates, expenses, nowMillis, rangeMillis[0], rangeMillis[1])) : 0),
       ),
       computeTotals(toDate.filter((e) => isFixedCost(e, templates))).totalExpenses,
     ),
