@@ -42,10 +42,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aus.ausgegeben.R
@@ -608,22 +608,21 @@ fun SettingsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
                     AppDialogBodyText(stringResource(R.string.settings_delete_account_confirm))
                     val deleteFocusManager = LocalFocusManager.current
-                    OutlinedTextField(
-                        value = deletePassword,
-                        onValueChange = {
-                            deletePassword = it
-                            deleteAccountError = null
-                        },
+                    val deletePasswordField = rememberSyncedTextField(deletePassword) {
+                        deletePassword = it
+                        deleteAccountError = null
+                    }
+                    OutlinedSecureTextField(
+                        state = deletePasswordField.state,
+                        inputTransformation = deletePasswordField.inputTransformation,
                         enabled = !deletingAccount,
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
+                        // Matches the old PasswordVisualTransformation: never reveal a character.
+                        textObfuscationMode = TextObfuscationMode.Hidden,
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Password,
                             imeAction = ImeAction.Done,
                         ),
-                        keyboardActions = KeyboardActions(
-                            onDone = { deleteFocusManager.clearFocus() }
-                        ),
+                        onKeyboardAction = { deleteFocusManager.clearFocus() },
                         isError = deleteAccountError != null,
                         colors = appTextFieldColors(),
                         shape = RoundedCornerShape(AppRadius.interactive),
@@ -651,7 +650,7 @@ private fun ThemeSelectionSheet(
     onDismiss: () -> Unit
 ) {
     val themeOptions = remember { ThemeMode.entries }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberFullSheetState()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -697,7 +696,7 @@ private fun LanguageSelectionSheet(
     onDismiss: () -> Unit
 ) {
     val options = listOf("en" to stringResource(R.string.lang_english), "de" to stringResource(R.string.lang_german))
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberFullSheetState()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -726,7 +725,7 @@ private fun CurrencySelectionSheet(
     onDismiss: () -> Unit
 ) {
     val currencies = CurrencyUtils.supportedCurrencies
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberFullSheetState()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -1124,7 +1123,7 @@ fun MonthlyBudgetSheet(
     // wipe the budget (use Clear for that). Parse mirrors the currency's separators.
     val parsedBudget = CurrencyUtils.parseAmount(amountText)
     val canSave = parsedBudget != null && parsedBudget > 0.0
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberFullSheetState()
     val focusManager = LocalFocusManager.current
 
     ModalBottomSheet(

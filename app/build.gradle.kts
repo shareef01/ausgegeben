@@ -198,7 +198,7 @@ android {
     }
     sourceSets {
         getByName("test") {
-            resources.srcDir(rootProject.file("testdata"))
+            resources.directories.add(rootProject.file("testdata").path)
         }
     }
 }

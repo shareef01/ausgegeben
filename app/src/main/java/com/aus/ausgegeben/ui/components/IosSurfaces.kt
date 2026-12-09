@@ -433,7 +433,7 @@ fun AppDatePickerSheet(
         dividerColor = appDividerColor(),
     )
 
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberFullSheetState()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,

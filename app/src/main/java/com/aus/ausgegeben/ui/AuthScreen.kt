@@ -12,6 +12,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -29,8 +30,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -44,6 +43,7 @@ import com.aus.ausgegeben.ui.components.AppBrandIcon
 import com.aus.ausgegeben.ui.components.AppButton
 import com.aus.ausgegeben.ui.components.AppIconButton
 import com.aus.ausgegeben.ui.components.AppTextButton
+import com.aus.ausgegeben.ui.components.rememberSyncedTextField
 import com.aus.ausgegeben.ui.theme.AppRadius
 import com.aus.ausgegeben.ui.theme.AppSpacing
 import com.aus.ausgegeben.ui.theme.appDividerColor
@@ -144,9 +144,7 @@ fun AuthScreen(
                                 keyboardType = KeyboardType.Email,
                                 imeAction = ImeAction.Next,
                             ),
-                            keyboardActions = KeyboardActions(
-                                onNext = { focusManager.moveFocus(FocusDirection.Down) }
-                            ),
+                            onImeAction = { focusManager.moveFocus(FocusDirection.Down) },
                         )
 
                         AuthTextField(
@@ -161,13 +159,14 @@ fun AuthScreen(
                                 keyboardType = KeyboardType.Password,
                                 imeAction = if (uiState.selectedTab == AuthTab.SIGN_UP) ImeAction.Next else ImeAction.Done,
                             ),
-                            keyboardActions = KeyboardActions(
-                                onNext = { focusManager.moveFocus(FocusDirection.Down) },
-                                onDone = {
+                            onImeAction = {
+                                if (uiState.selectedTab == AuthTab.SIGN_UP) {
+                                    focusManager.moveFocus(FocusDirection.Down)
+                                } else {
                                     focusManager.clearFocus()
                                     if (!uiState.isLoading) viewModel.submit(onAuthenticated)
-                                },
-                            ),
+                                }
+                            },
                         )
 
                         if (uiState.selectedTab == AuthTab.SIGN_UP) {
@@ -183,12 +182,10 @@ fun AuthScreen(
                                     keyboardType = KeyboardType.Password,
                                     imeAction = ImeAction.Done,
                                 ),
-                                keyboardActions = KeyboardActions(
-                                    onDone = {
-                                        focusManager.clearFocus()
-                                        if (!uiState.isLoading) viewModel.submit(onAuthenticated)
-                                    }
-                                ),
+                                onImeAction = {
+                                    focusManager.clearFocus()
+                                    if (!uiState.isLoading) viewModel.submit(onAuthenticated)
+                                },
                             )
                         }
 
@@ -366,31 +363,55 @@ private fun AuthTextField(
     passwordVisible: Boolean = false,
     onToggleVisibility: (() -> Unit)? = null,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
-    keyboardActions: KeyboardActions = KeyboardActions.Default,
+    // Runs for whichever IME action keyboardOptions asks for (Next, Done, ...).
+    onImeAction: () -> Unit = {},
 ) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = onValueChange,
+    val labelContent: @Composable () -> Unit = { Text(label, style = MaterialTheme.typography.bodyMedium) }
+    val leadingIcon: @Composable () -> Unit = { Icon(icon, null, modifier = Modifier.size(20.dp)) }
+    if (!isPassword) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            modifier = Modifier.fillMaxWidth(),
+            label = labelContent,
+            leadingIcon = leadingIcon,
+            singleLine = true,
+            keyboardOptions = keyboardOptions,
+            keyboardActions = KeyboardActions(
+                onDone = { onImeAction() },
+                onGo = { onImeAction() },
+                onNext = { onImeAction() },
+                onSearch = { onImeAction() },
+                onSend = { onImeAction() },
+            ),
+            shape = RoundedCornerShape(AppRadius.interactive),
+            colors = appTextFieldColors(),
+        )
+        return
+    }
+    val field = rememberSyncedTextField(value, onValueChange)
+    OutlinedSecureTextField(
+        state = field.state,
+        inputTransformation = field.inputTransformation,
         modifier = Modifier.fillMaxWidth(),
-        label = { Text(label, style = MaterialTheme.typography.bodyMedium) },
-        leadingIcon = { Icon(icon, null, modifier = Modifier.size(20.dp)) },
-        trailingIcon = if (isPassword) {
-            {
-                IconButton(onClick = onToggleVisibility!!) {
-                    Icon(
-                        if (passwordVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                        contentDescription = stringResource(
-                            if (passwordVisible) R.string.auth_hide_password else R.string.auth_show_password
-                        ),
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
+        label = { labelContent() },
+        leadingIcon = leadingIcon,
+        trailingIcon = {
+            IconButton(onClick = onToggleVisibility!!) {
+                Icon(
+                    if (passwordVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                    contentDescription = stringResource(
+                        if (passwordVisible) R.string.auth_hide_password else R.string.auth_show_password
+                    ),
+                    modifier = Modifier.size(20.dp)
+                )
             }
-        } else null,
-        visualTransformation = if (isPassword && !passwordVisible) PasswordVisualTransformation() else VisualTransformation.None,
-        singleLine = true,
+        },
+        // Hidden, not System: the old PasswordVisualTransformation never revealed the last
+        // typed character, and this keeps it that way.
+        textObfuscationMode = if (passwordVisible) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
         keyboardOptions = keyboardOptions,
-        keyboardActions = keyboardActions,
+        onKeyboardAction = { onImeAction() },
         shape = RoundedCornerShape(AppRadius.interactive),
         colors = appTextFieldColors(),
     )
