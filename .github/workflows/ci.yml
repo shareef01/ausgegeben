@@ -412,11 +412,20 @@ jobs:
 
   # Real Android Firebase SDK + durable recovery journal, with production rules.
   # Robolectric uses localhost; this job needs no AVD or KVM.
+  # Two parallel shards, which together run everything `--integration` does plus the
+  # standalone canonical run (see scripts/test_firestore_recovery_runner.py). Run one
+  # after the other they took about 10 minutes, the longest job in CI; each shard
+  # compiles the app once and runs about half of the Gradle launches. Both must pass
+  # for this job's result, and so the CI status, to be success.
   android_recovery_integration:
     needs: changes
     if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [canonical, scenarios]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
@@ -444,15 +453,19 @@ jobs:
           cp app/google-services.ci.json app/google-services.json
           chmod +x gradlew
       - name: Test XML gate and process ownership
+        if: matrix.part == 'canonical'
         run: exec python3 -B scripts/test_firestore_recovery_runner.py
       - name: Run canonical recovery integration suite
+        if: matrix.part == 'canonical'
         run: exec bash scripts/run-firestore-recovery-tests.sh
-      - name: Run recovery scenarios and adversarial runner acceptance
-        run: exec python3 -B scripts/test_firestore_recovery_runner.py --integration
+      - name: Run recovery acceptance (${{ matrix.part }} part)
+        env:
+          PART: ${{ matrix.part }}
+        run: exec python3 -B scripts/test_firestore_recovery_runner.py "--integration=$PART"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
-          name: android-recovery-integration
+          name: android-recovery-integration-${{ matrix.part }}
           path: |
             app/build/reports/tests/testProdDebugUnitTest/
             app/build/test-results/testProdDebugUnitTest/

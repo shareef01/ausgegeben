@@ -95,6 +95,14 @@ rather than waiting 15 minutes. Logs, PID snapshots, fixtures, and results stay
 under `app/build/recovery-acceptance`; CI runs both modes and uploads diagnostics
 on failure. No fixtures modify the Kotlin scenarios or production code.
 
+`--integration=canonical` and `--integration=scenarios` run the two halves of
+`--integration` separately: the three consecutive canonical runs, and everything
+after them (preceded by one more genuine canonical run, because that half needs a
+full report of its own for the XML fixtures and the stale-report interruption). The
+`android_recovery_integration` CI job runs them as two parallel matrix shards; the
+canonical shard also runs the fast regressions and the standalone canonical suite
+first. The release workflow still runs `--integration` whole.
+
 POSIX SIGKILL, machine power loss, and descendants deliberately creating new
 sessions are outside the graceful cleanup guarantee. Windows kill-on-close also
 provides kernel cleanup if the supervisor is forcibly terminated. GitHub may mark

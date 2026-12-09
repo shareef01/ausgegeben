@@ -1,7 +1,8 @@
 """Dependency-free harness regressions: python scripts/test_firestore_recovery_runner.py.
 
 Use --integration for real Firebase/Gradle acceptance (three canonical runs,
-four individual scenarios, and deterministic interruption/failure injection).
+four individual scenarios, and deterministic interruption/failure injection), or
+--integration=canonical and --integration=scenarios to run its two halves apart.
 Artifacts are isolated under app/build/recovery-acceptance, never source files.
 """
 import copy
@@ -258,7 +259,15 @@ def descendants(roots, snapshot):
         owned |= more
 
 
-def integration():
+# --integration runs everything in one process. CI runs the two parts as parallel
+# jobs, and together they cover all of it: "canonical" is the three consecutive
+# canonical runs plus the XML fixtures; "scenarios" is a genuine canonical run, the
+# fixtures again, the individual scenarios, interruptions, Gradle failure and the
+# occupied port.
+INTEGRATION_PARTS = ("canonical", "scenarios")
+
+
+def integration(part="all"):
     evidence_root = runner.ROOT / "app/build/recovery-acceptance"
     evidence_root.mkdir(parents=True, exist_ok=True)
     evidence = Path(tempfile.mkdtemp(prefix="acceptance-", dir=evidence_root))
@@ -314,11 +323,15 @@ def integration():
         print(name, results[name], flush=True)
         return code, text, run_dir
 
-    for number in range(1, 4):
-        code, text, run_dir = execute(f"canonical-{number}")
+    # The scenarios part runs beside the canonical part (another CI job, another
+    # workspace), so it makes its own genuine full report for the fixtures and the
+    # stale-report interruption instead of reusing canonical-1's.
+    names = ["canonical-genuine"] if part == "scenarios" else [f"canonical-{number}" for number in range(1, 4)]
+    for index, name in enumerate(names):
+        code, text, run_dir = execute(name)
         assert code == 0 and f"PASS ({len(runner.TESTS)} executed, 0 skipped)" in text
         runner.validate_report(run_dir / "xml" / runner.REPORT)
-        if number == 1:
+        if index == 0:
             good = (run_dir / "xml" / runner.REPORT).read_text(encoding="utf-8")
             (evidence / "genuine.xml").write_text(good, encoding="utf-8")
     # Exercise every malformed fixture derived from a genuine Gradle report.
@@ -333,6 +346,14 @@ def integration():
             results[f"XML {name}"] = "REJECTED"
         else:
             raise AssertionError(f"Accepted {name}")
+
+    if part == "canonical":
+        for sig, handler in prev_handlers.items():
+            signal.signal(sig, handler)
+        assert not any(runner.port_open(port) for port in runner.PORTS)
+        (evidence / "results.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
+        print(f"Acceptance PASS (canonical part): {evidence}", flush=True)
+        return
 
     for number in (1, 2, 4, 6):
         command = [sys.executable, "-B", "-c", "import sys; sys.path.insert(0,'scripts'); import firestore_recovery_runner as r; sys.exit(r.run(expected=(r.TESTS[%d],)))" % (number - 1)]
@@ -443,11 +464,16 @@ def integration():
         results["occupied-port"] = {"exit": result.returncode, "pass": False}
     assert not any(runner.port_open(port) for port in runner.PORTS)
     (evidence / "results.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
-    print(f"Acceptance PASS: {evidence}", flush=True)
+    print(f"Acceptance PASS{'' if part == 'all' else ' (scenarios part)'}: {evidence}", flush=True)
 
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--integration"]:
         integration()
+    elif len(sys.argv) == 2 and sys.argv[1].startswith("--integration="):
+        part = sys.argv[1].split("=", 1)[1]
+        if part not in INTEGRATION_PARTS:
+            sys.exit(f"Unknown integration part {part!r}; expected one of {INTEGRATION_PARTS}")
+        integration(part)
     else:
         unittest.main(verbosity=2)
