@@ -23,6 +23,7 @@ import androidx.compose.runtime.*
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.Alignment
@@ -62,6 +63,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import com.aus.ausgegeben.util.recordListDateRangeMillis
+import kotlinx.coroutines.launch
 
 private object RecordAuroraTokens {
     @Composable
@@ -546,7 +548,7 @@ fun RecordScreen(
     }
 
     if (showFilters) {
-        val filterSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val filterSheetState = rememberFullSheetState()
         val filterFocusManager = LocalFocusManager.current
         ModalBottomSheet(
             onDismissRequest = { showFilters = false },
@@ -920,25 +922,28 @@ private fun RecordSearchField(
                 tint = readableSecondaryColor(),
                 modifier = Modifier.size(AppIconSize.sm),
             )
+            val queryField = rememberSyncedTextField(query, onQueryChange)
+            val searchPlaceholder = stringResource(R.string.record_search_placeholder)
+            val placeholderColor = readableSecondaryColor()
             BasicTextField(
-                value = query,
-                onValueChange = onQueryChange,
+                state = queryField.state,
+                inputTransformation = queryField.inputTransformation,
                 modifier = Modifier
                     .weight(1f)
                     .focusRequester(focusRequester)
                     .semantics { contentDescription = searchLabel },
-                singleLine = true,
+                lineLimits = TextFieldLineLimits.SingleLine,
                 textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
-                decorationBox = { input ->
+                onKeyboardAction = { focusManager.clearFocus() },
+                decorator = { input ->
                     Box {
-                        if (query.isEmpty()) {
+                        if (queryField.state.text.isEmpty()) {
                             Text(
-                                text = stringResource(R.string.record_search_placeholder),
+                                text = searchPlaceholder,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = readableSecondaryColor(),
+                                color = placeholderColor,
                             )
                         }
                         input()
@@ -1106,27 +1111,29 @@ internal fun SwipeableTransactionRow(
     var menuOpen by remember { mutableStateOf(false) }
 
     val dismissState = rememberSwipeToDismissBoxState(
-        confirmValueChange = { 
-            when (it) {
-                SwipeToDismissBoxValue.EndToStart -> {
-                    onDeleteRequest()
-                    haptics.medium()
-                    false // Return to center
-                }
-                SwipeToDismissBoxValue.StartToEnd -> {
-                    onClick()
-                    haptics.light()
-                    false
-                }
-                else -> true
-            }
-        },
         positionalThreshold = { totalDistance -> totalDistance * 0.42f }
     )
+    val swipeScope = rememberCoroutineScope()
 
     SwipeToDismissBox(
         state = dismissState,
         enableDismissFromStartToEnd = true, // Law: Enable Swipe-to-Edit
+        // A swipe past the threshold is an action, not a dismissal: run it and bring the row
+        // back. (The deprecated confirmValueChange veto did the same without the row leaving.)
+        onDismiss = { direction ->
+            when (direction) {
+                SwipeToDismissBoxValue.EndToStart -> {
+                    onDeleteRequest()
+                    haptics.medium()
+                }
+                SwipeToDismissBoxValue.StartToEnd -> {
+                    onClick()
+                    haptics.light()
+                }
+                SwipeToDismissBoxValue.Settled -> Unit
+            }
+            swipeScope.launch { dismissState.reset() }
+        },
         backgroundContent = {
             val direction = dismissState.dismissDirection
             val swipeFraction = dismissState.progress.coerceIn(0f, 1f)

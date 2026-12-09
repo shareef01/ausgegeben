@@ -85,7 +85,7 @@ fun RecurringManagerSheet(
     val rows = if (snapshot.owner == owner) snapshot.rows else emptyList()
 
     if (isOpen && owner != null) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val sheetState = rememberFullSheetState()
         ModalBottomSheet(
             onDismissRequest = { if (!busy) onDismissRequest() },
             sheetState = sheetState,

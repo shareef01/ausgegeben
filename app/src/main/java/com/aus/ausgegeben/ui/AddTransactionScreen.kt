@@ -780,7 +780,7 @@ private fun TransactionCategorySearch(
     }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = rememberFullSheetState(),
         containerColor = appSheetContainerColor(),
         scrimColor = appSheetScrimColor(),
         contentWindowInsets = { appSheetWindowInsets() },

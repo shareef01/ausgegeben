@@ -13,8 +13,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -110,7 +110,7 @@ fun CategoryEditorSheet(
         }
     }
 
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberFullSheetState()
     val previewColor = colorIntToCompose(selectedColor)
     val isValidName = remember(name) { CategoryValidator.isValid(name) }
     val sanitizedName = remember(name) { CategoryValidator.sanitize(name) }
@@ -176,28 +176,29 @@ fun CategoryEditorSheet(
                     .padding(horizontal = AppSpacing.md, vertical = AppSpacing.sm),
                 contentAlignment = Alignment.CenterStart,
             ) {
+                val nameField = rememberSyncedTextField(name) { name = it }
+                val namePlaceholder = stringResource(R.string.category_name_placeholder)
+                val namePlaceholderColor = readableSecondaryColor().copy(alpha = 0.6f)
                 BasicTextField(
-                    value = name,
-                    onValueChange = { name = it },
+                    state = nameField.state,
+                    inputTransformation = nameField.inputTransformation,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(
                         color = MaterialTheme.colorScheme.onBackground
                     ),
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    singleLine = true,
+                    lineLimits = TextFieldLineLimits.SingleLine,
                     keyboardOptions = KeyboardOptions(
                         capitalization = KeyboardCapitalization.Sentences,
                         imeAction = ImeAction.Done,
                     ),
-                    keyboardActions = KeyboardActions(
-                        onDone = { focusManager.clearFocus() }
-                    ),
+                    onKeyboardAction = { focusManager.clearFocus() },
                     modifier = Modifier.fillMaxWidth(),
-                    decorationBox = { inner ->
-                        if (name.isEmpty()) {
+                    decorator = { inner ->
+                        if (nameField.state.text.isEmpty()) {
                             Text(
-                                stringResource(R.string.category_name_placeholder),
+                                namePlaceholder,
                                 style = MaterialTheme.typography.bodyLarge,
-                                color = readableSecondaryColor().copy(alpha = 0.6f)
+                                color = namePlaceholderColor
                             )
                         }
                         inner()
@@ -474,7 +475,7 @@ fun CategoryManageSheet(
     onDeduplicate: (() -> Unit)? = null,
     isReordering: Boolean = false
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberFullSheetState()
     val typeLabel = transactionType.label()
     var showDeduplicateConfirm by remember { mutableStateOf(false) }
     val visibleCategories = remember(categories, transactionType) {

@@ -354,9 +354,10 @@ class InsightsStateTest {
             monthlyBudget = 1500.0, nowMillis = now,
         )
         // 1,090 / 14 = 77.857... -> 77.86 per day x 30.
-        assertEquals(2335.80, state.pace!!.projectedTotal, 0.0)
-        assertEquals(0.0, state.pace!!.fixedExpenses, 0.0)
-        assertEquals(835.80, state.pace!!.projectedOverBudget!!, 0.0)
+        val pace = state.pace!!
+        assertEquals(2335.80, pace.projectedTotal, 0.0)
+        assertEquals(0.0, pace.fixedExpenses, 0.0)
+        assertEquals(835.80, pace.projectedOverBudget!!, 0.0)
     }
 
     @Test
@@ -370,8 +371,9 @@ class InsightsStateTest {
             "EUR", listOf(groceries, dining), rows, "month:2026-11", truncated = false,
             nowMillis = now, recurringTemplates = listOf(rentTemplate),
         )
-        assertEquals(1250.0, state.pace!!.projectedTotal, 0.0)
-        assertEquals(0.0, state.pace!!.fixedExpenses, 0.0)
+        val pace = state.pace!!
+        assertEquals(1250.0, pace.projectedTotal, 0.0)
+        assertEquals(0.0, pace.fixedExpenses, 0.0)
     }
 
     @Test

@@ -247,7 +247,7 @@ fun CategoryBudgetManager(repository: AppRepository, uid: String, currency: Stri
         val percent = threshold.toIntOrNull()
         val thresholdValid = percent != null && percent in 1..100 && Regex("[0-9]+").matches(threshold)
         val valid = amountValid && thresholdValid
-        val catSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val catSheetState = rememberFullSheetState()
         val catFocusManager = LocalFocusManager.current
         ModalBottomSheet(
             onDismissRequest = { if (!saving) selected = null },
