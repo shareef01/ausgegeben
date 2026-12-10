@@ -2,7 +2,7 @@
 
 **Base commit:** `6089a2c5` (`main`, tag `v2.2.1`, working tree clean) · **Working branch:** `release/v2.2.2` (local only)
 **Release:** v2.2.2 (released 2026-12-08). Notes, migration, rollout, rollback and the publication checklist are in [`docs/releases/v2.2.2.md`](../releases/v2.2.2.md).
-**Follow-up:** v2.3.0 (released 2026-12-09; I3, I13, I15); for v2.4, the Compose deprecations (#226, part of I15) and phone landscape (#227, I17). Notes in [`docs/releases/v2.3.0.md`](../releases/v2.3.0.md); gate run in §2b.
+**Follow-up:** v2.3.0 (released 2026-12-09; I3, I13, I15), notes in [`docs/releases/v2.3.0.md`](../releases/v2.3.0.md), gate run in §2b. v2.4.0 (released 2026-12-10; Compose deprecations #226, part of I15, and phone landscape #227, I17), notes in [`docs/releases/v2.4.0.md`](../releases/v2.4.0.md), gate run in §2c.
 **Host:** Linux, Node 24.22.3, npm 11.19.1, OpenJDK 21.0.13.1, Android SDK 37, Playwright Chromium.
 
 This file is the persistent log for the December 2026 release audit. It is written so the
