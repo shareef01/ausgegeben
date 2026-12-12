@@ -70,6 +70,18 @@ describe('currency', () => {
     expect(formatted).toContain('$');
   });
 
+  it('keeps locale, currency and symbol settings independent across calls', () => {
+    const amount = -1234.56;
+    for (const [locale, tag] of [['de', 'de-DE'], ['en', 'en-US']] as const) {
+      for (const currency of [...SUPPORTED_CURRENCIES, 'JPY']) {
+        expect(formatAmount(amount, currency, true, locale))
+          .toBe(new Intl.NumberFormat(tag, { style: 'currency', currency }).format(amount));
+        expect(formatAmount(amount, currency, false, locale))
+          .toBe(new Intl.NumberFormat(tag, { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(amount));
+      }
+    }
+  });
+
   it('formatAxisAmount abbreviates per locale and keeps the currency', () => {
     expect(formatAxisAmount(0, 'EUR', 'en')).toBe('€0');
     expect(formatAxisAmount(850, 'USD', 'en')).toBe('$850');

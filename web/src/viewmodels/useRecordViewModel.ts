@@ -243,6 +243,9 @@ export function useRecordViewModel() {
   // The monthly-budget bar always tracks the current calendar month, whatever period is listed.
   const currentMonthKey = JSON.stringify(thisMonthRange(today));
   const currentMonthRange = useMemo(() => JSON.parse(currentMonthKey) as [number, number], [currentMonthKey]);
+  // Both of these queries already include the current month. Only a historical
+  // period needs a separate listener for the budget.
+  const budgetFromRecord = viewingCurrentMonth || listRange === null;
 
   // Declared before the effect below, which lists it as a dependency: a dependency array
   // is evaluated during render, so naming a const declared further down would throw.
@@ -269,7 +272,7 @@ export function useRecordViewModel() {
     setDataTruncated(true);
     let catsReady = false;
     let listReady = false;
-    let budgetReady = viewingCurrentMonth;
+    let budgetReady = budgetFromRecord;
     let catsError = false;
     let listError = false;
     let budgetError = false;
@@ -297,13 +300,18 @@ export function useRecordViewModel() {
       listError = error;
       setPeriodExpenses(exps);
       setDataTruncated(incomplete);
-      if (viewingCurrentMonth) setMonthBudgetExpenses(exps);
+      if (budgetFromRecord) {
+        const [start, end] = currentMonthRange;
+        setMonthBudgetExpenses(listRange === null
+          ? exps.filter((expense) => expense.dateMillis >= start && expense.dateMillis < end)
+          : exps);
+      }
       syncLoadError();
       listReady = true;
       tryReady();
     });
 
-    if (!viewingCurrentMonth) {
+    if (!budgetFromRecord) {
       const [start, end] = currentMonthRange;
       unsubBudget = expenseRepository.onExpensesInRange(start, end, (exps, error) => {
         if (!alive || useAuthStore.getState().user?.uid !== userId) return;
@@ -321,7 +329,7 @@ export function useRecordViewModel() {
       unsubList();
       unsubBudget();
     };
-  }, [userId, listPeriod, listRange, currentMonthRange, viewingCurrentMonth, reloadEpoch, resetFilters]);
+  }, [userId, listPeriod, listRange, currentMonthRange, budgetFromRecord, reloadEpoch, resetFilters]);
 
   useEffect(() => () => {
     if (useAuthStore.getState().user?.uid !== userId) {
