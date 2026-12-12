@@ -52,8 +52,17 @@ export async function deleteRestoreOperation(userId: string): Promise<void> {
 }
 
 export const RECOVERY_LEASE_DURATION_MS = 60_000;
+// Capture performs a single authoritative ledger read while ordinary writes are paused.
+const CAPTURE_LEASE_DURATION_MS = 240_000;
 export const CAPTURING_SNAPSHOT = 'capturing_snapshot';
 export const RECOVERY_QUOTA_ERROR = 'RESOURCE_EXHAUSTED';
+
+export type ExpenseRecoveryDirection = 'replace' | 'rollback';
+export type ExpenseCheckpoint = { direction: ExpenseRecoveryDirection } & (
+  | { stage: 'scan'; afterId: string }
+  | { stage: 'upsert'; nextBatch: number }
+  | { stage: 'done' }
+);
 
 export function isRestoreQuotaError(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'code' in error &&
@@ -91,7 +100,13 @@ export async function acquireRecoveryLease(
   userId: string,
   holderId: string,
   isResume: boolean,
-  claim: { phase: 'PREPARING' | 'ROLLING_BACK'; platform: 'web'; fingerprint: string; operationId?: string },
+  claim: {
+    phase: 'PREPARING' | 'ROLLING_BACK';
+    platform: 'web';
+    fingerprint: string;
+    legacyFingerprint?: string;
+    operationId?: string;
+  },
 ): Promise<RestoreOperationDoc> {
   const ref = doc(db, 'users', userId, META_COLLECTION, RESTORE_OPERATION_DOC);
   // Honor SDK offline mode before starting a transaction.
@@ -125,7 +140,9 @@ export async function acquireRecoveryLease(
       }
     }
     if (isResume && (!existingOp || ['COMPLETED', 'ROLLED_BACK'].includes(existingOp.phase) ||
-      (claim.operationId !== undefined && claim.operationId !== existingOp.operationId))) {
+      (claim.operationId !== undefined && claim.operationId !== existingOp.operationId) ||
+      (existingOp.backupFingerprint !== claim.fingerprint &&
+        existingOp.backupFingerprint !== claim.legacyFingerprint))) {
       throw new Error('RESTORE_OPERATION_CHANGED');
     }
     if (isResume && claim.phase === 'ROLLING_BACK' && !existingOp?.snapshotMeta) {
@@ -144,15 +161,37 @@ export async function acquireRecoveryLease(
       createdAt: isResume && existingOp ? existingOp.createdAt : now,
       updatedAt: Math.max(now, (existingOp?.updatedAt ?? 0) + 1),
       ...(isResume && existingOp?.snapshotMeta ? { snapshotMeta: existingOp.snapshotMeta } : {}),
+      ...(isResume && existingOp?.snapshotMeta && existingOp.backupFingerprint === claim.fingerprint &&
+        existingOp.expenseCheckpoint?.direction ===
+        (claim.phase === 'PREPARING' ? 'replace' : 'rollback')
+        ? { expenseCheckpoint: existingOp.expenseCheckpoint } : {}),
       progress: {
         leaseHolder: holderId,
-        leaseExpiresAt: now + RECOVERY_LEASE_DURATION_MS,
+        leaseExpiresAt: now + (claim.phase === 'PREPARING' && (!isResume || !existingOp?.snapshotMeta)
+          ? CAPTURE_LEASE_DURATION_MS : RECOVERY_LEASE_DURATION_MS),
         fencingToken,
         ...(claim.phase === 'PREPARING' ? { step: CAPTURING_SNAPSHOT } : {}),
       },
     };
     tx.set(ref, operation);
     return operation;
+  });
+}
+
+/** Re-read the journal before publishing a failure in case a batch committed without an acknowledgement. */
+export async function recordRestoreFailure(db: Firestore, failure: RestoreOperationDoc): Promise<void> {
+  const ref = doc(db, 'users', failure.ownerUid, META_COLLECTION, RESTORE_OPERATION_DOC);
+  await runTransaction(db, async tx => {
+    const current = (await tx.get(ref)).data() as RestoreOperationDoc | undefined;
+    if (!current || current.operationId !== failure.operationId ||
+        current.phase === 'COMPLETED' || current.phase === 'ROLLED_BACK' ||
+        current.progress?.leaseHolder !== failure.progress?.leaseHolder ||
+        current.progress?.fencingToken !== failure.progress?.fencingToken) return;
+    tx.set(ref, {
+      ...failure,
+      updatedAt: Math.max(failure.updatedAt, current.updatedAt + 1),
+      ...(current.expenseCheckpoint ? { expenseCheckpoint: current.expenseCheckpoint } : {}),
+    });
   });
 }
 

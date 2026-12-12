@@ -234,10 +234,11 @@ class RecurringRepository @Inject constructor(private val client: FirestoreClien
         u: String,
         receipts: List<OccurrenceReceipt>,
         fenceUpdate: (() -> Map<String, Any>)? = null,
+        sealedReceipts: List<OccurrenceReceipt>? = null,
     ) {
         owned(u)
         if (receipts.isEmpty()) return
-        val current = getReceipts(u)
+        val current = sealedReceipts ?: getReceipts(u)
         val existing = current.map { it.id }.toSet()
         val toWrite = receipts.filter { it.id !in existing }
         // Backstop for every restore path: a written receipt can never be corrected, so refuse
@@ -265,9 +266,10 @@ class RecurringRepository @Inject constructor(private val client: FirestoreClien
         u: String,
         keepIds: Set<String>,
         fenceUpdate: () -> Map<String, Any>,
+        sealedReceipts: List<OccurrenceReceipt>? = null,
     ) {
         owned(u)
-        val current = getReceipts(u)
+        val current = sealedReceipts ?: getReceipts(u)
         val toDelete = current.filter { it.id !in keepIds }
         for (chunk in toDelete.chunked(400)) {
             val batch = db.batch()

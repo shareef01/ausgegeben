@@ -937,6 +937,22 @@ describe('firestore.rules', () => {
   });
 
   describe('account deletion timestamp window and lifecycle (GO-3)', () => {
+    it('does not commit a new restore journal in the same batch as the deletion marker', async () => {
+      const db = testEnv.authenticatedContext('alice', recentAuthClaims(true)).firestore();
+      const now = Date.now();
+      const marker = doc(db, 'users/alice/meta/accountDeletion');
+      const journal = doc(db, 'users/alice/meta/restoreOperation');
+      const batch = writeBatch(db);
+      batch.set(marker, { pendingDeletion: true, state: 'deleting', startedAt: now });
+      batch.set(journal, {
+        operationId: 'deletion-race', ownerUid: 'alice', backupFingerprint: 'fixture',
+        mode: 'replace', phase: 'PREPARING', createdAt: now, updatedAt: now,
+      });
+      await assertFails(batch.commit());
+      expect((await getDoc(marker)).exists()).toBe(false);
+      expect((await getDoc(journal)).exists()).toBe(false);
+    });
+
     it('allows deletion marker within valid time window (current, -4m, +30s)', async () => {
       const db = testEnv.authenticatedContext('alice', recentAuthClaims(false)).firestore();
       const markerRef = doc(db, 'users/alice/meta/accountDeletion');
@@ -1617,6 +1633,7 @@ describe('atomic recovery lease fencing', () => {
         mode: 'replace',
         backupFingerprint: 'fp-1',
         phase: 'APPLYING',
+        snapshotMeta: { chunkCount: 1, totalExpenses: 1, totalCategories: 1 },
         createdAt: now - 5000,
         updatedAt: now - 5000,
         progress: {
@@ -1641,6 +1658,7 @@ describe('atomic recovery lease fencing', () => {
       'progress.leaseExpiresAt': now + 60_000,
       'progress.lastBatchCommittedAt': now,
       'progress.step': 'categories',
+      expenseCheckpoint: { direction: 'replace', stage: 'scan', afterId: 'original-400' },
     });
     await assertSucceeds(validBatch.commit());
 
@@ -1654,6 +1672,7 @@ describe('atomic recovery lease fencing', () => {
       'progress.leaseExpiresAt': now + 60_000,
       'progress.lastBatchCommittedAt': now + 10,
       'progress.step': 'categories',
+      expenseCheckpoint: { direction: 'replace', stage: 'done' },
     });
     await assertFails(staleBatch.commit());
 
@@ -1669,6 +1688,17 @@ describe('atomic recovery lease fencing', () => {
       'progress.step': 'categories',
     });
     await assertFails(supersededBatch.commit());
+    expect((await getDoc(doc(db, restoreDocPath('alice')))).data()?.expenseCheckpoint)
+      .toEqual({ direction: 'replace', stage: 'scan', afterId: 'original-400' });
+    expect((await getDoc(doc(db, categoryPath('alice', 'cat-1')))).data()?.name).toBe('Updated Groceries');
+
+    // A cached client writes the complete Phase II payload without the new optional field.
+    const journal = doc(db, restoreDocPath('alice'));
+    const legacy = (await getDoc(journal)).data()!;
+    delete legacy.expenseCheckpoint;
+    await assertSucceeds(setDoc(journal, { ...legacy, updatedAt: now + 30 }));
+    expect((await getDoc(journal)).data()?.expenseCheckpoint).toBeUndefined();
+    expect((await getDoc(journal)).data()?.snapshotMeta).toEqual(legacy.snapshotMeta);
   });
 
   it('fences terminal transitions so a superseded holder cannot complete the operation', async () => {
@@ -1724,6 +1754,23 @@ describe('atomic recovery lease fencing', () => {
         progress: { leaseHolder: 'clientB', leaseExpiresAt: now + 60_000, fencingToken: 7 },
       }),
     );
+
+    await testEnv.withSecurityRulesDisabled(async context => {
+      await setDoc(doc(context.firestore(), categoryPath('alice', 'cat-1')), validCategory);
+    });
+    const journal = doc(db, restoreDocPath('alice'));
+    const category = doc(db, categoryPath('alice', 'cat-1'));
+    const delayedBatch = writeBatch(db);
+    delayedBatch.update(category, { name: 'Delayed restore', updatedAt: now + 200 });
+    delayedBatch.update(journal, {
+      updatedAt: now + 200,
+      'progress.leaseHolder': 'clientA',
+      'progress.leaseExpiresAt': now + 60_000,
+      'progress.fencingToken': 5,
+    });
+    await assertFails(delayedBatch.commit());
+    expect((await getDoc(category)).data()?.name).toBe(validCategory.name);
+    await assertSucceeds(updateDoc(category, { name: 'Ordinary edit', updatedAt: now + 300 }));
   });
 
   it('rejects lease renewals that pin a far-future leaseExpiresAt', async () => {

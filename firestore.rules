@@ -412,7 +412,7 @@ service cloud.firestore {
       return d.keys().hasOnly([
           'operationId', 'ownerUid', 'mode', 'backupFingerprint', 'phase',
           'createdAt', 'updatedAt', 'plannedCounts', 'progress', 'snapshotMeta',
-          'error', 'failedFromPhase', 'initiatorPlatform'
+          'error', 'failedFromPhase', 'initiatorPlatform', 'expenseCheckpoint'
         ])
         && d.keys().hasAll(['operationId', 'ownerUid', 'mode', 'backupFingerprint', 'phase', 'createdAt', 'updatedAt'])
         && d.operationId is string && d.operationId.size() > 0 && d.operationId.size() <= 64
@@ -436,9 +436,21 @@ service cloud.firestore {
           'expensesToDeleteCount', 'categoriesToUpsertCount', 'categoriesPreservedCount'
         ])))
         && (!('progress' in d) || validRestoreProgress(d.progress))
+        && (!('expenseCheckpoint' in d)
+          || ('snapshotMeta' in d && validExpenseCheckpoint(d.expenseCheckpoint)))
         && (!('snapshotMeta' in d) || (d.snapshotMeta is map && d.snapshotMeta.keys().hasOnly([
           'chunkCount', 'totalExpenses', 'totalCategories', 'receiptChunkCount', 'totalReceipts'
         ])));
+    }
+
+    function validExpenseCheckpoint(p) {
+      return p is map
+        && p.direction in ['replace', 'rollback']
+        && ((p.keys().hasOnly(['direction', 'stage', 'afterId']) && p.stage == 'scan'
+            && p.afterId is string && p.afterId.size() > 0 && p.afterId.size() <= 1500)
+          || (p.keys().hasOnly(['direction', 'stage', 'nextBatch']) && p.stage == 'upsert'
+            && p.nextBatch is int && p.nextBatch >= 0 && p.nextBatch <= 30000)
+          || (p.keys().hasOnly(['direction', 'stage']) && p.stage == 'done'));
     }
 
     function validRestoreLeaseUpdate() {
@@ -517,7 +529,10 @@ service cloud.firestore {
 
     function preservesRecoverySnapshot() {
       return (!(resource.data.phase in ['COMPLETED', 'ROLLED_BACK'])
-          || request.resource.data.phase in [resource.data.phase, 'PREPARING'])
+          // A delayed batch can patch only progress, leaving the terminal phase
+          // untouched. Reject that batch even though ordinary writes are open again.
+          || (request.resource.data.phase == 'PREPARING'
+            && request.resource.data.operationId != resource.data.operationId))
         && (!recoverySnapshotHeld(resource.data)
           || (request.resource.data.get('snapshotMeta', {}) == resource.data.snapshotMeta
           && (request.resource.data.phase != 'COMPLETED' || resource.data.phase == 'VERIFYING')
@@ -541,6 +556,13 @@ service cloud.firestore {
       // Lease expiry permits a recovery client to take over. Cleanup requires
       // the operation to have reached a terminal state.
       return resource.data.phase in ['COMPLETED', 'ROLLED_BACK'];
+    }
+
+    function deletionDoesNotChangeRestoreJournal(userId) {
+      let opPath = /databases/$(database)/documents/users/$(userId)/meta/restoreOperation;
+      return exists(opPath)
+        ? existsAfter(opPath) && get(opPath).data == getAfter(opPath).data
+        : !existsAfter(opPath);
     }
 
     function restoreSnapshotCanDelete(userId) {
@@ -798,7 +820,8 @@ service cloud.firestore {
         allow create, update: if isOwner(userId)
           && docId == 'accountDeletion'
           && hasRecentAuthentication()
-          && validAccountDeletion();
+          && validAccountDeletion()
+          && deletionDoesNotChangeRestoreJournal(userId);
         allow create: if isOwner(userId)
           && docId == 'restoreOperation'
           && accountAcceptsWrites(userId)

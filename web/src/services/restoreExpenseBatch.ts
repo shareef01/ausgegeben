@@ -78,6 +78,14 @@ export interface RestoredExpenseWrite {
   payload: Record<string, unknown>;
 }
 
+export function matchesRestoredExpense(stored: Record<string, unknown> | undefined, target: RestoredExpenseWrite, merge: boolean) {
+  if (!stored || !Object.entries(target.payload).every(([key, value]) =>
+    (merge && key === 'deleted') || stored[key] === value)) return false;
+  return merge
+    ? !Object.hasOwn(stored, 'deleted')
+    : Object.keys(stored).every(key => key === 'updatedAt' || Object.hasOwn(target.payload, key));
+}
+
 export interface RestoreExpenseFaultHooks {
   /**
    * Runs after the stored revisions were read back and before the single retry commits.
@@ -150,7 +158,7 @@ export async function readStoredExpenseRevisions(
  * rather than loop; one that lands at or below it is overwritten, because this is an upsert with
  * last-writer-wins semantics, not a compare-and-swap.
  */
-async function readStoredExpenses(
+export async function readStoredExpenses(
   db: Firestore,
   userId: string,
   ids: readonly string[],

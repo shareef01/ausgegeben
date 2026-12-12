@@ -356,10 +356,10 @@ return {
     owned(uid);
     return snap.docs.map(d => ({ ...d.data(), id: d.id } as OccurrenceReceipt));
   },
-  async restoreReceipts(uid: string, receipts: OccurrenceReceipt[], fence?: RestoreFence) {
+  async restoreReceipts(uid: string, receipts: OccurrenceReceipt[], fence?: RestoreFence, sealedReceipts?: OccurrenceReceipt[]) {
     owned(uid);
     if (!receipts.length) return;
-    const current = await this.getAllReceipts(uid);
+    const current = sealedReceipts ?? await this.getAllReceipts(uid);
     const existing = new Set(current.map(r => r.id));
     const toWrite = receipts.filter(r => !existing.has(r.id));
     // Backstop for every restore path: a written receipt can never be corrected, so refuse
@@ -384,9 +384,9 @@ return {
       await batch.commit();
     }
   },
-  async deleteExtraReceipts(uid: string, keepIds: ReadonlySet<string>, fence: RestoreFence) {
+  async deleteExtraReceipts(uid: string, keepIds: ReadonlySet<string>, fence: RestoreFence, sealedReceipts?: OccurrenceReceipt[]) {
     owned(uid);
-    const current = await this.getAllReceipts(uid);
+    const current = sealedReceipts ?? await this.getAllReceipts(uid);
     const toDelete = current.filter(r => !keepIds.has(r.id));
     for (let i = 0; i < toDelete.length; i += 400) {
       const chunk = toDelete.slice(i, i + 400);

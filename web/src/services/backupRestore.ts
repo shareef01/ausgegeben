@@ -5,7 +5,7 @@ import { collection, deleteField, doc, getDocFromServer, getDocsFromServer, setD
 import { getFirebaseFirestore } from '@/services/firebase';
 import { useAuthStore } from '@/services/authStore';
 import { chunkByBudgetCheck, chunkByCategory } from '@/utils/restoreBatches';
-import { commitRestoredExpenses } from '@/services/restoreExpenseBatch';
+import { commitRestoredExpenses, matchesRestoredExpense, readStoredExpenses } from '@/services/restoreExpenseBatch';
 import { usePreferencesStore } from '@/services/preferencesStore';
 import { sanitizeSyncedPreferences } from '@/services/preferencesSync';
 import { beginCriticalOperation } from '@/services/staleBuild';
@@ -42,6 +42,7 @@ export interface RestoreResult {
 export interface RestoreFaultHooks {
   /** Runs after the category batch committed and before the first expense batch starts. */
   afterCategories?: () => Promise<void> | void;
+  afterExpenseBatch?: () => Promise<void> | void;
   /** Runs after the preference revision was computed and before the final preference write. */
   beforePreferences?: () => Promise<void> | void;
 }
@@ -195,26 +196,26 @@ export async function restoreBackup(
 
     await faultHooks?.afterCategories?.();
 
-    // 2. Write expenses in chunks the rules' per-batch read limit accepts. A restore is a new
-    // write, so `commitRestoredExpenses` re-stamps `updatedAt` — and reconciles the one row it
-    // cannot predict, whose stored revision sits ahead of this device's clock (AUD-006).
+    // Compare each bounded batch before writing so replay spends write quota on
+    // incomplete rows. Merge has no ledger fence or durable cursor.
     for (const chunk of chunkByCategory(backup.expenses, RESTORE_BATCH_CHUNK_SIZE)) {
-      await commitRestoredExpenses(
-        db,
-        expectedUid,
-        chunk.map((e) => ({
+      const proposed = chunk.map(e => ({
+        id: e.id,
+        payload: {
+          amount: Math.round(e.amount * 100) / 100,
+          dateMillis: Math.trunc(e.dateMillis),
+          categoryId: e.categoryId,
+          note: (e.note ?? '').slice(0, 2000),
+          transactionType: e.transactionType,
           id: e.id,
-          payload: {
-            amount: Math.round(e.amount * 100) / 100,
-            dateMillis: Math.trunc(e.dateMillis),
-            categoryId: e.categoryId,
-            note: (e.note ?? '').slice(0, 2000),
-            transactionType: e.transactionType,
-            id: e.id,
-            deleted: deleteField(),
-          },
-        })),
-      );
+          deleted: deleteField(),
+        },
+      }));
+      const current = await readStoredExpenses(db, expectedUid, proposed.map(row => row.id));
+      const remaining = proposed.filter(row => !matchesRestoredExpense(current.get(row.id), row, true));
+      if (!remaining.length) continue;
+      await commitRestoredExpenses(db, expectedUid, remaining);
+      await faultHooks?.afterExpenseBatch?.();
     }
 
     for (const budget of backup.categoryBudgets ?? []) {

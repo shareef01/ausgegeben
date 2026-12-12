@@ -1092,6 +1092,15 @@ class FirestoreEmulatorRecoveryTest {
         var op = repository.getRestoreOperation(uid)
         assertEquals(ReplacePlanner.RestorePhase.FAILED_RECOVERABLE, op?.phase)
         assertNotNull("failure must keep snapshotMeta", op?.snapshotMeta)
+        assertEquals(ReplacePlanner.ExpenseCheckpoint(direction = "replace", stage = "done"), op?.expenseCheckpoint)
+
+        val resumed = repository.resumeReplace(
+            op!!, backup, uid, ReplacePlanner.ReplaceFaultHooks(failBeforePreferences = true),
+        )
+        assertTrue("resume should stop at the preferences fault", resumed.isFailure)
+        assertEquals(afterReplace.getLong("updatedAt"), expenseRef("rel-future").get(Source.SERVER).await().getLong("updatedAt"))
+        op = repository.getRestoreOperation(uid)
+        assertEquals(ReplacePlanner.ExpenseCheckpoint(direction = "replace", stage = "done"), op?.expenseCheckpoint)
 
         // Rollback must step over the revision the replace left behind.
         val rolledBack = repository.rollbackReplace(op!!, uid)

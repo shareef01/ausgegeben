@@ -9,13 +9,16 @@ import {
   doc,
   getDocFromServer,
   getDocsFromServer,
+  documentId,
+  orderBy,
+  query,
   runTransaction,
   writeBatch,
   type Firestore,
 } from 'firebase/firestore';
 import { getFirebaseFirestore } from '@/services/firebase';
 import { useAuthStore } from '@/services/authStore';
-import { chunkByBudgetCheck, chunkByCategory } from '@/utils/restoreBatches';
+import { chunkByBudgetCheck } from '@/utils/restoreBatches';
 import { usePreferencesStore } from '@/services/preferencesStore';
 import { sanitizeSyncedPreferences } from '@/services/preferencesSync';
 import { beginCriticalOperation } from '@/services/staleBuild';
@@ -36,7 +39,7 @@ import type {
 } from '@/services/backupFormat';
 import { RESTORE_BATCH_CHUNK_SIZE, SNAPSHOT_CHUNK_SIZE } from '@/services/restoreLimits';
 import { createSafetySnapshot, deleteSafetySnapshot, readSafetySnapshot } from '@/services/backupSnapshot';
-import { commitRestoredExpenses } from '@/services/restoreExpenseBatch';
+import { reconcileRestoreExpenses } from '@/services/restoreExpenseCheckpoint';
 import {
   RECOVERY_LEASE_DURATION_MS,
   RECOVERY_QUOTA_ERROR,
@@ -48,6 +51,8 @@ import {
   deleteRestoreOperation,
   getRestoreOperation,
   restoreFenceUpdatePayload,
+  recordRestoreFailure,
+  type ExpenseCheckpoint,
   setRestoreOperation,
   verifyAndRenewRecoveryLease,
   type RestoreFence,
@@ -90,6 +95,7 @@ async function finishRestore(
     }
     transaction.set(operationRef, {
       ...terminal,
+      ...(current.expenseCheckpoint ? { expenseCheckpoint: current.expenseCheckpoint } : {}),
       updatedAt: Math.max(now, current.updatedAt + 1, terminal.updatedAt),
       progress: { ...terminal.progress, leaseExpiresAt: now + RECOVERY_LEASE_DURATION_MS },
     });
@@ -169,13 +175,17 @@ export interface RestoreOperationDoc {
   plannedCounts?: PlannedCounts;
   progress?: RestoreJournalProgress;
   snapshotMeta?: SnapshotMeta;
+  expenseCheckpoint?: ExpenseCheckpoint;
   error?: string;
   failedFromPhase?: RestorePhase;
   initiatorPlatform?: 'web' | 'android';
 }
 
 export interface ReplaceFaultHooks {
-  beforeIo?: (kind: 'read' | 'write' | 'delete', checkpoint: string) => void | Promise<void>;
+  beforeIo?: (kind: 'read' | 'write' | 'delete', checkpoint: string, units?: number) => void | Promise<void>;
+  onExpenseRead?: (documents: number) => void;
+  beforeExpenseCommit?: (cost: { writes: number; deletes: number }) => void | Promise<void>;
+  afterExpenseCommit?: (checkpoint: ExpenseCheckpoint) => void | Promise<void>;
   failAfterSnapshot?: boolean;
   failAfterCategoryBatch?: number;
   failAfterExpenseUpsertBatch?: number;
@@ -206,16 +216,6 @@ function restoredExpenseFields(expense: Pick<Expense, 'id' | 'amount' | 'dateMil
   };
 }
 
-function matchesExpenseFields(
-  stored: Record<string, unknown> | undefined,
-  fields: Record<string, unknown>,
-  overwrite: boolean,
-): boolean {
-  if (!stored || !Object.entries(fields).every(([key, value]) => stored[key] === value)) return false;
-  return overwrite
-    ? Object.keys(stored).every((key) => key === 'updatedAt' || Object.hasOwn(fields, key))
-    : !Object.hasOwn(stored, 'deleted');
-}
 
 /**
  * Legacy fingerprint calculation retained for backwards compatibility with in-flight operations.
@@ -493,6 +493,7 @@ export async function executeReplace(
       phase: 'PREPARING',
       platform: 'web',
       fingerprint,
+      legacyFingerprint: isResume ? await computeLegacyBackupFingerprint(backup) : undefined,
       operationId: resumeOperation?.operationId,
     });
     preparingWritten = true;
@@ -503,31 +504,35 @@ export async function executeReplace(
     snapshotMeta = claimed.snapshotMeta;
 
     // 3. Load authoritative server state
-    const storedExpenses = new Map<string, Record<string, unknown>>();
-    let currentExpenses: Expense[];
+    let currentExpenses: Expense[] = [];
+    const needsCapture = !snapshotMeta;
     let currentCategories: Category[];
     let currentPrefs: SyncedPreferences | null;
     try {
-      await faultHooks?.beforeIo?.('read', 'capture-ledger');
-      const expSnap = await getDocsFromServer(collection(db, 'users', expectedUid, EXPENSES_COLLECTION));
-      currentExpenses = expSnap.docs.map((d) => {
-        const data = d.data();
-        if (isResume) storedExpenses.set(d.id, data);
-        return {
-          id: d.id,
-          amount: Number(data.amount) || 0,
-          dateMillis: Number(data.dateMillis) || 0,
-          categoryId: String(data.categoryId || ''),
-          note: String(data.note || ''),
-          transactionType: (data.transactionType as TransactionType) || 'expense',
-          updatedAt: Number(data.updatedAt) || undefined,
-          idempotencyKey: data.idempotencyKey ? String(data.idempotencyKey) : undefined,
-          deleted: data.deleted === true ? true : undefined,
-          cloudId: data.cloudId ? String(data.cloudId) : undefined,
-          categoryCloudId: data.categoryCloudId != null ? (data.categoryCloudId as string | number) : undefined,
-          receiptImagePath: data.receiptImagePath != null ? String(data.receiptImagePath) : undefined,
-        };
-      });
+      if (needsCapture) {
+        await faultHooks?.beforeIo?.('read', 'capture-ledger');
+        const expSnap = await getDocsFromServer(
+          query(collection(db, 'users', expectedUid, EXPENSES_COLLECTION), orderBy(documentId())),
+        );
+        faultHooks?.onExpenseRead?.(expSnap.size);
+        currentExpenses = expSnap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            amount: Number(data.amount) || 0,
+            dateMillis: Number(data.dateMillis) || 0,
+            categoryId: String(data.categoryId || ''),
+            note: String(data.note || ''),
+            transactionType: (data.transactionType as TransactionType) || 'expense',
+            updatedAt: Number(data.updatedAt) || undefined,
+            idempotencyKey: data.idempotencyKey ? String(data.idempotencyKey) : undefined,
+            deleted: data.deleted === true ? true : undefined,
+            cloudId: data.cloudId ? String(data.cloudId) : undefined,
+            categoryCloudId: data.categoryCloudId != null ? (data.categoryCloudId as string | number) : undefined,
+            receiptImagePath: data.receiptImagePath != null ? String(data.receiptImagePath) : undefined,
+          };
+        });
+      }
 
       const catSnap = await getDocsFromServer(collection(db, 'users', expectedUid, CATEGORIES_COLLECTION));
       currentCategories = catSnap.docs.map((d) => {
@@ -681,68 +686,17 @@ export async function executeReplace(
       }
     }
 
-    // 10. Delete stale expenses first to keep subsequent recovery reads bounded.
+    // The sealed ledger is stable across page reads and lease takeovers. Receipt
+    // of an acknowledgement is unnecessary to resume after an atomic checkpoint.
     await verifyAndRenewRecoveryLease(db, expectedUid, currentTabId, fencingToken);
-    let expenseDeleteBatchIndex = 0;
-    for (let i = 0; i < plan.expenseIdsToDelete.length; i += RESTORE_BATCH_CHUNK_SIZE) {
-      await faultHooks?.beforeIo?.('delete', 'replace-expenses');
-      const chunk = plan.expenseIdsToDelete.slice(i, i + RESTORE_BATCH_CHUNK_SIZE);
-      const batch = writeBatch(db);
-      for (const id of chunk) {
-        const ref = doc(db, 'users', expectedUid, EXPENSES_COLLECTION, id);
-        batch.delete(ref);
-      }
-      batch.update(
-        doc(db, 'users', expectedUid, META_COLLECTION, RESTORE_OPERATION_DOC),
-        restoreFenceUpdatePayload(makeFence('expenses_delete', expenseDeleteBatchIndex)),
-      );
-      await batch.commit();
-      expenseDeleteBatchIndex++;
-
-      if (faultHooks?.failAfterExpenseDeleteBatch === expenseDeleteBatchIndex) {
-        throw new Error('FAULT_INJECTED_AFTER_EXPENSE_DELETE_BATCH');
-      }
-    }
-
-    // 11. Apply expenses upsert in batches. The journal/lease update rides in the same atomic
-    // batch, so the revision reconciliation (AUD-006) retries both together and can never leave
-    // expenses committed without their progress.
-    await verifyAndRenewRecoveryLease(db, expectedUid, currentTabId, fencingToken);
-    let expenseUpsertBatchIndex = 0;
-    // A resumed attempt must spend its write budget on the remaining changes.
-    // The sealed journal fences the server state used for this comparison.
-    const expenseUpserts = plan.expensesToUpsert.map((e) => ({
-      id: e.id,
-      categoryId: e.categoryId,
-      fields: restoredExpenseFields(e),
-    })).filter((e) => !matchesExpenseFields(storedExpenses.get(e.id), e.fields, false));
-    for (const chunk of chunkByCategory(expenseUpserts, RESTORE_BATCH_CHUNK_SIZE)) {
-      await faultHooks?.beforeIo?.('write', 'replace-expenses');
-      const batchIndex = expenseUpsertBatchIndex;
-      await commitRestoredExpenses(
-        db,
-        expectedUid,
-        chunk.map((e) => ({
-          id: e.id,
-          payload: {
-            ...e.fields,
-            deleted: deleteField(),
-          },
-        })),
-        {
-          patchBatch: (batch) =>
-            batch.update(
-              doc(db, 'users', expectedUid, META_COLLECTION, RESTORE_OPERATION_DOC),
-              restoreFenceUpdatePayload(makeFence('expenses_upsert', batchIndex)),
-            ),
-        },
-      );
-      expenseUpsertBatchIndex++;
-
-      if (faultHooks?.failAfterExpenseUpsertBatch === expenseUpsertBatchIndex) {
-        throw new Error('FAULT_INJECTED_AFTER_EXPENSE_UPSERT_BATCH');
-      }
-    }
+    const expenseCheckpoint = await reconcileRestoreExpenses(
+      db, expectedUid, 'replace',
+      plan.expensesToUpsert.map(e => ({
+        id: e.id, categoryId: e.categoryId, payload: { ...restoredExpenseFields(e), deleted: deleteField() },
+      })),
+      claimed.expenseCheckpoint, makeFence, faultHooks,
+      needsCapture ? currentExpenses.map(e => e.id) : undefined,
+    );
 
     // 12. Apply the optional sections before verifying and committing preferences.
     await verifyAndRenewRecoveryLease(db, expectedUid, currentTabId, fencingToken);
@@ -762,6 +716,7 @@ export async function executeReplace(
     await setRestoreOperation(expectedUid, {
       ...initialOp,
       phase: 'VERIFYING',
+      expenseCheckpoint,
       updatedAt: nextOpUpdatedAt(),
       snapshotMeta,
       progress: {
@@ -854,7 +809,7 @@ export async function executeReplace(
         (errorMsg === 'SNAPSHOT_TOO_LARGE' || errorMsg.startsWith('REPLACE_PLAN_CONFLICTS:'));
       try {
         await faultHooks?.beforeIo?.('write', 'record-replace-failure');
-        await setRestoreOperation(expectedUid, {
+        await recordRestoreFailure(db, {
           operationId,
           ownerUid: expectedUid,
           mode: 'replace',
@@ -1072,69 +1027,23 @@ export async function rollbackReplace(
       await batch.commit();
     }
 
-    // 3. Upsert snapshot expenses without { merge: true }: the snapshot captures every
-    // restorable field, so a full overwrite is an exact restore and also wipes anything
-    // the failed replace added. idempotencyKey is deliberately NOT restored: the rules
-    // reject any update that carries it unless the write is an exact creation replay
-    // (isLegitimateExpenseUpdate), and the failed replace may have changed the expense,
-    // so including the key would abort the rollback into FAILED_RECOVERABLE. Omitting
-    // it clears any leftover key on the doc — the same thing updateExpense does after
-    // a successful write. The journal/lease update stays in the same atomic batch, so the
-    // revision reconciliation retries the pair and a rollback never advances its journal
-    // without its expenses (AUD-006).
+    // A full overwrite removes fields added by Replace, including a stale idempotency key.
     await verifyAndRenewRecoveryLease(db, expectedUid, currentTabId, fencingToken);
-    await faultHooks?.beforeIo?.('read', 'rollback-ledger');
-    const currentExpSnap = await getDocsFromServer(collection(db, 'users', expectedUid, EXPENSES_COLLECTION));
-    const storedExpenses = new Map(currentExpSnap.docs.map((d) => [d.id, d.data()]));
-    const snapshotExpenseIds = new Set(snapshot.expenses.map((e) => e.id));
-    // Delete extra expenses before recreating missing rows to bound peak ledger size.
-    await verifyAndRenewRecoveryLease(db, expectedUid, currentTabId, fencingToken);
-    const extraExpenseIds = currentExpSnap.docs
-      .filter((d) => !snapshotExpenseIds.has(d.id))
-      .map((d) => d.id);
-
-    for (let i = 0; i < extraExpenseIds.length; i += RESTORE_BATCH_CHUNK_SIZE) {
-      await faultHooks?.beforeIo?.('delete', 'rollback-expenses');
-      const chunk = extraExpenseIds.slice(i, i + RESTORE_BATCH_CHUNK_SIZE);
-      const batch = writeBatch(db);
-      for (const id of chunk) {
-        const ref = doc(db, 'users', expectedUid, EXPENSES_COLLECTION, id);
-        batch.delete(ref);
-      }
-      batch.update(
-        doc(db, 'users', expectedUid, META_COLLECTION, RESTORE_OPERATION_DOC),
-        restoreFenceUpdatePayload(makeFence('rollback_delete_expenses')),
-      );
-      await batch.commit();
-    }
-
-    const expenseUpserts = snapshot.expenses.map((e) => ({
-      id: e.id,
-      categoryId: e.categoryId,
-      payload: {
-        ...restoredExpenseFields(e),
-        ...(e.deleted !== undefined ? { deleted: e.deleted } : {}),
-        ...(e.cloudId ? { cloudId: e.cloudId } : {}),
-        ...(e.categoryCloudId != null ? { categoryCloudId: e.categoryCloudId } : {}),
-        ...(e.receiptImagePath != null ? { receiptImagePath: e.receiptImagePath } : {}),
-      },
-    })).filter((e) => !matchesExpenseFields(storedExpenses.get(e.id), e.payload, true));
-    for (const chunk of chunkByCategory(expenseUpserts, RESTORE_BATCH_CHUNK_SIZE)) {
-      await faultHooks?.beforeIo?.('write', 'rollback-expenses');
-      await commitRestoredExpenses(
-        db,
-        expectedUid,
-        chunk,
-        {
-          merge: false,
-          patchBatch: (batch) =>
-            batch.update(
-              doc(db, 'users', expectedUid, META_COLLECTION, RESTORE_OPERATION_DOC),
-              restoreFenceUpdatePayload(makeFence('rollback_expenses')),
-            ),
+    await reconcileRestoreExpenses(
+      db, expectedUid, 'rollback',
+      snapshot.expenses.map(e => ({
+        id: e.id,
+        categoryId: e.categoryId,
+        payload: {
+          ...restoredExpenseFields(e),
+          ...(e.deleted !== undefined ? { deleted: e.deleted } : {}),
+          ...(e.cloudId ? { cloudId: e.cloudId } : {}),
+          ...(e.categoryCloudId != null ? { categoryCloudId: e.categoryCloudId } : {}),
+          ...(e.receiptImagePath != null ? { receiptImagePath: e.receiptImagePath } : {}),
         },
-      );
-    }
+      })),
+      operation.expenseCheckpoint, makeFence, faultHooks,
+    );
 
     if (snapshot.categoryBudgets) {
       await replaceBudgetCollection(expectedUid, snapshot.categoryBudgets, makeFence('rollback_budgets'));
@@ -1170,7 +1079,7 @@ export async function rollbackReplace(
     if (!claimed || rollbackCommitted) throw err;
     const errorMsg = err instanceof Error ? err.message : String(err);
     try {
-      await setRestoreOperation(expectedUid, {
+      await recordRestoreFailure(db, {
         ...operation,
         phase: 'FAILED_RECOVERABLE',
         updatedAt: nextOpUpdatedAt(),
@@ -1225,12 +1134,16 @@ async function replaceRecurringCollection(
   for (const t of section.templates) {
     await recurringRepository.restoreTemplate(uid, t, t.id, fence);
   }
-  await recurringRepository.restoreReceipts(uid, section.receipts, fence);
+  // During rollback the ledger is fenced, so both receipt operations can use
+  // one server view. Newly restored receipts always belong to the keep set.
+  const sealedReceipts = deleteExtraReceipts ? await recurringRepository.getAllReceipts(uid) : undefined;
+  await recurringRepository.restoreReceipts(uid, section.receipts, fence, sealedReceipts);
   if (deleteExtraReceipts) {
     await recurringRepository.deleteExtraReceipts(
       uid,
       new Set(section.receipts.map((r) => r.id)),
       fence,
+      sealedReceipts,
     );
   }
 }

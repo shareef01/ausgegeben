@@ -54,6 +54,13 @@ object ReplacePlanner {
         val totalReceipts: Int? = null,
     )
 
+    data class ExpenseCheckpoint(
+        val direction: String,
+        val stage: String,
+        val afterId: String? = null,
+        val nextBatch: Int? = null,
+    )
+
     data class RestoreOperationDoc(
         val operationId: String,
         val ownerUid: String,
@@ -68,6 +75,7 @@ object ReplacePlanner {
         val error: String? = null,
         val failedFromPhase: RestorePhase? = null,
         val initiatorPlatform: String = "android",
+        val expenseCheckpoint: ExpenseCheckpoint? = null,
     )
 
     internal const val CAPTURING_SNAPSHOT = "capturing_snapshot"
@@ -87,6 +95,10 @@ object ReplacePlanner {
         val failDuringVerification: Boolean = false,
         val failDuringRollback: Boolean = false,
         val beforeIo: (suspend (kind: String, checkpoint: String) -> Unit)? = null,
+        val beforeExpenseRead: (suspend (documents: Int) -> Unit)? = null,
+        val onExpenseRead: ((documents: Int) -> Unit)? = null,
+        val beforeExpenseCommit: (suspend (writes: Int, deletes: Int) -> Unit)? = null,
+        val afterExpenseCommit: (suspend (ExpenseCheckpoint) -> Unit)? = null,
     )
 
     data class ReplaceResult(
