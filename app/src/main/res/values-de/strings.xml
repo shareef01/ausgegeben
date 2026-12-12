@@ -147,7 +147,7 @@
     <string name="settings_replace_rollback_success">vorherige daten aus dem sicherheits-snapshot wiederhergestellt</string>
     <string name="settings_replace_rollback_failed">wiederherstellung der vorherigen daten fehlgeschlagen: %1$s</string>
     <string name="settings_replace_foreign_platform">Eine Ersetzung wurde auf %1$s gestartet. Bitte setze die Ersetzung auf diesem Gerät fort oder führe dort das Rollback durch.</string>
-    <string name="data_truncated_notice">zeige die neuesten 5.000 transaktionen — ältere einträge sind ausgeblendet</string>
+    <string name="data_truncated_notice">Diese Summen und Diagramme berücksichtigen bis zu 5.000 der neuesten Buchungen. Ältere Buchungen findest du unter „Erfassen“ im Zeitraum „Gesamt“.</string>
     <string name="settings_support">support kontaktieren</string>
     <string name="settings_no_email_app">keine e-mail-app gefunden</string>
     <string name="settings_choose_theme">design wählen</string>
