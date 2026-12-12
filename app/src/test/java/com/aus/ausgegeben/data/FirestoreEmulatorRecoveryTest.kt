@@ -930,9 +930,11 @@ class FirestoreEmulatorRecoveryTest {
         val replaced = repository.executeReplace(backupOf(backupExpense("rel-edited", "From backup", dayAgo)), uid)
         assertTrue("replace failed: ${replaced.exceptionOrNull()}", replaced.isSuccess)
         assertEquals(ReplacePlanner.RestorePhase.COMPLETED, replaced.getOrThrow().phase)
-        assertEquals("From backup", expenseRef("rel-edited").get(Source.SERVER).await().getString("note"))
+        val restored = expenseRef("rel-edited").get(Source.SERVER).await()
+        assertEquals("From backup", restored.getString("note"))
 
-        seedExpense("rel-edited", "Edited again", System.currentTimeMillis())
+        val editRevision = maxOf(System.currentTimeMillis(), restored.getLong("updatedAt")!! + 1)
+        seedExpense("rel-edited", "Edited again", editRevision)
         val longNote = "n".repeat(600)
         val merged = repository.restoreBackup(backupOf(backupExpense("rel-edited", longNote, dayAgo)), uid)
         assertTrue("merge restore failed: ${merged.exceptionOrNull()}", merged.isSuccess)

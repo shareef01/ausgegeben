@@ -58,14 +58,22 @@ try {
         name: 'pwa-audit-fixture',
         enforce: 'pre',
         transform(code, id) {
+          if (id.endsWith('/src/views/InsightsView.tsx')) {
+            return `${code}\nexport const pwaAuditRelease = ${JSON.stringify(release)};`;
+          }
           if (!id.endsWith('/src/main.tsx')) return;
           return `
             import { PwaUpdateBanner } from '@/components/PwaUpdateBanner';
-            import { beginCriticalOperation } from '@/services/staleBuild';
+            import { beginCriticalOperation, preloadChunks } from '@/services/staleBuild';
             import { trackQueuedWrite } from '@/services/queuedWrites';
+            const loadInsights = () => import('@/views/InsightsView');
             window.pwaAudit = {
               release: ${JSON.stringify(release)},
-              holdDraft() { window.pwaAudit.discardDraft = beginCriticalOperation(); },
+              holds: {},
+              hold(name) { window.pwaAudit.holds[name] = beginCriticalOperation(); },
+              releaseHold(name) { window.pwaAudit.holds[name](); },
+              warmLazyRoute: () => preloadChunks([loadInsights]),
+              readLazyRoute: async () => (await loadInsights()).pwaAuditRelease,
               holdWrite() {
                 trackQueuedWrite(new Promise((resolve) => { window.pwaAudit.acknowledgeWrite = resolve; }));
               },
@@ -95,8 +103,11 @@ try {
     await page.waitForFunction(() => navigator.serviceWorker.controller && window.pwaAudit?.release === 'A');
   }
 
-  await editingTab.evaluate(() => {
-    window.pwaAudit.holdDraft();
+  await editingTab.evaluate(async () => {
+    await window.pwaAudit.warmLazyRoute();
+    for (const purpose of ['draft', 'restore', 'rollback', 'account deletion']) {
+      window.pwaAudit.hold(purpose);
+    }
     window.pwaAudit.holdWrite();
     navigator.serviceWorker.addEventListener('controllerchange', () => {
       window.pwaAudit.newController = true;
@@ -119,11 +130,21 @@ try {
   assert.equal(await editingTab.evaluate(() => window.pwaAudit.release), 'A', 'The update reloaded the editing tab');
   await editingTab.getByText('update ready. finish any open draft', { exact: false }).waitFor();
   if (screenshots) await editingTab.locator('.pwa-update-banner').screenshot({ path: join(screenshots, 'update-waiting-for-work.png') });
-  await editingTab.evaluate(() => window.pwaAudit.discardDraft());
+  await context.setOffline(true);
+  assert.equal(await editingTab.evaluate(() => window.pwaAudit.readLazyRoute()), 'A',
+    'A deferred shell must still use its preloaded release A route after worker B activates');
+  await context.setOffline(false);
+  for (const purpose of ['draft', 'restore', 'rollback']) {
+    await editingTab.evaluate(name => window.pwaAudit.releaseHold(name), purpose);
+    assert.equal(await editingTab.evaluate(() => window.pwaAudit.release), 'A',
+      'An in-flight critical operation still holds the app shell');
+  }
+  await editingTab.evaluate(() => window.pwaAudit.releaseHold('account deletion'));
   assert.equal(await editingTab.evaluate(() => window.pwaAudit.release), 'A', 'The write is still pending');
   await editingTab.evaluate(() => window.pwaAudit.acknowledgeWrite());
   await editingTab.waitForFunction(() => window.pwaAudit?.release === 'B');
-  console.log('Both tabs updated. The editing tab held its document until the draft and queued write cleared.');
+  assert.equal(await editingTab.evaluate(() => window.pwaAudit.readLazyRoute()), 'B');
+  console.log('Both tabs updated after pending work cleared. The offline deferred shell loaded its own lazy route.');
 
   await context.setOffline(true);
   await editingTab.goto(`${origin}?audit=offline`);
