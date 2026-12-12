@@ -86,6 +86,38 @@ describe('backupReplace on real Firestore emulator with rules enforced', () => {
     expect(snapshot.expenses.every((row) => row.note === note)).toBe(true);
   });
 
+  it('ends a replace rejected by metadata preflight without changing ledger rows', async () => {
+    const db = enforcedFirestore();
+    const backup = createTestBackup({ numExpenses: 1 });
+    const category = backup.categories[0];
+    await setDoc(doc(db, 'users', TEST_UID, 'categories', category.id), { ...category, updatedAt: 1000 });
+    const original = doc(db, 'users', TEST_UID, 'expenses', 'untouched');
+    await setDoc(original, { ...backup.expenses[0], note: 'Keep this row', updatedAt: 1000 });
+    // Fixture provisioning only. Replace itself runs as the verified owner
+    // through the enforced harness.
+    await rulesEnv().withSecurityRulesDisabled(async (ctx) => {
+      const fixtureDb = ctx.firestore();
+      const batch = fixtureDb.batch();
+      const now = Date.now();
+      const note = '界'.repeat(1_500);
+      for (let i = 0; i < 220; i++) {
+        const id = `11111111-2222-4333-8444-${String(i).padStart(12, '0')}`;
+        batch.set(fixtureDb.doc(`users/${TEST_UID}/recurringTransactions/${id}`), {
+          amount: 1, categoryId: category.id, note, transactionType: 'expense',
+          frequency: 'monthly', interval: 1, startDate: '2026-01-01', endDate: null,
+          timeZone: 'UTC', enabled: false, nextIndex: 0, nextDate: '2026-01-01',
+          createdAt: now, updatedAt: now,
+        });
+      }
+      await batch.commit();
+    });
+
+    await expect(executeReplace(backup, TEST_UID)).rejects.toThrow('SNAPSHOT_TOO_LARGE');
+    expect((await getRestoreOperation(TEST_UID))?.phase).toBe('ROLLED_BACK');
+    expect((await getDoc(original)).data()?.note).toBe('Keep this row');
+    expect((await getDocs(collection(db, 'users', TEST_UID, 'restoreSnapshot'))).empty).toBe(true);
+  });
+
   function createTestBackup(params?: {
     numExpenses?: number;
     prefix?: string;
