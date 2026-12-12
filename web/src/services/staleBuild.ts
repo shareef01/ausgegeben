@@ -4,24 +4,15 @@ import { hasQueuedWrites, useQueuedWritesStore } from '@/services/queuedWrites';
 /**
  * Keeps a running tab working across a PWA update without dropping unsynced writes.
  *
- * The service worker is generated with `skipWaiting` + `clientsClaim` and
- * `cleanupOutdatedCaches`: when a deploy is picked up (any new tab or launch triggers the
- * check), the new worker takes over tabs that are already open and deletes the previous
- * build's precache. Those tabs are not reloaded, so they keep running the old code — and
- * the old build's lazily loaded screens (Add, Settings, Insights, Categories) no longer
- * exist in the cache or on Hosting, where an unknown path is rewritten to index.html.
- * Opening one of those screens then rejects with "Failed to fetch dynamically imported
- * module" (reproduced in web/qa/pwa-update-repro.mjs).
+ * A waiting service worker can take control of every open tab once a user accepts
+ * the update in any tab. Each tab checks its own writes and critical operations
+ * before reloading. See web/qa/pwa-update-repro.mjs for the cross-tab check.
  *
- * Before this guard that rejection reached the root error boundary, and its only exits
- * were reload buttons. With the default memory-only Firestore cache, writes made offline
- * live only in this tab until the server acknowledges them, so a reload lost them unless
- * the browser happened to honour the `beforeunload` prompt (installed PWAs and mobile
- * browsers often do not).
- *
- * Now: lazy screens are fetched once the shell is idle, so a later cache swap cannot
- * strand them; and if a chunk is gone anyway, the tab reloads into the new build only
- * once no write is waiting for the server.
+ * With the default memory-only Firestore cache, writes made offline live in this
+ * tab until the server acknowledges them. While a tab defers its reload, it
+ * keeps using the old code. Preloading lazy screens when the shell is idle lets
+ * it use them after the worker updates its precache. Chunk-load failures also
+ * use the guarded reload.
  */
 
 interface StaleBuildState {

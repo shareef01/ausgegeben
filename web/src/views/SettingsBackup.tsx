@@ -27,6 +27,11 @@ import { SettingsRow } from '@/components/SettingsRow';
 import { IconAlertTriangle, IconShield, IconUpload } from '@/components/Icons';
 import packageJson from '../../package.json';
 
+function isFirestoreAtCapacity(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error &&
+    error.code === 'resource-exhausted';
+}
+
 /**
  * Backup export, restore (merge) and Replace on the Settings screen: the state, the
  * handlers, and the three pieces of UI that SettingsView places at different spots on
@@ -166,7 +171,9 @@ export function useSettingsBackup() {
       );
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : '';
-      if (msg === 'AUTH_ACCOUNT_CHANGED') {
+      if (isFirestoreAtCapacity(err)) {
+        useToastStore.getState().show(t('settingsFirestoreAtCapacity'));
+      } else if (msg === 'AUTH_ACCOUNT_CHANGED') {
         useToastStore.getState().show(t('settingsRestoreAuthChanged'));
       } else if (msg.startsWith('CATEGORY_TYPE_CONFLICT')) {
         useToastStore.getState().show(t('settingsRestoreConflict'));
@@ -242,7 +249,9 @@ export function useSettingsBackup() {
       setPendingReplace(null);
       useToastStore.getState().show(t('settingsReplaceSuccess'));
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : t('backupErrorGeneric');
+      const msg = err instanceof Error && err.message === 'SNAPSHOT_TOO_LARGE'
+        ? t('settingsSnapshotTooLarge')
+        : isFirestoreAtCapacity(err) ? t('settingsFirestoreAtCapacity') : t('backupErrorGeneric');
       useToastStore.getState().show(t('settingsReplaceFailed', { error: msg }));
       setShowReplaceConfirm(false);
       setPendingReplace(null);
@@ -276,7 +285,7 @@ export function useSettingsBackup() {
       setUnresolvedOp(op);
       useToastStore.getState().show(t('settingsReplaceRollbackSuccess'));
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : t('backupErrorGeneric');
+      const msg = isFirestoreAtCapacity(err) ? t('settingsFirestoreAtCapacity') : t('backupErrorGeneric');
       useToastStore.getState().show(t('settingsReplaceRollbackFailed', { error: msg }));
       void getRestoreOperation(user.uid).then(setUnresolvedOp);
     } finally {

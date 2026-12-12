@@ -124,6 +124,9 @@
     <string name="settings_restore_conflict">Category conflict: conflicting transaction type</string>
     <string name="settings_restore_auth_changed">Authentication session changed. Restore aborted.</string>
     <string name="settings_restore_failed">Restore did not finish. Nothing was removed, and it is safe to try again.</string>
+    <string name="settings_replace_incomplete">Replacement did not finish. Check Settings for recovery options.</string>
+    <string name="settings_snapshot_too_large">The safety copy is too large. Replacement stopped before changing your records.</string>
+    <string name="settings_firestore_at_capacity">Cloud storage is temporarily at capacity. Wait before trying again.</string>
     <string name="settings_restore_category_busy">A category in this backup is still being deleted or changed. Try again in a moment.</string>
     <string name="settings_replace_backup">Replace current data with backup</string>
     <string name="settings_replace_backup_subtitle">Replace current data with a versioned JSON backup</string>

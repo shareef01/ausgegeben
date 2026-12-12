@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from '@/i18n';
 import { hasQueuedWrites } from '@/services/queuedWrites';
-import { hasCriticalOperations } from '@/services/staleBuild';
+import { hasCriticalOperations, requestReloadWhenSafe, useStaleBuildStore } from '@/services/staleBuild';
 import { useToastStore } from '@/services/toastStore';
 
 /**
@@ -11,6 +11,7 @@ import { useToastStore } from '@/services/toastStore';
  */
 export function PwaUpdateBanner() {
   const { t } = useTranslation();
+  const waitingForWork = useStaleBuildStore((s) => s.waitingForWrites);
   const [needRefresh, setNeedRefresh] = useState(false);
   const [dismissed, setDismissed] = useState(false);
   const updateSwRef = useRef<((reloadPage?: boolean) => Promise<void>) | null>(null);
@@ -25,6 +26,12 @@ export function PwaUpdateBanner() {
         if (cancelled) return;
         const updateSW = registerSW({
           immediate: false,
+          // A worker activated in another tab can take control of this one, and
+          // a new write can start between clicking Reload and activation.
+          onNeedReload() {
+            if (!cancelled) setNeedRefresh(false);
+            requestReloadWhenSafe();
+          },
           onNeedRefresh() {
             if (!cancelled) {
               setDismissed(false);
@@ -42,7 +49,7 @@ export function PwaUpdateBanner() {
     };
   }, []);
 
-  if (!needRefresh || dismissed) return null;
+  if (!waitingForWork && (!needRefresh || dismissed)) return null;
 
   const handleReload = () => {
     if (hasQueuedWrites() || hasCriticalOperations()) {
@@ -53,14 +60,16 @@ export function PwaUpdateBanner() {
     if (updateSW) {
       void updateSW(true);
     } else {
-      window.location.reload();
+      requestReloadWhenSafe();
     }
   };
 
   return (
     <div className="pwa-update-banner" role="status" aria-live="polite">
-      <p className="pwa-update-banner__text">{t('pwaUpdateAvailable')}</p>
-      <div className="pwa-update-banner__actions">
+      <p className="pwa-update-banner__text">
+        {t(waitingForWork ? 'pwaUpdateFinishing' : 'pwaUpdateAvailable')}
+      </p>
+      {!waitingForWork && <div className="pwa-update-banner__actions">
         <button
           type="button"
           className="pwa-update-banner__btn pwa-update-banner__btn--primary"
@@ -75,7 +84,7 @@ export function PwaUpdateBanner() {
         >
           {t('pwaUpdateLater')}
         </button>
-      </div>
+      </div>}
     </div>
   );
 }

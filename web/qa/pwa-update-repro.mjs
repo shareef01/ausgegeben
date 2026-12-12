@@ -1,97 +1,131 @@
 /**
- * Controlled reproduction: what a service-worker update does to a tab that is already open.
+ * Builds two PWA releases and exercises a cross-tab update in Chromium.
+ * Firebase is disabled. A build-only fixture mounts the real update banner and
+ * holds the same guards the app uses for drafts and queued Firestore writes.
  *
- *   node qa/pwa-update-repro.mjs
- *
- * Builds the app twice (Firebase unconfigured, two values of one env var, so the lazy chunks
- * get new hashes as in a real deploy), serves build A the way Firebase Hosting does (unknown
- * paths rewritten to index.html, nosniff), opens tab 1, "deploys" build B, opens tab 2 to
- * trigger the update check, then probes tab 1.
- *
- * Observed 2026-11-23 (Chromium): the new worker takes tab 1 over without reloading it
- * (skipWaiting + clientsClaim) and cleanupOutdatedCaches deletes build A's precache, so tab 1's
- * not-yet-loaded SettingsView chunk fails to import online and offline. That is the path
- * src/services/staleBuild.ts guards: warm the chunks early, and on a miss reload only once no
- * memory-only write is waiting for the server. Exit code 0 = the stranding reproduces AND a chunk warmed before the update survives it.
+ * Run from web/: node qa/pwa-update-repro.mjs
  */
-import http from 'node:http';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { execSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { extname, join, resolve, sep } from 'node:path';
 import { chromium } from 'playwright';
+import { build } from 'vite';
 
-const web = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const work = fs.mkdtempSync(path.join(os.tmpdir(), 'aus-pwa-'));
-const blank = { VITE_FIREBASE_API_KEY: '', VITE_FIREBASE_AUTH_DOMAIN: '', VITE_FIREBASE_PROJECT_ID: '', VITE_FIREBASE_APP_ID: '', VITE_FIREBASE_APP_CHECK_KEY: '' };
-for (const v of ['A', 'B']) {
-  execSync(`npx vite build --mode repro --outDir "${path.join(work, v)}" --emptyOutDir`, {
-    cwd: web, stdio: 'ignore', env: { ...process.env, ...blank, VITE_ERROR_REPORT_URL: `https://${v}.invalid` },
-  });
-}
+const work = await mkdtemp(join(tmpdir(), 'aus-pwa-'));
+const envKeys = [
+  'VITE_FIREBASE_API_KEY', 'VITE_FIREBASE_AUTH_DOMAIN', 'VITE_FIREBASE_PROJECT_ID',
+  'VITE_FIREBASE_APP_ID', 'VITE_FIREBASE_APP_CHECK_KEY', 'VITE_ERROR_REPORT_URL',
+];
+for (const key of envKeys) process.env[key] = '';
 
-let current = 'A';
-const types = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
-const server = http.createServer((req, res) => {
-  let file = path.join(work, current, decodeURIComponent(new URL(req.url, 'http://x').pathname));
-  if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(work, current, 'index.html');
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Cache-Control', 'no-cache');
-  res.setHeader('Content-Type', types[path.extname(file)] ?? 'application/octet-stream');
-  fs.createReadStream(file).pipe(res);
-});
-await new Promise((r) => server.listen(4391, '127.0.0.1', r));
-const origin = 'http://127.0.0.1:4391/';
-
-const browser = await chromium.launch(process.env.PW_CHROMIUM ? { executablePath: process.env.PW_CHROMIUM } : {});
-const ctx = await browser.newContext();
-const tab1 = await ctx.newPage();
-await tab1.goto(origin);
-await tab1.evaluate(() => navigator.serviceWorker.ready);
-await tab1.reload();
-await tab1.evaluate(() => {
-  window.__marker = 'tab-1-session';
-  window.__ctl = 0;
-  navigator.serviceWorker.addEventListener('controllerchange', () => { window.__ctl++; });
-});
-const chunk = fs.readdirSync(path.join(work, 'A', 'assets')).find((f) => f.startsWith('SettingsView-'));
-const cached = () => tab1.evaluate(async (n) => {
-  for (const k of await caches.keys()) for (const r of await (await caches.open(k)).keys()) if (r.url.includes(n)) return true;
-  return false;
-}, chunk);
-const warmChunk = fs.readdirSync(path.join(work, 'A', 'assets')).find((f) => f.startsWith('InsightsView-'));
-const tryImport = (name = chunk) => tab1.evaluate(async (u) => {
-  try { await import(u); return 'loaded'; } catch (e) { return `FAILED: ${String(e.message).slice(0, 100)}`; }
-}, `/assets/${name}`);
-
-const before = await cached();
-// What MainShell's idle preload does: evaluate a chunk while build A's precache is intact.
-const warmedBeforeDeploy = await tryImport(warmChunk);
-current = 'B';
-const tab2 = await ctx.newPage();
-await tab2.goto(origin);
-await tab1.waitForFunction(() => window.__ctl > 0, null, { timeout: 20000 }).catch(() => {});
-await tab1.waitForTimeout(1500);
-const result = {
-  chunk,
-  precachedBeforeDeploy: before,
-  controllerChanges: await tab1.evaluate(() => window.__ctl),
-  tab1Reloaded: (await tab1.evaluate(() => window.__marker)) !== 'tab-1-session',
-  precachedAfterUpdate: await cached(),
-  importOnline: await tryImport(),
-  warmedBeforeDeploy,
-  warmedImportAfterUpdate: await tryImport(warmChunk),
+let version = 'A';
+let browser;
+const screenshots = process.env.PWA_AUDIT_SHOTS_DIR;
+if (screenshots) await mkdir(screenshots, { recursive: true });
+const types = {
+  '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html',
+  '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.svg': 'image/svg+xml',
+  '.woff2': 'font/woff2', '.ico': 'image/x-icon',
 };
-await ctx.setOffline(true);
-result.importOffline = await tryImport();
-result.warmedImportOffline = await tryImport(warmChunk);
-console.log(JSON.stringify(result, null, 2));
-await browser.close();
-server.close();
-fs.rmSync(work, { recursive: true, force: true });
-const stranded = result.controllerChanges > 0 && !result.tab1Reloaded && result.importOnline.startsWith('FAILED');
-const warmSurvives = result.warmedImportAfterUpdate === 'loaded' && result.warmedImportOffline === 'loaded';
-console.log(stranded ? 'REPRODUCED: an open tab is taken over and its unloaded chunks are gone' : 'NOT reproduced');
-console.log(warmSurvives ? 'MITIGATION HOLDS: a chunk evaluated before the update still imports afterwards, offline too' : 'MITIGATION FAILED: a warmed chunk did not survive the update');
-process.exit(stranded && warmSurvives ? 0 : 1);
+const server = createServer(async (req, res) => {
+  const root = resolve(work, version);
+  const url = new URL(req.url, 'http://localhost');
+  const file = resolve(root, '.' + url.pathname);
+  const target = file === root ? join(root, 'index.html') : file;
+  try {
+    if (!target.startsWith(root + sep)) throw new Error('Unexpected request path');
+    const body = await readFile(target);
+    res.writeHead(200, {
+      'Content-Type': types[extname(target)] ?? 'application/octet-stream',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    res.end(body);
+  } catch {
+    res.writeHead(404).end();
+  }
+});
+
+try {
+  for (const release of ['A', 'B']) {
+    await build({
+      mode: 'pwa-audit',
+      logLevel: 'error',
+      build: { outDir: join(work, release) },
+      plugins: [{
+        name: 'pwa-audit-fixture',
+        enforce: 'pre',
+        transform(code, id) {
+          if (!id.endsWith('/src/main.tsx')) return;
+          return `
+            import { PwaUpdateBanner } from '@/components/PwaUpdateBanner';
+            import { beginCriticalOperation } from '@/services/staleBuild';
+            import { trackQueuedWrite } from '@/services/queuedWrites';
+            window.pwaAudit = {
+              release: ${JSON.stringify(release)},
+              holdDraft() { window.pwaAudit.discardDraft = beginCriticalOperation(); },
+              holdWrite() {
+                trackQueuedWrite(new Promise((resolve) => { window.pwaAudit.acknowledgeWrite = resolve; }));
+              },
+            };
+            ${code.replace('<App />', '<PwaUpdateBanner />')}
+          `;
+        },
+      }],
+    });
+  }
+
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  const origin = `http://127.0.0.1:${server.address().port}/`;
+  browser = await chromium.launch(process.env.PW_CHROMIUM
+    ? { executablePath: process.env.PW_CHROMIUM } : {});
+  const context = await browser.newContext();
+  const editingTab = await context.newPage();
+  const updatingTab = await context.newPage();
+
+  // Install A, then open both tabs under its worker.
+  await editingTab.goto(origin);
+  await editingTab.waitForFunction(async () => Boolean(await navigator.serviceWorker.getRegistration()), null, { timeout: 15_000 });
+  await editingTab.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
+  await editingTab.reload();
+  await updatingTab.goto(origin);
+  for (const page of [editingTab, updatingTab]) {
+    await page.waitForFunction(() => navigator.serviceWorker.controller && window.pwaAudit?.release === 'A');
+  }
+
+  await editingTab.evaluate(() => {
+    window.pwaAudit.holdDraft();
+    window.pwaAudit.holdWrite();
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      window.pwaAudit.newController = true;
+    });
+  });
+  version = 'B';
+  await editingTab.evaluate(async () => (await navigator.serviceWorker.ready).update().then(() => undefined));
+  const button = (page) => page.getByRole('button', { name: 'reload', exact: true });
+  await button(editingTab).waitFor();
+  await button(updatingTab).waitFor();
+  if (screenshots) await editingTab.locator('.pwa-update-banner').screenshot({ path: join(screenshots, 'update-available.png') });
+  await button(editingTab).click();
+  assert.equal(await editingTab.evaluate(() => window.pwaAudit.release), 'A');
+
+  // Accept in the other tab. The controller changes in both tabs, but the
+  // editing tab must hold its current document until both guards clear.
+  await button(updatingTab).click();
+  await updatingTab.waitForFunction(() => window.pwaAudit?.release === 'B');
+  await editingTab.waitForFunction(() => window.pwaAudit?.newController || window.pwaAudit?.release === 'B');
+  assert.equal(await editingTab.evaluate(() => window.pwaAudit.release), 'A', 'The update reloaded the editing tab');
+  await editingTab.getByText('update ready. finish any open draft', { exact: false }).waitFor();
+  if (screenshots) await editingTab.locator('.pwa-update-banner').screenshot({ path: join(screenshots, 'update-waiting-for-work.png') });
+  await editingTab.evaluate(() => window.pwaAudit.discardDraft());
+  assert.equal(await editingTab.evaluate(() => window.pwaAudit.release), 'A', 'The write is still pending');
+  await editingTab.evaluate(() => window.pwaAudit.acknowledgeWrite());
+  await editingTab.waitForFunction(() => window.pwaAudit?.release === 'B');
+  console.log('Both tabs updated. The editing tab held its document until the draft and queued write cleared.');
+} finally {
+  await browser?.close();
+  server.close();
+  await rm(work, { recursive: true, force: true });
+}
