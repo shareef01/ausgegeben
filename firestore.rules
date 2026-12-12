@@ -135,7 +135,7 @@ service cloud.firestore {
       return d.keys().hasOnly([
           'amount', 'dateMillis', 'categoryId', 'note', 'transactionType',
           'updatedAt', 'idempotencyKey', 'id',
-          'cloudId', 'categoryCloudId', 'receiptImagePath', 'deleted'
+          'cloudId', 'categoryCloudId', 'receiptImagePath', 'deleted', 'deleteFence'
         ])
         && validLegacyExpenseFields(d)
         && d.keys().hasAll(['amount', 'dateMillis', 'categoryId', 'note', 'transactionType'])
@@ -412,7 +412,7 @@ service cloud.firestore {
       return d.keys().hasOnly([
           'operationId', 'ownerUid', 'mode', 'backupFingerprint', 'phase',
           'createdAt', 'updatedAt', 'plannedCounts', 'progress', 'snapshotMeta',
-          'error', 'failedFromPhase', 'initiatorPlatform', 'expenseCheckpoint'
+          'error', 'failedFromPhase', 'initiatorPlatform', 'expenseCheckpoint', 'dismissed'
         ])
         && d.keys().hasAll(['operationId', 'ownerUid', 'mode', 'backupFingerprint', 'phase', 'createdAt', 'updatedAt'])
         && d.operationId is string && d.operationId.size() > 0 && d.operationId.size() <= 64
@@ -438,6 +438,7 @@ service cloud.firestore {
         && (!('progress' in d) || validRestoreProgress(d.progress))
         && (!('expenseCheckpoint' in d)
           || ('snapshotMeta' in d && validExpenseCheckpoint(d.expenseCheckpoint)))
+        && (!('dismissed' in d) || (d.dismissed == true && d.phase in ['COMPLETED', 'ROLLED_BACK']))
         && (!('snapshotMeta' in d) || (d.snapshotMeta is map && d.snapshotMeta.keys().hasOnly([
           'chunkCount', 'totalExpenses', 'totalCategories', 'receiptChunkCount', 'totalReceipts'
         ])));
@@ -519,6 +520,49 @@ service cloud.firestore {
       return !exists(opPath) || permitsRestoreMutation(opPath, get(opPath).data);
     }
 
+    function restoreExpenseWriter(userId) {
+      let opPath = /databases/$(database)/documents/users/$(userId)/meta/restoreOperation;
+      return exists(opPath) && liveRestoreWriter(get(opPath).data)
+        && mutatedWithActiveRestoreFence(opPath, get(opPath).data);
+    }
+
+    function expenseDeleteGeneration(userId) {
+      let opPath = /databases/$(database)/documents/users/$(userId)/meta/restoreOperation;
+      return exists(opPath) ? get(opPath).data.operationId + ':' + get(opPath).data.phase : '';
+    }
+
+    function validExpenseDeleteIntent(userId) {
+      let intent = request.resource.data.get('deleteFence', null);
+      return resource.data.get('deleted', false) != true
+        && request.resource.data.get('deleted', false) == true
+        && intent is map && intent.keys().hasOnly(['generation', 'revision'])
+        && intent.generation == expenseDeleteGeneration(userId)
+        // A separate required revision prevents an update from implicitly inheriting
+        // the newer revision when Firestore merges the client's field patch.
+        && intent.revision == resource.data.get('updatedAt', null)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deleted', 'deleteFence']);
+    }
+
+    function mayHardDeleteExpense(userId) {
+      // Old clients may have removed the terminal journal before rollout. Absence
+      // cannot distinguish their queued hard deletes from current user actions.
+      return restoreExpenseWriter(userId)
+        || (resource.data.get('deleted', false) == true && allowWriteDuringRestore(userId));
+    }
+
+    function validExpenseEdit(userId) {
+      return validExpense()
+        && (!('deleteFence' in request.resource.data)
+          || request.resource.data.deleteFence == resource.data.get('deleteFence', null))
+        && (request.resource.data.get('deleted', false) != true
+          || resource.data.get('deleted', false) == true || restoreExpenseWriter(userId))
+        && validExpenseMutation()
+        && monotonicallyIncreasingUpdatedAt()
+        && exists(/databases/$(database)/documents/users/$(userId)/categories/$(request.resource.data.categoryId))
+        && expenseCategoryAcceptsReferences(userId)
+        && expenseCategoryTypeMatches(userId);
+    }
+
     function restoreRollingBackFenced(userId) {
       let opPath = /databases/$(database)/documents/users/$(userId)/meta/restoreOperation;
       return exists(opPath)
@@ -550,12 +594,6 @@ service cloud.firestore {
         || (after.get('progress', {}).get('step', '') == 'capturing_snapshot'
           && (after.phase == 'PREPARING'
             || (after.phase == 'FAILED_RECOVERABLE' && after.get('failedFromPhase', '') == 'PREPARING')));
-    }
-
-    function restoreOperationCanDelete() {
-      // Lease expiry permits a recovery client to take over. Cleanup requires
-      // the operation to have reached a terminal state.
-      return resource.data.phase in ['COMPLETED', 'ROLLED_BACK'];
     }
 
     function deletionDoesNotChangeRestoreJournal(userId) {
@@ -754,6 +792,7 @@ service cloud.firestore {
           && allowWriteDuringRestore(userId)
           && isEmailVerified()
           && validExpense()
+          && !('deleteFence' in request.resource.data)
           && exists(/databases/$(database)/documents/users/$(userId)/categories/$(request.resource.data.categoryId))
           && expenseCategoryAcceptsReferences(userId)
           && expenseCategoryTypeMatches(userId);
@@ -761,14 +800,9 @@ service cloud.firestore {
           && accountAcceptsWrites(userId)
           && allowWriteDuringRestore(userId)
           && isEmailVerified()
-          && validExpense()
-          && validExpenseMutation()
-          && monotonicallyIncreasingUpdatedAt()
-          && exists(/databases/$(database)/documents/users/$(userId)/categories/$(request.resource.data.categoryId))
-          && expenseCategoryAcceptsReferences(userId)
-          && expenseCategoryTypeMatches(userId);
+          && (validExpenseDeleteIntent(userId) || validExpenseEdit(userId));
         allow delete: if canDeleteOwned(userId)
-          && (accountDeletionPending(userId) || allowWriteDuringRestore(userId));
+          && (accountDeletionPending(userId) || mayHardDeleteExpense(userId));
       }
 
       // Prefs require verification like other mutations — blocks unverified
@@ -839,8 +873,13 @@ service cloud.firestore {
           && preservesUnsealedCapture()
           && (resource.data.phase in ['COMPLETED', 'ROLLED_BACK']
               || request.resource.data.operationId == resource.data.operationId);
-        allow delete: if docId == 'restoreOperation' && canDeleteOwned(userId)
-          && (accountDeletionPending(userId) || restoreOperationCanDelete());
+        // Dismiss the terminal UI without throwing away the generation used by offline deletes.
+        allow update: if isOwner(userId) && docId == 'restoreOperation'
+          && isEmailVerified() && accountAcceptsWrites(userId)
+          && resource.data.phase in ['COMPLETED', 'ROLLED_BACK']
+          && request.resource.data.dismissed == true
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['dismissed']);
+        allow delete: if docId == 'restoreOperation' && isOwner(userId) && accountDeletionPending(userId);
       }
 
       match /restoreSnapshot/{chunkId} {

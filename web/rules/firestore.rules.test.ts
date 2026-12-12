@@ -1158,14 +1158,16 @@ describe('firestore.rules', () => {
       updatedAt: Date.now(),
     };
 
-    it('allows verified owner to create, update, and clean up a completed restore', async () => {
+    it('allows the owner to dismiss a completed restore while retaining its delete generation', async () => {
       const db = testEnv.authenticatedContext('alice', { email_verified: true }).firestore();
       const opRef = doc(db, 'users/alice/meta/restoreOperation');
       await assertSucceeds(setDoc(opRef, validOp));
       await assertSucceeds(getDoc(opRef));
       await assertSucceeds(updateDoc(opRef, { phase: 'SNAPSHOT_READY', updatedAt: Date.now() }));
       await assertSucceeds(updateDoc(opRef, { phase: 'COMPLETED', updatedAt: Date.now() }));
-      await assertSucceeds(deleteDoc(opRef));
+      await assertSucceeds(updateDoc(opRef, { dismissed: true }));
+      await assertFails(updateDoc(opRef, { dismissed: true, 'progress.fencingToken': 5 }));
+      await assertFails(deleteDoc(opRef));
     });
 
     it('rejects restoreOperation creation if unverified or wrong ownerUid', async () => {
@@ -1263,7 +1265,7 @@ describe('firestore.rules', () => {
         }
         await seedOp({ phase: 'ROLLED_BACK', progress });
         await assertSucceeds(deleteDoc(snapshot));
-        await assertSucceeds(deleteDoc(journal));
+        await assertFails(deleteDoc(journal));
       });
 
       it('keeps ordinary ledger mutations paused in every sealed, nonterminal phase after expiry', async () => {

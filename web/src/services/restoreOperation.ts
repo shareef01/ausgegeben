@@ -3,12 +3,12 @@
  * stops two tabs or devices from running the same Replace at once.
  */
 import {
-  deleteDoc,
   doc,
   getDoc,
   getDocFromServer,
   runTransaction,
   setDoc,
+  updateDoc,
   type Firestore,
 } from 'firebase/firestore';
 import { getFirebaseFirestore } from '@/services/firebase';
@@ -40,15 +40,11 @@ export async function setRestoreOperation(userId: string, op: RestoreOperationDo
   await setDoc(ref, op);
 }
 
-/**
- * Deletes the durable restore operation document.
- */
-export async function deleteRestoreOperation(userId: string): Promise<void> {
+/** Keeps the terminal generation in Firestore after the UI is dismissed. */
+export async function dismissRestoreJournal(userId: string): Promise<void> {
   const db = getFirebaseFirestore();
   if (!db) return;
-
-  const ref = doc(db, 'users', userId, META_COLLECTION, RESTORE_OPERATION_DOC);
-  await deleteDoc(ref);
+  await updateDoc(doc(db, 'users', userId, META_COLLECTION, RESTORE_OPERATION_DOC), { dismissed: true });
 }
 
 export const RECOVERY_LEASE_DURATION_MS = 60_000;

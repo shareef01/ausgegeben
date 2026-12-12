@@ -366,6 +366,25 @@ function isKnownOffline(): boolean {
   return typeof navigator !== 'undefined' && navigator.onLine === false;
 }
 
+async function readExpenseRestore(uid: string): Promise<DocumentData | undefined> {
+  if (!fs()) return undefined;
+  const ref = metaDoc(uid, RESTORE_OPERATION_DOC);
+  try {
+    return (await (isKnownOffline() ? getDocFromCache(ref) : getDoc(ref))).data();
+  } catch {
+    // A missing offline cache entry is provisional. Rules check the generation on replay.
+    return undefined;
+  }
+}
+
+function isActiveExpenseRestore(operation: DocumentData | undefined): boolean {
+  if (!operation || operation.phase === 'COMPLETED' || operation.phase === 'ROLLED_BACK') return false;
+  if (operation.snapshotMeta) return true;
+  if (!['PREPARING', 'SNAPSHOT_READY', 'APPLYING', 'VERIFYING', 'ROLLING_BACK'].includes(operation.phase)) return false;
+  const expiresAt = operation.progress?.leaseExpiresAt;
+  return !(typeof expiresAt === 'number' && expiresAt > 0 && expiresAt < Date.now());
+}
+
 /**
  * How long Save waits for the server to acknowledge a write before reporting it as
  * queued on this device instead. Online acknowledgements normally arrive well inside it.
@@ -406,7 +425,7 @@ async function deleteCategoryInto(userId: string, id: string, targetId?: string)
   try {
     let linked = await expenseDocsForCategory(userId, id);
     if (!targetId) {
-      if (linked.length > 0) throw new CategoryInUseError();
+      if (linked.some(row => row.data().deleted !== true)) throw new CategoryInUseError();
     } else {
       if (linked.length > 0) {
         if (targetId === UNCATEGORIZED_ID) await ensureUncategorizedCategory(userId);
@@ -543,7 +562,12 @@ export const expenseRepository = {
       try {
         // Never re-seed while deletion is pending. Retrying deletion is the
         // only safe exit from a potentially partial destructive operation.
-        if (await expenseRepository.isAccountDeletionPending()) {
+        // Cache the recovery generation before users start editing the ledger offline.
+        const [deletionPending] = await Promise.all([
+          expenseRepository.isAccountDeletionPending(userId),
+          readExpenseRestore(userId),
+        ]);
+        if (deletionPending) {
           console.warn('[ensureSeeded] skipped: account deletion incomplete');
           return;
         }
@@ -620,34 +644,7 @@ export const expenseRepository = {
 
   async isRestoreOperationActive(): Promise<boolean> {
     const userId = uid();
-    if (!userId || !fs()) return false;
-    try {
-      // Offline, a server read only waits out the SDK's connection timeout before
-      // falling back to the cache anyway. Rules independently enforce recovery fencing.
-      const ref = metaDoc(userId, RESTORE_OPERATION_DOC);
-      const snap = isKnownOffline() ? await getDocFromCache(ref) : await getDoc(ref);
-      if (!snap.exists()) return false;
-      const data = snap.data();
-      const phase = data?.phase;
-      if (data?.snapshotMeta && phase !== 'COMPLETED' && phase !== 'ROLLED_BACK') return true;
-      if (
-        phase !== 'PREPARING' &&
-        phase !== 'SNAPSHOT_READY' &&
-        phase !== 'APPLYING' &&
-        phase !== 'VERIFYING' &&
-        phase !== 'ROLLING_BACK'
-      ) {
-        return false;
-      }
-      const expiresAt = data?.progress?.leaseExpiresAt;
-      // Only an unsealed preparation can stop blocking as its lease expires.
-      if (typeof expiresAt === 'number' && expiresAt > 0 && expiresAt < Date.now()) {
-        return false;
-      }
-      return true;
-    } catch {
-      return false;
-    }
+    return !!userId && isActiveExpenseRestore(await readExpenseRestore(userId));
   },
 
   async markAccountDeletionPending(): Promise<void> {
@@ -790,13 +787,13 @@ export const expenseRepository = {
     const userId = uid(); if (!userId) return undefined;
     try {
       const snap = await getDocFromCache(expDoc(userId, id));
-      if (snap.exists()) return { ...snap.data(), id: snap.id } as Expense;
+      if (snap.exists()) return snap.data().deleted === true ? undefined : { ...snap.data(), id: snap.id } as Expense;
     } catch {
       // Not in cache, try default / server getDoc
     }
     try {
       const snap = await getDoc(expDoc(userId, id));
-      if (snap && snap.exists()) return { ...snap.data(), id: snap.id } as Expense;
+      if (snap.exists() && snap.data().deleted !== true) return { ...snap.data(), id: snap.id } as Expense;
     } catch {
       // Offline or network error
     }
@@ -1004,14 +1001,22 @@ export const expenseRepository = {
     const userId = uid(); if (!userId) return null;
     if (expectedUid != null && userId !== expectedUid) throw new Error('AUTH_ACCOUNT_CHANGED');
     requireVerifiedEmail();
-    if (await this.isRestoreOperationActive()) {
-      throw new Error('ACCOUNT_RESTORE_IN_PROGRESS');
-    }
-    const exp = await this.getExpenseById(id);
-    if (!exp) return null;
-    await settleOrQueue(deleteDoc(expDoc(userId, id)));
+    const operation = await readExpenseRestore(userId);
+    if (isActiveExpenseRestore(operation)) throw new Error('ACCOUNT_RESTORE_IN_PROGRESS');
+    const ref = expDoc(userId, id);
+    const snapshot = await (isKnownOffline() ? getDocFromCache(ref) : getDoc(ref));
+    const expense = snapshot.data();
+    if (!expense || expense.deleted === true) return null;
+    if (uid() !== userId) throw new Error('AUTH_ACCOUNT_CHANGED');
+    await settleOrQueue(updateDoc(ref, {
+      deleted: true,
+      deleteFence: {
+        generation: operation ? `${operation.operationId}:${operation.phase}` : '',
+        revision: expense.updatedAt ?? null,
+      },
+    }));
     emitDataChanged();
-    return exp;
+    return { ...expense, id } as Expense;
   },
 
   /**

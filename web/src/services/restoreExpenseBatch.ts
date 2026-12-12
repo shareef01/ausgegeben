@@ -80,9 +80,9 @@ export interface RestoredExpenseWrite {
 
 export function matchesRestoredExpense(stored: Record<string, unknown> | undefined, target: RestoredExpenseWrite, merge: boolean) {
   if (!stored || !Object.entries(target.payload).every(([key, value]) =>
-    (merge && key === 'deleted') || stored[key] === value)) return false;
+    (merge && (key === 'deleted' || key === 'deleteFence')) || stored[key] === value)) return false;
   return merge
-    ? !Object.hasOwn(stored, 'deleted')
+    ? !Object.hasOwn(stored, 'deleted') && !Object.hasOwn(stored, 'deleteFence')
     : Object.keys(stored).every(key => key === 'updatedAt' || Object.hasOwn(target.payload, key));
 }
 

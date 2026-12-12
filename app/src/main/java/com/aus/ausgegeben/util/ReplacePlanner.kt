@@ -76,6 +76,7 @@ object ReplacePlanner {
         val failedFromPhase: RestorePhase? = null,
         val initiatorPlatform: String = "android",
         val expenseCheckpoint: ExpenseCheckpoint? = null,
+        val dismissed: Boolean = false,
     )
 
     internal const val CAPTURING_SNAPSHOT = "capturing_snapshot"

@@ -9,6 +9,8 @@ import {
   getDoc,
   getDocFromServer,
   getDocsFromServer,
+  limit,
+  query,
   runTransaction,
   setDoc,
   writeBatch,
@@ -20,7 +22,7 @@ import type { Category, Expense, SyncedPreferences } from '@/models/types';
 import type { CategoryBudget } from '@/services/categoryBudgets';
 import type { RecurringTemplate } from '@/services/recurrence';
 import type { OccurrenceReceipt } from '@/services/recurringBackupSection';
-import { RESTORE_BATCH_CHUNK_SIZE } from '@/services/restoreLimits';
+import { SNAPSHOT_CLEANUP_PAGE_SIZE } from '@/services/restoreLimits';
 import { checkSnapshotPayload, packSnapshotChunks } from '@/services/snapshotChunks';
 import { RECOVERY_LEASE_DURATION_MS } from '@/services/restoreOperation';
 import type { SnapshotMeta } from '@/services/backupReplace';
@@ -136,6 +138,22 @@ export async function createSafetySnapshot(
   };
 }
 
+async function readSafetySnapshotMeta(userId: string): Promise<Record<string, unknown>> {
+  const db = getFirebaseFirestore();
+  if (!db) throw new Error('FIRESTORE_UNAVAILABLE');
+  const snapshot = await getDocFromServer(doc(db, 'users', userId, RESTORE_SNAPSHOT_COLLECTION, 'meta'));
+  if (!snapshot.exists()) throw new Error('SNAPSHOT_NOT_FOUND');
+  return snapshot.data();
+}
+
+/** A rollback with a committed done checkpoint needs only its final settings. */
+export async function readRollbackSettings(userId: string) {
+  const meta = await readSafetySnapshotMeta(userId);
+  const categoryBudgets = safety.budgets(meta);
+  safety.checkUniqueIds(categoryBudgets?.map(row => row.categoryId), 'meta.categoryBudgets');
+  return { operationId: safety.operationId(meta), preferences: safety.preferences(meta), categoryBudgets };
+}
+
 /**
  * Reads back the stored safety snapshot.
  */
@@ -151,15 +169,8 @@ export async function readSafetySnapshot(userId: string, expected?: SnapshotMeta
   const db = getFirebaseFirestore();
   if (!db) throw new Error('FIRESTORE_UNAVAILABLE');
 
-  const metaRef = doc(db, 'users', userId, RESTORE_SNAPSHOT_COLLECTION, 'meta');
-  const metaSnap = await getDocFromServer(metaRef);
-  if (!metaSnap.exists()) {
-    throw new Error('SNAPSHOT_NOT_FOUND');
-  }
-  // AUD-006: strict, count-checked reading. A malformed row must fail the rollback here — with
-  // the journal and the snapshot intact — instead of being defaulted or dropped and then
-  // written back as authoritative state.
-  const metaData = (metaSnap.data() ?? {}) as Record<string, unknown>;
+  // Validate every row and declared count before applying a fresh rollback.
+  const metaData = await readSafetySnapshotMeta(userId);
   const snapshotOperationId = safety.operationId(metaData);
   const snapshotChunkCount = safety.chunkCount(metaData, 'chunkCount');
   safety.requireCount(expected?.chunkCount ?? null, snapshotChunkCount, 'meta.chunkCount');
@@ -231,14 +242,13 @@ export async function deleteSafetySnapshot(userId: string): Promise<void> {
   const db = getFirebaseFirestore();
   if (!db) return;
 
-  const colRef = collection(db, 'users', userId, RESTORE_SNAPSHOT_COLLECTION);
-  const snap = await getDocsFromServer(colRef);
-  if (snap.empty) return;
-
-  for (let i = 0; i < snap.docs.length; i += RESTORE_BATCH_CHUNK_SIZE) {
-    const chunk = snap.docs.slice(i, i + RESTORE_BATCH_CHUNK_SIZE);
+  const page = query(collection(db, 'users', userId, RESTORE_SNAPSHOT_COLLECTION), limit(SNAPSHOT_CLEANUP_PAGE_SIZE));
+  for (;;) {
+    const snapshot = await getDocsFromServer(page);
+    if (snapshot.empty) return;
     const batch = writeBatch(db);
-    chunk.forEach((d) => batch.delete(d.ref));
+    for (const entry of snapshot.docs) batch.delete(entry.ref);
     await batch.commit();
+    if (snapshot.size < SNAPSHOT_CLEANUP_PAGE_SIZE) return;
   }
 }

@@ -69,7 +69,7 @@ export function useSettingsBackup() {
     let active = true;
     void getRestoreOperation(user.uid)
       .then((op) => {
-        if (active) setUnresolvedOp(op);
+        if (active) setUnresolvedOp(op?.dismissed ? null : op);
       })
       .catch(() => {
         if (active) setUnresolvedOp(null);
@@ -240,7 +240,7 @@ export function useSettingsBackup() {
         await executeReplace(pendingReplace.backup, pendingReplace.fileUid);
       }
       const op = await getRestoreOperation(pendingReplace.fileUid);
-      setUnresolvedOp(op);
+      setUnresolvedOp(op?.dismissed ? null : op);
       setShowReplaceConfirm(false);
       setPendingReplace(null);
       useToastStore.getState().show(t('settingsReplaceSuccess'));
@@ -252,7 +252,7 @@ export function useSettingsBackup() {
       setShowReplaceConfirm(false);
       setPendingReplace(null);
       if (user) {
-        void getRestoreOperation(user.uid).then(setUnresolvedOp);
+        void getRestoreOperation(user.uid).then(op => setUnresolvedOp(op?.dismissed ? null : op));
       }
     } finally {
       setReplacingBackup(false);
@@ -278,13 +278,13 @@ export function useSettingsBackup() {
     try {
       await rollbackReplace(unresolvedOp, user.uid);
       const op = await getRestoreOperation(user.uid);
-      setUnresolvedOp(op);
+      setUnresolvedOp(op?.dismissed ? null : op);
       useToastStore.getState().show(t(canCancelSnapshotCapture(unresolvedOp)
         ? 'settingsReplaceCancelSuccess' : 'settingsReplaceRollbackSuccess'));
     } catch (err: unknown) {
       const msg = isRestoreQuotaError(err) ? t('settingsFirestoreAtCapacity') : t('backupErrorGeneric');
       useToastStore.getState().show(t('settingsReplaceRollbackFailed', { error: msg }));
-      void getRestoreOperation(user.uid).then(setUnresolvedOp);
+      void getRestoreOperation(user.uid).then(op => setUnresolvedOp(op?.dismissed ? null : op));
     } finally {
       setReplacingBackup(false);
     }

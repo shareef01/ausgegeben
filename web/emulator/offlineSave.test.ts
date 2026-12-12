@@ -177,6 +177,6 @@ describe('saving with no connection (memory cache, the web default)', () => {
 
     await reconnectAndDrain();
     expect((await serverDoc(editedId)).data()?.note).toBe('edited offline');
-    expect((await serverDoc(deletedId)).exists()).toBe(false);
+    expect((await serverDoc(deletedId)).data()?.deleted).toBe(true);
   }, 60_000);
 });

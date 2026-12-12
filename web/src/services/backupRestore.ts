@@ -209,6 +209,7 @@ export async function restoreBackup(
           transactionType: e.transactionType,
           id: e.id,
           deleted: deleteField(),
+          deleteFence: deleteField(),
         },
       }));
       const current = await readStoredExpenses(db, expectedUid, proposed.map(row => row.id));

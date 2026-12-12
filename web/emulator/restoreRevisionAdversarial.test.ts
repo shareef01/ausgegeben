@@ -335,7 +335,9 @@ describe('restore expense revision reconciliation under enforced rules', () => {
       {
         faultHooks: {
           beforeRetry: async () => {
-            await deleteDoc(doc(enforcedFirestore(), 'users', TEST_UID, 'expenses', 'vanished'));
+            await rulesEnv().withSecurityRulesDisabled(async context => {
+              await deleteDoc(doc(context.firestore(), 'users', TEST_UID, 'expenses', 'vanished'));
+            });
           },
         },
       },

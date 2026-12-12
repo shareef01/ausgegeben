@@ -91,7 +91,7 @@ internal class SettingsBackupState {
      */
     suspend fun refreshUnresolvedOp(uid: String?) {
         runSuspendCatching { repository.getRestoreOperation(uid) }
-            .onSuccess { unresolvedOp = it }
+            .onSuccess { unresolvedOp = it?.takeUnless { operation -> operation.dismissed } }
             .onFailure { e ->
                 Log.w("SettingsBackup", "unfinished-restore check failed", e)
                 if (uid != unresolvedOpUid) unresolvedOp = null

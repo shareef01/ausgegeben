@@ -38,7 +38,7 @@ import type {
   BackupExpense,
 } from '@/services/backupFormat';
 import { RESTORE_BATCH_CHUNK_SIZE, SNAPSHOT_CHUNK_SIZE } from '@/services/restoreLimits';
-import { createSafetySnapshot, deleteSafetySnapshot, readSafetySnapshot } from '@/services/backupSnapshot';
+import { createSafetySnapshot, deleteSafetySnapshot, readRollbackSettings, readSafetySnapshot } from '@/services/backupSnapshot';
 import { reconcileRestoreExpenses } from '@/services/restoreExpenseCheckpoint';
 import {
   RECOVERY_LEASE_DURATION_MS,
@@ -48,7 +48,7 @@ import {
   canCancelSnapshotCapture,
   cancelSnapshotCapture,
   acquireRecoveryLease,
-  deleteRestoreOperation,
+  dismissRestoreJournal,
   getRestoreOperation,
   restoreFenceUpdatePayload,
   recordRestoreFailure,
@@ -110,7 +110,7 @@ export { createSafetySnapshot, deleteSafetySnapshot, readSafetySnapshot };
 export {
   RECOVERY_LEASE_DURATION_MS,
   acquireRecoveryLease,
-  deleteRestoreOperation,
+  dismissRestoreJournal,
   getRestoreOperation,
   setRestoreOperation,
   verifyAndRenewRecoveryLease,
@@ -176,6 +176,7 @@ export interface RestoreOperationDoc {
   progress?: RestoreJournalProgress;
   snapshotMeta?: SnapshotMeta;
   expenseCheckpoint?: ExpenseCheckpoint;
+  dismissed?: true;
   error?: string;
   failedFromPhase?: RestorePhase;
   initiatorPlatform?: 'web' | 'android';
@@ -692,7 +693,7 @@ export async function executeReplace(
     const expenseCheckpoint = await reconcileRestoreExpenses(
       db, expectedUid, 'replace',
       plan.expensesToUpsert.map(e => ({
-        id: e.id, categoryId: e.categoryId, payload: { ...restoredExpenseFields(e), deleted: deleteField() },
+        id: e.id, categoryId: e.categoryId, payload: { ...restoredExpenseFields(e), deleted: deleteField(), deleteFence: deleteField() },
       })),
       claimed.expenseCheckpoint, makeFence, faultHooks,
       needsCapture ? currentExpenses.map(e => e.id) : undefined,
@@ -907,9 +908,15 @@ export async function rollbackReplace(
       await cancelSnapshotCapture(db, operation);
       return;
     }
-    await faultHooks?.beforeIo?.('read', 'rollback-snapshot');
-    const snapshot = await readSafetySnapshot(expectedUid, operation.snapshotMeta);
-    if (snapshot.operationId !== operation.operationId) throw new Error('SNAPSHOT_OPERATION_MISMATCH');
+    if (operation.initiatorPlatform && operation.initiatorPlatform !== 'web') {
+      throw new Error('RESTORE_ORIGIN_PLATFORM_REQUIRED');
+    }
+    let snapshot: Awaited<ReturnType<typeof readSafetySnapshot>> | undefined;
+    if (operation.expenseCheckpoint?.direction !== 'rollback' || operation.expenseCheckpoint.stage !== 'done') {
+      await faultHooks?.beforeIo?.('read', 'rollback-snapshot');
+      snapshot = await readSafetySnapshot(expectedUid, operation.snapshotMeta);
+      if (snapshot.operationId !== operation.operationId) throw new Error('SNAPSHOT_OPERATION_MISMATCH');
+    }
 
     claimed = await acquireRecoveryLease(db, expectedUid, currentTabId, true, {
       phase: 'ROLLING_BACK', platform: 'web', fingerprint: operation.backupFingerprint,
@@ -923,130 +930,138 @@ export async function rollbackReplace(
       throw new Error('FAULT_INJECTED_DURING_ROLLBACK');
     }
 
-    // 2. Upsert snapshot categories with { merge: true } so live fields the failed
-    // replace never touched (deletionState, recurringTemplateCount, migration markers)
-    // survive the round trip; the snapshot does not capture them. Budgeted by document
-    // access, exactly like the apply step — a rollback that cannot commit leaves the
-    // account half-replaced (AUD-001).
-    await verifyAndRenewRecoveryLease(db, expectedUid, currentTabId, fencingToken);
-    for (const chunk of chunkByBudgetCheck(
-      snapshot.categories,
-      RESTORE_BATCH_CHUNK_SIZE,
-      undefined,
-      (c) => c.transactionType !== 'expense',
-    )) {
-      const batch = writeBatch(db);
-      for (const c of chunk) {
-        const ref = doc(db, 'users', expectedUid, CATEGORIES_COLLECTION, c.id);
-        batch.set(ref, {
-          name: c.name.trim().slice(0, 80),
-          iconName: c.iconName.slice(0, 63),
-          colorInt: c.colorInt | 0,
-          transactionType: c.transactionType,
-          sortOrder: Math.max(0, Math.trunc(c.sortOrder)),
-          updatedAt: Date.now(),
-          id: c.id,
-        }, { merge: true });
+    const expensesDone = operation.expenseCheckpoint?.direction === 'rollback' && operation.expenseCheckpoint.stage === 'done';
+    if (!expensesDone && !snapshot) throw new Error('RESTORE_CHECKPOINT_CHANGED');
+    if (!expensesDone && snapshot) {
+      // 2. Upsert snapshot categories with { merge: true } so live fields the failed
+      // replace never touched (deletionState, recurringTemplateCount, migration markers)
+      // survive the round trip; the snapshot does not capture them. Budgeted by document
+      // access, exactly like the apply step — a rollback that cannot commit leaves the
+      // account half-replaced (AUD-001).
+      await verifyAndRenewRecoveryLease(db, expectedUid, currentTabId, fencingToken);
+      for (const chunk of chunkByBudgetCheck(
+        snapshot.categories,
+        RESTORE_BATCH_CHUNK_SIZE,
+        undefined,
+        (c) => c.transactionType !== 'expense',
+      )) {
+        const batch = writeBatch(db);
+        for (const c of chunk) {
+          const ref = doc(db, 'users', expectedUid, CATEGORIES_COLLECTION, c.id);
+          batch.set(ref, {
+            name: c.name.trim().slice(0, 80),
+            iconName: c.iconName.slice(0, 63),
+            colorInt: c.colorInt | 0,
+            transactionType: c.transactionType,
+            sortOrder: Math.max(0, Math.trunc(c.sortOrder)),
+            updatedAt: Date.now(),
+            id: c.id,
+          }, { merge: true });
+        }
+        batch.update(
+          doc(db, 'users', expectedUid, META_COLLECTION, RESTORE_OPERATION_DOC),
+          restoreFenceUpdatePayload(makeFence('rollback_categories')),
+        );
+        await batch.commit();
       }
-      batch.update(
-        doc(db, 'users', expectedUid, META_COLLECTION, RESTORE_OPERATION_DOC),
-        restoreFenceUpdatePayload(makeFence('rollback_categories')),
-      );
-      await batch.commit();
-    }
 
-    // 2a. Restore recurring collections BEFORE deleting extra categories: a failed
-    // replace may have created categories with recurring templates attached, and the
-    // rules refuse to stage or delete a category whose recurringTemplateCount is
-    // non-zero. replaceRecurringCollection first deletes the extra templates
-    // (decrementing those counters), which unblocks 2b. Snapshot templates reference
-    // snapshot categories, restored in step 2.
-    if (snapshot.recurringTemplates) {
-      await replaceRecurringCollection(
-        expectedUid,
-        {
-          templates: snapshot.recurringTemplates,
-          receipts: snapshot.recurringReceipts ?? [],
-        },
-        makeFence('rollback_recurring'),
-        true,
-      );
-    }
-
-    // 2b. Delete extra categories that were NOT in the snapshot
-    await verifyAndRenewRecoveryLease(db, expectedUid, currentTabId, fencingToken);
-    const snapshotCategoryIds = new Set(snapshot.categories.map((c) => c.id));
-    const currentCatSnap = await getDocsFromServer(collection(db, 'users', expectedUid, CATEGORIES_COLLECTION));
-    const extraCategoryIds = currentCatSnap.docs
-      .filter((d) => !snapshotCategoryIds.has(d.id))
-      .map((d) => d.id);
-
-    // Stage deletionState: 'deleting' first, matching firestore.rules. The merged document
-    // keeps its stored transactionType, which is not known here, so every row is budgeted
-    // as if it needs the `existsAfter(categoryBudgets/{id})` access a non-expense category
-    // costs — the conservative reading (AUD-001).
-    for (const chunk of chunkByBudgetCheck(
-      extraCategoryIds,
-      RESTORE_BATCH_CHUNK_SIZE,
-      undefined,
-      () => true,
-    )) {
-      const batch = writeBatch(db);
-      for (const id of chunk) {
-        batch.set(
-          doc(db, 'users', expectedUid, CATEGORIES_COLLECTION, id),
-          { deletionState: 'deleting', updatedAt: Date.now() },
-          { merge: true },
+      // 2a. Restore recurring collections BEFORE deleting extra categories: a failed
+      // replace may have created categories with recurring templates attached, and the
+      // rules refuse to stage or delete a category whose recurringTemplateCount is
+      // non-zero. replaceRecurringCollection first deletes the extra templates
+      // (decrementing those counters), which unblocks 2b. Snapshot templates reference
+      // snapshot categories, restored in step 2.
+      if (snapshot.recurringTemplates) {
+        await replaceRecurringCollection(
+          expectedUid,
+          {
+            templates: snapshot.recurringTemplates,
+            receipts: snapshot.recurringReceipts ?? [],
+          },
+          makeFence('rollback_recurring'),
+          true,
         );
       }
-      batch.update(
-        doc(db, 'users', expectedUid, META_COLLECTION, RESTORE_OPERATION_DOC),
-        restoreFenceUpdatePayload(makeFence('rollback_stage_category_deletions')),
-      );
-      await batch.commit();
-    }
 
-    // Delete extra categories and any associated budgets. A category delete spends one
-    // `existsAfter(categoryBudgets/{id})` access per row (the budget delete costs none), so
-    // the same per-batch budget applies (AUD-001).
-    for (const chunk of chunkByBudgetCheck(
-      extraCategoryIds,
-      RESTORE_BATCH_CHUNK_SIZE,
-      undefined,
-      () => true,
-    )) {
-      const batch = writeBatch(db);
-      for (const id of chunk) {
-        batch.delete(doc(db, 'users', expectedUid, CATEGORY_BUDGETS_COLLECTION, id));
-        batch.delete(doc(db, 'users', expectedUid, CATEGORIES_COLLECTION, id));
+      // 2b. Delete extra categories that were NOT in the snapshot
+      await verifyAndRenewRecoveryLease(db, expectedUid, currentTabId, fencingToken);
+      const snapshotCategoryIds = new Set(snapshot.categories.map((c) => c.id));
+      const currentCatSnap = await getDocsFromServer(collection(db, 'users', expectedUid, CATEGORIES_COLLECTION));
+      const extraCategoryIds = currentCatSnap.docs
+        .filter((d) => !snapshotCategoryIds.has(d.id))
+        .map((d) => d.id);
+
+      // Stage deletionState: 'deleting' first, matching firestore.rules. The merged document
+      // keeps its stored transactionType, which is not known here, so every row is budgeted
+      // as if it needs the `existsAfter(categoryBudgets/{id})` access a non-expense category
+      // costs — the conservative reading (AUD-001).
+      for (const chunk of chunkByBudgetCheck(
+        extraCategoryIds,
+        RESTORE_BATCH_CHUNK_SIZE,
+        undefined,
+        () => true,
+      )) {
+        const batch = writeBatch(db);
+        for (const id of chunk) {
+          batch.set(
+            doc(db, 'users', expectedUid, CATEGORIES_COLLECTION, id),
+            { deletionState: 'deleting', updatedAt: Date.now() },
+            { merge: true },
+          );
+        }
+        batch.update(
+          doc(db, 'users', expectedUid, META_COLLECTION, RESTORE_OPERATION_DOC),
+          restoreFenceUpdatePayload(makeFence('rollback_stage_category_deletions')),
+        );
+        await batch.commit();
       }
-      batch.update(
-        doc(db, 'users', expectedUid, META_COLLECTION, RESTORE_OPERATION_DOC),
-        restoreFenceUpdatePayload(makeFence('rollback_delete_categories')),
+
+      // Delete extra categories and any associated budgets. A category delete spends one
+      // `existsAfter(categoryBudgets/{id})` access per row (the budget delete costs none), so
+      // the same per-batch budget applies (AUD-001).
+      for (const chunk of chunkByBudgetCheck(
+        extraCategoryIds,
+        RESTORE_BATCH_CHUNK_SIZE,
+        undefined,
+        () => true,
+      )) {
+        const batch = writeBatch(db);
+        for (const id of chunk) {
+          batch.delete(doc(db, 'users', expectedUid, CATEGORY_BUDGETS_COLLECTION, id));
+          batch.delete(doc(db, 'users', expectedUid, CATEGORIES_COLLECTION, id));
+        }
+        batch.update(
+          doc(db, 'users', expectedUid, META_COLLECTION, RESTORE_OPERATION_DOC),
+          restoreFenceUpdatePayload(makeFence('rollback_delete_categories')),
+        );
+        await batch.commit();
+      }
+
+      // A full overwrite removes fields added by Replace, including a stale idempotency key.
+      await verifyAndRenewRecoveryLease(db, expectedUid, currentTabId, fencingToken);
+      await reconcileRestoreExpenses(
+        db, expectedUid, 'rollback',
+        snapshot.expenses.map(e => ({
+          id: e.id,
+          categoryId: e.categoryId,
+          payload: {
+            ...restoredExpenseFields(e),
+            ...(e.deleted !== undefined ? { deleted: e.deleted } : {}),
+            ...(e.cloudId ? { cloudId: e.cloudId } : {}),
+            ...(e.categoryCloudId != null ? { categoryCloudId: e.categoryCloudId } : {}),
+            ...(e.receiptImagePath != null ? { receiptImagePath: e.receiptImagePath } : {}),
+          },
+        })),
+        operation.expenseCheckpoint, makeFence, faultHooks,
       );
-      await batch.commit();
+
     }
 
-    // A full overwrite removes fields added by Replace, including a stale idempotency key.
-    await verifyAndRenewRecoveryLease(db, expectedUid, currentTabId, fencingToken);
-    await reconcileRestoreExpenses(
-      db, expectedUid, 'rollback',
-      snapshot.expenses.map(e => ({
-        id: e.id,
-        categoryId: e.categoryId,
-        payload: {
-          ...restoredExpenseFields(e),
-          ...(e.deleted !== undefined ? { deleted: e.deleted } : {}),
-          ...(e.cloudId ? { cloudId: e.cloudId } : {}),
-          ...(e.categoryCloudId != null ? { categoryCloudId: e.categoryCloudId } : {}),
-          ...(e.receiptImagePath != null ? { receiptImagePath: e.receiptImagePath } : {}),
-        },
-      })),
-      operation.expenseCheckpoint, makeFence, faultHooks,
-    );
-
-    if (snapshot.categoryBudgets) {
-      await replaceBudgetCollection(expectedUid, snapshot.categoryBudgets, makeFence('rollback_budgets'));
+    if (!snapshot) await faultHooks?.beforeIo?.('read', 'rollback-snapshot-metadata');
+    const settings = snapshot ?? await readRollbackSettings(expectedUid);
+    if (settings.operationId !== operation.operationId) throw new Error('SNAPSHOT_OPERATION_MISMATCH');
+    if (settings.categoryBudgets) {
+      await replaceBudgetCollection(expectedUid, settings.categoryBudgets, makeFence('rollback_budgets'));
     }
 
     // Restore the preference document and advance the journal atomically.
@@ -1064,7 +1079,7 @@ export async function rollbackReplace(
         leaseExpiresAt: Date.now() + RECOVERY_LEASE_DURATION_MS,
         fencingToken,
       },
-    }, snapshot.preferences);
+    }, settings.preferences);
     rollbackCommitted = true;
     if (restoredPrefs) usePreferencesStore.getState().applySyncedPreferences(restoredPrefs);
 
@@ -1102,11 +1117,11 @@ export async function rollbackReplace(
 }
 
 /**
- * Dismisses a terminal operation (COMPLETED or ROLLED_BACK) and cleans up the journal.
+ * Dismisses a terminal operation and removes any remaining safety snapshot.
  */
 export async function dismissCompletedOperation(userId: string): Promise<void> {
   await deleteSafetySnapshot(userId);
-  await deleteRestoreOperation(userId);
+  await dismissRestoreJournal(userId);
 }
 
 async function replaceBudgetCollection(uid: string, budgets: CategoryBudget[], fence: RestoreFence) {

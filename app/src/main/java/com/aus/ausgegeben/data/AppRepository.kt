@@ -293,7 +293,13 @@ class AppRepository @Inject constructor(
             // half-deleted account up as a working fresh one. The account is therefore
             // unusable — no categories, so nothing can be recorded — until the user either
             // retries deletion successfully.
-            if (isAccountDeletionPending()) {
+            // Cache the recovery generation before users start editing the ledger offline.
+            val deletionPending = coroutineScope {
+                val marker = async { isAccountDeletionPending() }
+                readExpenseRestore(u)
+                marker.await()
+            }
+            if (deletionPending) {
                 Log.w(TAG, "ensureSeeded skipped: account deletion incomplete")
                 return
             }
@@ -900,27 +906,24 @@ class AppRepository @Inject constructor(
             submit()
         }
 
-    private suspend fun isRestoreOperationActive(u: String): Boolean {
-        return try {
-            val snap = restoreOpDoc(u).get().await()
-            if (!snap.exists()) return false
-            val phaseStr = snap.getString("phase") ?: return false
-            if (snap.get("snapshotMeta") != null && phaseStr != "COMPLETED" && phaseStr != "ROLLED_BACK") return true
-            val active = phaseStr == ReplacePlanner.RestorePhase.PREPARING.name ||
-                phaseStr == ReplacePlanner.RestorePhase.SNAPSHOT_READY.name ||
-                phaseStr == ReplacePlanner.RestorePhase.APPLYING.name ||
-                phaseStr == ReplacePlanner.RestorePhase.VERIFYING.name ||
-                phaseStr == ReplacePlanner.RestorePhase.ROLLING_BACK.name
-            if (!active) return false
-            val progress = snap.get("progress") as? Map<*, *>
-            val expiresAt = (progress?.get("leaseExpiresAt") as? Number)?.toLong() ?: 0L
-            if (expiresAt > 0L && expiresAt < System.currentTimeMillis()) return false
-            true
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            false
-        }
+    private suspend fun readExpenseRestore(uid: String): DocumentSnapshot? = try {
+        restoreOpDoc(uid).get().await()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null // A missing offline cache entry is provisional until the Rules check replay.
+    }
+
+    private suspend fun isRestoreOperationActive(uid: String): Boolean =
+        isActiveExpenseRestore(readExpenseRestore(uid))
+
+    private fun isActiveExpenseRestore(snapshot: DocumentSnapshot?): Boolean {
+        val phase = snapshot?.getString("phase") ?: return false
+        if (phase == "COMPLETED" || phase == "ROLLED_BACK") return false
+        if (snapshot.get("snapshotMeta") != null) return true
+        if (phase !in listOf("PREPARING", "SNAPSHOT_READY", "APPLYING", "VERIFYING", "ROLLING_BACK")) return false
+        val expiresAt = snapshot.getLong("progress.leaseExpiresAt") ?: 0L
+        return expiresAt <= 0L || expiresAt >= System.currentTimeMillis()
     }
 
     private suspend fun insertExpenseScoped(expense: Expense, idempotencyKey: String?, expectedUid: String?): Result<String> = runSuspendCatching {
@@ -1022,23 +1025,29 @@ class AppRepository @Inject constructor(
         }
     }
 
-    override suspend fun deleteExpense(expense: Expense): Result<Unit> = runSuspendCatching {
-        val u = uid() ?: throw IllegalStateException("Not signed in")
-        requireVerifiedEmail()
-        if (isRestoreOperationActive(u)) {
-            throw IllegalStateException("ACCOUNT_RESTORE_IN_PROGRESS")
-        }
-        submitExpenseWrite(u) { expDoc(u, expense.id).delete() }.awaitOrQueue()
-    }
+    override suspend fun deleteExpense(expense: Expense): Result<Unit> = deleteExpenseScoped(expense.id, null)
 
-    override suspend fun deleteRecordExpense(expense: Expense, expectedUid: String): Result<Unit> = runSuspendCatching {
-        val u = uid() ?: throw IllegalStateException("Not signed in")
-        check(u == expectedUid) { "AUTH_ACCOUNT_CHANGED" }
+    override suspend fun deleteRecordExpense(expense: Expense, expectedUid: String): Result<Unit> =
+        deleteExpenseScoped(expense.id, expectedUid)
+
+    private suspend fun deleteExpenseScoped(id: String, expectedUid: String?): Result<Unit> = runSuspendCatching {
+        val uid = uid() ?: throw IllegalStateException("Not signed in")
+        check(expectedUid == null || uid == expectedUid) { "AUTH_ACCOUNT_CHANGED" }
         requireVerifiedEmail()
-        if (isRestoreOperationActive(u)) {
-            throw IllegalStateException("ACCOUNT_RESTORE_IN_PROGRESS")
-        }
-        submitExpenseWrite(u) { expDoc(u, expense.id).delete() }.awaitOrQueue()
+        val operation = readExpenseRestore(uid)
+        check(!isActiveExpenseRestore(operation)) { "ACCOUNT_RESTORE_IN_PROGRESS" }
+        val ref = expDoc(uid, id)
+        val snapshot = ref.get().await()
+        if (!snapshot.exists() || snapshot.getBoolean("deleted") == true) return@runSuspendCatching
+        val generation = if (operation?.exists() == true) {
+            "${operation.getString("operationId")}:${operation.getString("phase")}"
+        } else ""
+        submitExpenseWrite(uid) {
+            ref.update(mapOf(
+                "deleted" to true,
+                "deleteFence" to mapOf("generation" to generation, "revision" to snapshot.get("updatedAt")),
+            ))
+        }.awaitOrQueue()
     }
 
     override suspend fun duplicateRecordExpense(expense: Expense, expectedUid: String): Result<Unit> =
@@ -1444,7 +1453,7 @@ class AppRepository @Inject constructor(
         try {
             var linked = expenseDocsForCategory(u, fromCategoryId)
             if (toCategoryId == null) {
-                if (linked.isNotEmpty()) throw CategoryInUseException()
+                if (linked.any { it.getBoolean("deleted") != true }) throw CategoryInUseException()
             } else {
                 if (linked.isNotEmpty()) {
                     if (toCategoryId == UNCATEGORIZED_ID) ensureUncategorizedCategory(u)

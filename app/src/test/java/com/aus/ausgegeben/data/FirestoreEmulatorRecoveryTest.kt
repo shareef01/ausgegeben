@@ -792,11 +792,13 @@ class FirestoreEmulatorRecoveryTest {
         val editedId = repository.insertExpense(expense("Before offline edit"), null).getOrThrow()
         val deletedId = repository.insertExpense(expense("Before offline delete"), null).getOrThrow()
         val editedRef = expenseRef(editedId)
-        // The test cache eagerly evicts unobserved documents. Keep the edited row
-        // observed as the Records screen does while an existing row is open.
+        val deletedRef = expenseRef(deletedId)
+        // As on the Records screen, keep both rows observed in the eager test cache.
         val editListener = editedRef.addSnapshotListener { _, _ -> }
+        val deleteListener = deletedRef.addSnapshotListener { _, _ -> }
         try {
             editedRef.get(Source.SERVER).await()
+            deletedRef.get(Source.SERVER).await()
             db.disableNetwork().await()
             try {
                 assertTrue(editedRef.get(Source.CACHE).await().exists())
@@ -814,9 +816,11 @@ class FirestoreEmulatorRecoveryTest {
             val headers = mapOf("Authorization" to "Bearer $userAToken")
             val editedDoc = JSONObject(httpOkOrThrow("GET", expenseUrl(editedId), headers = headers))
             assertEquals("Offline edit", fieldString(editedDoc, "note"))
-            assertEquals(404, http("GET", expenseUrl(deletedId), headers = headers).first)
+            val deletedDoc = JSONObject(httpOkOrThrow("GET", expenseUrl(deletedId), headers = headers))
+            assertTrue(deletedDoc.getJSONObject("fields").getJSONObject("deleted").getBoolean("booleanValue"))
         } finally {
             editListener.remove()
+            deleteListener.remove()
         }
 
         // Production sign-out path: Auth.signOut → clearAccountLocalState → journal gone.
@@ -995,7 +999,15 @@ class FirestoreEmulatorRecoveryTest {
             (interveningEdit.exceptionOrNull() as? FirebaseFirestoreException)?.code,
         )
         op = repository.getRestoreOperation(uid)
-        val rolledBack = repository.rollbackReplace(op!!, uid)
+        val interruptedRollback = repository.rollbackReplace(op!!, uid, ReplacePlanner.ReplaceFaultHooks(
+            beforeIo = { _, step -> check(step != "complete-rollback") { "TEST_TERMINAL_ROLLBACK_INTERRUPTION" } },
+        ))
+        assertEquals("TEST_TERMINAL_ROLLBACK_INTERRUPTION", interruptedRollback.exceptionOrNull()?.message)
+        val checkpointed = checkNotNull(repository.getRestoreOperation(uid))
+        assertEquals(ReplacePlanner.ExpenseCheckpoint(direction = "rollback", stage = "done"), checkpointed.expenseCheckpoint)
+        val rolledBack = repository.rollbackReplace(checkpointed, uid, ReplacePlanner.ReplaceFaultHooks(
+            beforeIo = { _, step -> check(step != "rollback-snapshot") { "Unexpected full snapshot read" } },
+        ))
         assertTrue("rollback failed: ${rolledBack.exceptionOrNull()}", rolledBack.isSuccess)
         val restoredPrefs = prefRef.get(Source.SERVER).await()
         assertEquals("EUR", restoredPrefs.getString("currency"))
@@ -1110,6 +1122,62 @@ class FirestoreEmulatorRecoveryTest {
         assertEquals("Original", expenseRef("rel-future").get(Source.SERVER).await().getString("note"))
     }
 
+    private suspend fun runWebContender(stage: String) {
+        val cwd = java.io.File(checkNotNull(System.getProperty("user.dir")))
+        val web = java.io.File(if (java.io.File(cwd, "web").isDirectory) cwd else cwd.parentFile, "web")
+        val runner = java.io.File(web, "node_modules/vitest/vitest.mjs")
+        check(runner.isFile) { "Install the web test dependencies before running cross-client recovery" }
+        val token = checkNotNull(firebaseAuth.currentUser!!.getIdToken(false).await().token)
+        val output = kotlin.io.path.createTempFile("ausgegeben-web-contention", ".log").toFile()
+        val process = ProcessBuilder(
+            "node", runner.absolutePath, "run", "--pool=threads", "--config", "vitest.emulator.config.ts",
+            "emulator/recoveryContention.test.ts",
+        ).directory(web).redirectErrorStream(true).redirectOutput(output).apply {
+            environment()["RECOVERY_CONTENTION_STAGE"] = stage
+            environment()["RECOVERY_CONTENTION_UID"] = uid
+            environment()["RECOVERY_CONTENTION_TOKEN"] = token
+        }.start()
+        try {
+            check(process.waitFor(35, java.util.concurrent.TimeUnit.SECONDS) && process.exitValue() == 0) {
+                "Web recovery contention test failed ($stage): ${output.readText()}"
+            }
+        } finally {
+            if (process.isAlive) {
+                process.destroyForcibly()
+                process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)
+            }
+            output.delete()
+        }
+    }
+
+    @Test
+    fun rel12_androidAndWebCannotClaimEachOthersLiveRecovery() = runRecoveryTest {
+        val backup = backupOf(backupExpense("shared-row", "Shared account"))
+        val replaced = repository.executeReplace(backup, uid, ReplacePlanner.ReplaceFaultHooks(
+            beforeIo = { _, step -> if (step == "capture-ledger") runWebContender("android-holds") },
+        ))
+        assertTrue("Android recovery failed: ${replaced.exceptionOrNull()}", replaced.isSuccess)
+        val terminal = checkNotNull(repository.getRestoreOperation(uid))
+        assertEquals(ReplacePlanner.RestorePhase.COMPLETED, terminal.phase)
+        val original = checkNotNull(expenseRef("shared-row").get(Source.SERVER).await().getLong("updatedAt"))
+        val expense = Expense(id = "shared-row", amount = 5.0, dateMillis = 1_700_000_000_000, categoryId = categoryId, note = "Shared account")
+        assertTrue(repository.deleteRecordExpense(expense, uid).isSuccess)
+        val deleted = expenseRef(expense.id).get(Source.SERVER).await()
+        assertEquals(true, deleted.getBoolean("deleted"))
+        assertEquals("${terminal.operationId}:COMPLETED", deleted.getString("deleteFence.generation"))
+        assertEquals(original, deleted.getLong("deleteFence.revision"))
+        assertEquals(original, deleted.getLong("updatedAt"))
+
+        runWebContender("web-holds")
+        val web = checkNotNull(repository.getRestoreOperation(uid))
+        assertEquals("web", web.initiatorPlatform)
+        assertEquals(ReplacePlanner.RestorePhase.PREPARING, web.phase)
+        assertTrue(web.operationId != terminal.operationId)
+        val refused = repository.executeReplace(backup, uid)
+        assertTrue(refused.exceptionOrNull()?.message.orEmpty().contains("CONCURRENT_OPERATION_LEASE_ACTIVE"))
+        assertEquals(web, repository.getRestoreOperation(uid))
+    }
+
     // ---- rel11: recurring receipt identity + quarantine ---------------------------------
 
     private fun recurringTemplate(id: String) = com.aus.ausgegeben.data.entity.RecurringTemplate(
@@ -1178,7 +1246,10 @@ class FirestoreEmulatorRecoveryTest {
             assertTrue("a proven receipt raises no issue", recurringRepo.getRecurringIssues(uid).isEmpty())
 
             // (2) valid receipt + missing expense: ledger history preserved, no resurrection.
-            recUser.collection("expenses").document(canonicalA).delete().await()
+            val removedA = recUser.collection("expenses").document(canonicalA)
+            val revisionA = removedA.get(Source.SERVER).await().get("updatedAt")
+            removedA.update(mapOf("deleted" to true, "deleteFence" to mapOf("generation" to "", "revision" to revisionA))).await()
+            removedA.delete().await()
             recRewind(tplA)
             recurringRepo.reconcile(uid, now)
             recurringRepo.reconcile(uid, now)
@@ -1243,7 +1314,10 @@ class FirestoreEmulatorRecoveryTest {
 
             // (3b) clean up so later steps start from a known state: remove the wrong-key row we
             // planted so template C becomes an ordinary pending occurrence again.
-            recUser.collection("expenses").document(expenseDocumentId(keyC)).delete().await()
+            val removedC = recUser.collection("expenses").document(expenseDocumentId(keyC))
+            val expenseRevisionC = removedC.get(Source.SERVER).await().get("updatedAt")
+            removedC.update(mapOf("deleted" to true, "deleteFence" to mapOf("generation" to "", "revision" to expenseRevisionC))).await()
+            removedC.delete().await()
 
             // (4) invalid receipt: quarantined, no write, cursor unchanged.
             val tplD = "44444444-4444-4444-8444-444444444444"
