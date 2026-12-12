@@ -739,11 +739,8 @@ internal class BackupRestoreRepository(
             val snap = tx.get(opRef)
             check(snap.getString("progress.leaseHolder") == holderId) { "LEASE_LOST" }
             check(snap.getLong("progress.fencingToken") == fencingToken) { "FENCING_TOKEN_MISMATCH" }
-            val now = System.currentTimeMillis()
-            tx.update(opRef, mapOf(
-                "progress.leaseExpiresAt" to (now + 60_000L),
-                "updatedAt" to maxOf(now, (snap.getLong("updatedAt") ?: 0L) + 1L),
-            ))
+            // Lease heartbeats must not advance the revision used to fence financial batches.
+            tx.update(opRef, "progress.leaseExpiresAt", System.currentTimeMillis() + 60_000L)
         }.await()
     }
 

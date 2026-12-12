@@ -185,10 +185,7 @@ export async function verifyAndRenewRecoveryLease(
     if (data.progress.fencingToken !== fencingToken) {
       throw new Error('FENCING_TOKEN_MISMATCH');
     }
-    const now = Date.now();
-    tx.update(ref, {
-      'progress.leaseExpiresAt': now + RECOVERY_LEASE_DURATION_MS,
-      updatedAt: Math.max(now, data.updatedAt + 1),
-    });
+    // Lease heartbeats must not advance the revision used to fence financial batches.
+    tx.update(ref, { 'progress.leaseExpiresAt': Date.now() + RECOVERY_LEASE_DURATION_MS });
   });
 }
