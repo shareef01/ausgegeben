@@ -614,7 +614,7 @@ internal class BackupRestoreRepository(
             transaction.set(
                 operationRef,
                 restoreOperationPayload(terminal.copy(
-                    updatedAt = now,
+                    updatedAt = maxOf(now, (current.getLong("updatedAt") ?: 0L) + 1L, terminal.updatedAt),
                     progress = terminal.progress?.copy(leaseExpiresAt = now + 60_000L),
                 )),
             )
@@ -1573,7 +1573,7 @@ internal class BackupRestoreRepository(
                     expectedUid,
                     failed.copy(
                         phase = ReplacePlanner.RestorePhase.FAILED_RECOVERABLE,
-                        updatedAt = System.currentTimeMillis(),
+                        updatedAt = nextOpUpdatedAt(),
                         error = if ((e as? FirebaseFirestoreException)?.code == FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED)
                             ReplacePlanner.RECOVERY_QUOTA_ERROR else "Rollback failed: $errorMsg".take(500),
                         failedFromPhase = ReplacePlanner.RestorePhase.ROLLING_BACK,

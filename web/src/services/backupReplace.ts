@@ -90,7 +90,7 @@ async function finishRestore(
     }
     transaction.set(operationRef, {
       ...terminal,
-      updatedAt: now,
+      updatedAt: Math.max(now, current.updatedAt + 1, terminal.updatedAt),
       progress: { ...terminal.progress, leaseExpiresAt: now + RECOVERY_LEASE_DURATION_MS },
     });
     return restored;
