@@ -107,6 +107,22 @@ try {
       await page.reload();
       await firstRow.waitFor();
       const warmStartupMs = ms(start);
+      const monthBudget = page.locator('.budget-bar__spent');
+      const currentMonthRowCount = Math.ceil(n / 24);
+      const expectedMonthTotal = Array.from({ length: currentMonthRowCount }, (_, index) => 1 + (index * 24) % 100)
+        .reduce((sum, amount) => sum + amount, 0);
+      const euroAmount = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'EUR' });
+      const budgetBeforeFilter = await monthBudget.innerText();
+      assert(budgetBeforeFilter.includes(euroAmount.format(expectedMonthTotal)));
+      const search = page.getByRole('searchbox');
+      const filtersSubscriptions = await page.evaluate(() => window.historyFixtureStats.expenseSubscriptions);
+      await search.fill('no matching transaction');
+      await firstRow.waitFor({ state: 'hidden' });
+      assert.equal(await monthBudget.innerText(), budgetBeforeFilter, 'Record filters changed the monthly budget');
+      assert.equal(await page.evaluate(() => window.historyFixtureStats.expenseSubscriptions),
+        filtersSubscriptions, 'Record filters started a second monthly subscription');
+      await search.fill('');
+      await firstRow.waitFor();
       const heapMonthKiB = await heap();
       const period = (name) => page.getByRole('option', { name, exact: true }).click();
       const pickPeriod = async (name) => {
@@ -120,10 +136,8 @@ try {
       const allTimeMs = ms(start);
       const mountedRows = await page.locator('.transaction-row').count();
       const summary = page.locator('.finance-summary-card');
-      const expected = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'EUR' })
-        .format(Math.floor(n / 100) * 5_050);
+      const expected = euroAmount.format(Math.floor(n / 100) * 5_050);
       assert((await summary.innerText()).includes(expected), 'Record summary must total the entire input');
-      const search = page.getByRole('searchbox');
       start = performance.now();
       await search.fill('History profile oldest search match');
       await page.getByText('History profile oldest search match', { exact: true }).waitFor();
