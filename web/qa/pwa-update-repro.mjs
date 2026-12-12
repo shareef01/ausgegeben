@@ -124,6 +124,11 @@ try {
   await editingTab.evaluate(() => window.pwaAudit.acknowledgeWrite());
   await editingTab.waitForFunction(() => window.pwaAudit?.release === 'B');
   console.log('Both tabs updated. The editing tab held its document until the draft and queued write cleared.');
+
+  await context.setOffline(true);
+  await editingTab.goto(`${origin}?audit=offline`);
+  await editingTab.waitForFunction(() => window.pwaAudit?.release === 'B');
+  console.log('The new app shell opens offline after the update.');
 } finally {
   await browser?.close();
   server.close();
