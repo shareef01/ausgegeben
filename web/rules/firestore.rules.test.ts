@@ -1250,6 +1250,28 @@ describe('firestore.rules', () => {
         await assertSucceeds(deleteDoc(journal));
       });
 
+      it('keeps ordinary ledger mutations paused in every sealed, nonterminal phase after expiry', async () => {
+        const db = alice();
+        const category = doc(db, 'users/alice/categories/recovery-probe');
+        const payload = {
+          name: 'Recovery fixture', iconName: 'food', colorInt: -1,
+          transactionType: 'expense', sortOrder: 0, updatedAt: Date.now(),
+        };
+        const progress = { leaseHolder: 'old-client', leaseExpiresAt: 1, fencingToken: 1 };
+        const snapshotMeta = { chunkCount: 1, totalExpenses: 0, totalCategories: 0 };
+        for (const phase of ['PREPARING', 'SNAPSHOT_READY', 'APPLYING', 'VERIFYING', 'ROLLING_BACK', 'FAILED_RECOVERABLE']) {
+          await seedOp({ phase, progress, snapshotMeta });
+          await assertFails(setDoc(category, payload));
+        }
+        const journal = doc(db, 'users/alice/meta/restoreOperation');
+        await seedOp({ phase: 'VERIFYING', progress, snapshotMeta });
+        await assertFails(updateDoc(journal, { phase: 'COMPLETED', updatedAt: Date.now() }));
+        await seedOp({ phase: 'ROLLING_BACK', progress, snapshotMeta });
+        await assertFails(updateDoc(journal, { phase: 'ROLLED_BACK', updatedAt: Date.now() }));
+        await seedOp({ phase: 'PREPARING', progress: { ...progress, step: 'capturing_snapshot' } });
+        await assertSucceeds(setDoc(category, payload));
+      });
+
       it('refuses snapshot writes when no restore is running', async () => {
         await assertFails(setDoc(doc(alice(), 'users/alice/restoreSnapshot/chunk_0'), chunk));
         await assertFails(setDoc(doc(alice(), 'users/alice/restoreSnapshot/meta'), chunk));

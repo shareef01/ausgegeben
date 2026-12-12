@@ -39,6 +39,11 @@ import { createSafetySnapshot, deleteSafetySnapshot, readSafetySnapshot } from '
 import { commitRestoredExpenses } from '@/services/restoreExpenseBatch';
 import {
   RECOVERY_LEASE_DURATION_MS,
+  RECOVERY_QUOTA_ERROR,
+  isRestoreQuotaError,
+  CAPTURING_SNAPSHOT,
+  canCancelSnapshotCapture,
+  cancelSnapshotCapture,
   acquireRecoveryLease,
   deleteRestoreOperation,
   getRestoreOperation,
@@ -136,7 +141,7 @@ export interface ReplacePlan {
 }
 
 export interface RestoreJournalProgress {
-  step?: 'categories' | 'expenses_upsert' | 'expenses_delete' | 'preferences';
+  step?: 'capturing_snapshot' | 'categories' | 'expenses_upsert' | 'expenses_delete' | 'preferences';
   batchIndex?: number;
   totalBatches?: number;
   lastProcessedId?: string;
@@ -170,6 +175,7 @@ export interface RestoreOperationDoc {
 }
 
 export interface ReplaceFaultHooks {
+  beforeIo?: (kind: 'read' | 'write' | 'delete', checkpoint: string) => void | Promise<void>;
   failAfterSnapshot?: boolean;
   failAfterCategoryBatch?: number;
   failAfterExpenseUpsertBatch?: number;
@@ -188,6 +194,28 @@ export interface ReplaceExecutionResult {
 
 // In-process single-flight lock per UID to prevent rapid double-clicks
 const activeOperationsByUid = new Set<string>();
+
+function restoredExpenseFields(expense: Pick<Expense, 'id' | 'amount' | 'dateMillis' | 'categoryId' | 'note' | 'transactionType'>) {
+  return {
+    amount: Math.round(expense.amount * 100) / 100,
+    dateMillis: Math.trunc(expense.dateMillis),
+    categoryId: expense.categoryId,
+    note: expense.note.slice(0, 2000),
+    transactionType: expense.transactionType,
+    id: expense.id,
+  };
+}
+
+function matchesExpenseFields(
+  stored: Record<string, unknown> | undefined,
+  fields: Record<string, unknown>,
+  overwrite: boolean,
+): boolean {
+  if (!stored || !Object.entries(fields).every(([key, value]) => stored[key] === value)) return false;
+  return overwrite
+    ? Object.keys(stored).every((key) => key === 'updatedAt' || Object.hasOwn(fields, key))
+    : !Object.hasOwn(stored, 'deleted');
+}
 
 /**
  * Legacy fingerprint calculation retained for backwards compatibility with in-flight operations.
@@ -409,6 +437,7 @@ export async function executeReplace(
   expectedUid: string,
   faultHooks?: ReplaceFaultHooks,
   isResume = false,
+  resumeOperation?: RestoreOperationDoc,
 ): Promise<ReplaceExecutionResult> {
   const user = useAuthStore.getState().user;
   if (!user || user.uid !== expectedUid) {
@@ -457,31 +486,33 @@ export async function executeReplace(
   });
 
   try {
-    // 2. Atomic lease acquisition & durable state check via Firestore transaction
-    const lease = await acquireRecoveryLease(
-      db,
-      expectedUid,
-      currentTabId,
-      isResume,
-    );
-    fencingToken = lease.fencingToken;
-    operationId = lease.operationId;
-    const existingOp = lease.existingOp;
-    lastOpUpdatedAt = existingOp?.updatedAt ?? 0;
-    initialCreatedAt = isResume && existingOp ? existingOp.createdAt : Date.now();
-
-    if (!isResume && existingOp && (existingOp.phase === 'COMPLETED' || existingOp.phase === 'ROLLED_BACK')) {
-      await deleteSafetySnapshot(expectedUid);
-    }
+    const fingerprint = await computeBackupFingerprint(backup);
+    // Claim before reading any ledger state. Ordinary writes are paused while
+    // this capture lease is live. A later owner must read the ledger again.
+    const claimed = await acquireRecoveryLease(db, expectedUid, currentTabId, isResume, {
+      phase: 'PREPARING',
+      platform: 'web',
+      fingerprint,
+      operationId: resumeOperation?.operationId,
+    });
+    preparingWritten = true;
+    fencingToken = claimed.progress!.fencingToken!;
+    operationId = claimed.operationId;
+    lastOpUpdatedAt = claimed.updatedAt;
+    initialCreatedAt = claimed.createdAt;
+    snapshotMeta = claimed.snapshotMeta;
 
     // 3. Load authoritative server state
+    const storedExpenses = new Map<string, Record<string, unknown>>();
     let currentExpenses: Expense[];
     let currentCategories: Category[];
     let currentPrefs: SyncedPreferences | null;
     try {
+      await faultHooks?.beforeIo?.('read', 'capture-ledger');
       const expSnap = await getDocsFromServer(collection(db, 'users', expectedUid, EXPENSES_COLLECTION));
       currentExpenses = expSnap.docs.map((d) => {
         const data = d.data();
+        if (isResume) storedExpenses.set(d.id, data);
         return {
           id: d.id,
           amount: Number(data.amount) || 0,
@@ -525,6 +556,7 @@ export async function executeReplace(
         ? (prefSnap.data() as SyncedPreferences)
         : null;
     } catch (err: unknown) {
+      if (isRestoreQuotaError(err)) throw err;
       throw new Error(`AUTHORITATIVE_SERVER_READ_REQUIRED: ${err instanceof Error ? err.message : String(err)}`);
     }
 
@@ -540,32 +572,7 @@ export async function executeReplace(
       throw new Error(`REPLACE_PLAN_CONFLICTS: ${plan.conflicts.join('; ')}`);
     }
 
-    const fingerprint = await computeBackupFingerprint(backup);
-
-    // 5. Initialize or update journal: PREPARING
-    currentPhase = 'PREPARING';
-    const initialOp: RestoreOperationDoc = {
-      operationId,
-      ownerUid: expectedUid,
-      mode: 'replace',
-      backupFingerprint: fingerprint,
-      phase: 'PREPARING',
-      createdAt: isResume && existingOp ? existingOp.createdAt : Date.now(),
-      updatedAt: nextOpUpdatedAt(),
-      plannedCounts: plan.counts,
-      initiatorPlatform: 'web',
-      // Carry the existing snapshot through the PREPARING rewrite: setRestoreOperation
-      // replaces the whole journal, and a resume that then failed before SNAPSHOT_READY
-      // left no snapshotMeta, so the next resume re-snapshotted the half-replaced account.
-      ...(isResume && existingOp?.snapshotMeta ? { snapshotMeta: existingOp.snapshotMeta } : {}),
-      progress: {
-        leaseHolder: currentTabId,
-        leaseExpiresAt: Date.now() + RECOVERY_LEASE_DURATION_MS,
-        fencingToken,
-      },
-    };
-    await setRestoreOperation(expectedUid, initialOp);
-    preparingWritten = true;
+    const initialOp = { ...claimed, plannedCounts: plan.counts };
 
     // 6. Create Safety Snapshot (only if not already created on prior run).
     // Filter out inert legacy rows that lack valid restorable fields (AUS-A11):
@@ -583,8 +590,8 @@ export async function executeReplace(
         e.categoryId.trim().length > 0 &&
         e.categoryId.length < 64,
     );
-    snapshotMeta = isResume && existingOp?.snapshotMeta ? existingOp.snapshotMeta : undefined;
     if (!snapshotMeta) {
+      await faultHooks?.beforeIo?.('write', 'capture-snapshot');
       snapshotMeta = await createSafetySnapshot(
         expectedUid,
         operationId,
@@ -594,6 +601,7 @@ export async function executeReplace(
         await categoryBudgetRepository.getAll(expectedUid),
         await recurringRepository.getAll(expectedUid),
         await recurringRepository.getAllReceipts(expectedUid),
+        { holderId: currentTabId, fencingToken },
       );
     }
 
@@ -673,47 +681,11 @@ export async function executeReplace(
       }
     }
 
-    // 10. Apply expenses upsert in batches. The journal/lease update rides in the same atomic
-    // batch, so the revision reconciliation (AUD-006) retries both together and can never leave
-    // expenses committed without their progress.
-    await verifyAndRenewRecoveryLease(db, expectedUid, currentTabId, fencingToken);
-    let expenseUpsertBatchIndex = 0;
-    for (const chunk of chunkByCategory(plan.expensesToUpsert, RESTORE_BATCH_CHUNK_SIZE)) {
-      const batchIndex = expenseUpsertBatchIndex;
-      await commitRestoredExpenses(
-        db,
-        expectedUid,
-        chunk.map((e) => ({
-          id: e.id,
-          payload: {
-            amount: Math.round(e.amount * 100) / 100,
-            dateMillis: Math.trunc(e.dateMillis),
-            categoryId: e.categoryId,
-            note: e.note.slice(0, 2000),
-            transactionType: e.transactionType,
-            id: e.id,
-            deleted: deleteField(),
-          },
-        })),
-        {
-          patchBatch: (batch) =>
-            batch.update(
-              doc(db, 'users', expectedUid, META_COLLECTION, RESTORE_OPERATION_DOC),
-              restoreFenceUpdatePayload(makeFence('expenses_upsert', batchIndex)),
-            ),
-        },
-      );
-      expenseUpsertBatchIndex++;
-
-      if (faultHooks?.failAfterExpenseUpsertBatch === expenseUpsertBatchIndex) {
-        throw new Error('FAULT_INJECTED_AFTER_EXPENSE_UPSERT_BATCH');
-      }
-    }
-
-    // 11. Delete stale expenses in batches
+    // 10. Delete stale expenses first to keep subsequent recovery reads bounded.
     await verifyAndRenewRecoveryLease(db, expectedUid, currentTabId, fencingToken);
     let expenseDeleteBatchIndex = 0;
     for (let i = 0; i < plan.expenseIdsToDelete.length; i += RESTORE_BATCH_CHUNK_SIZE) {
+      await faultHooks?.beforeIo?.('delete', 'replace-expenses');
       const chunk = plan.expenseIdsToDelete.slice(i, i + RESTORE_BATCH_CHUNK_SIZE);
       const batch = writeBatch(db);
       for (const id of chunk) {
@@ -732,15 +704,56 @@ export async function executeReplace(
       }
     }
 
+    // 11. Apply expenses upsert in batches. The journal/lease update rides in the same atomic
+    // batch, so the revision reconciliation (AUD-006) retries both together and can never leave
+    // expenses committed without their progress.
+    await verifyAndRenewRecoveryLease(db, expectedUid, currentTabId, fencingToken);
+    let expenseUpsertBatchIndex = 0;
+    // A resumed attempt must spend its write budget on the remaining changes.
+    // The sealed journal fences the server state used for this comparison.
+    const expenseUpserts = plan.expensesToUpsert.map((e) => ({
+      id: e.id,
+      categoryId: e.categoryId,
+      fields: restoredExpenseFields(e),
+    })).filter((e) => !matchesExpenseFields(storedExpenses.get(e.id), e.fields, false));
+    for (const chunk of chunkByCategory(expenseUpserts, RESTORE_BATCH_CHUNK_SIZE)) {
+      await faultHooks?.beforeIo?.('write', 'replace-expenses');
+      const batchIndex = expenseUpsertBatchIndex;
+      await commitRestoredExpenses(
+        db,
+        expectedUid,
+        chunk.map((e) => ({
+          id: e.id,
+          payload: {
+            ...e.fields,
+            deleted: deleteField(),
+          },
+        })),
+        {
+          patchBatch: (batch) =>
+            batch.update(
+              doc(db, 'users', expectedUid, META_COLLECTION, RESTORE_OPERATION_DOC),
+              restoreFenceUpdatePayload(makeFence('expenses_upsert', batchIndex)),
+            ),
+        },
+      );
+      expenseUpsertBatchIndex++;
+
+      if (faultHooks?.failAfterExpenseUpsertBatch === expenseUpsertBatchIndex) {
+        throw new Error('FAULT_INJECTED_AFTER_EXPENSE_UPSERT_BATCH');
+      }
+    }
+
+    // 12. Apply the optional sections before verifying and committing preferences.
+    await verifyAndRenewRecoveryLease(db, expectedUid, currentTabId, fencingToken);
     if (backup.schemaVersion >= 2) {
+      await faultHooks?.beforeIo?.('write', 'replace-budgets');
       await replaceBudgetCollection(expectedUid, backup.categoryBudgets ?? [], makeFence('budgets'));
     }
     if (backup.schemaVersion === 3 && backup.recurring) {
+      await faultHooks?.beforeIo?.('write', 'replace-recurring');
       await replaceRecurringCollection(expectedUid, backup.recurring, makeFence('recurring'));
     }
-
-    // 12. Apply preferences
-    await verifyAndRenewRecoveryLease(db, expectedUid, currentTabId, fencingToken);
     if (faultHooks?.failBeforePreferences) {
       throw new Error('FAULT_INJECTED_BEFORE_PREFERENCES');
     }
@@ -762,6 +775,7 @@ export async function executeReplace(
     if (faultHooks?.failDuringVerification) {
       throw new Error('FAULT_INJECTED_DURING_VERIFICATION');
     }
+    await faultHooks?.beforeIo?.('read', 'verify-replace');
 
     // Comprehensive Post-Restore Verification:
     // 1. Verify all categories in plan exist on server and match
@@ -799,6 +813,7 @@ export async function executeReplace(
     // Commit preferences only with the terminal journal transition.
     const { progress: _compProg, ...compBase } = initialOp;
     await verifyAndRenewRecoveryLease(db, expectedUid, currentTabId, fencingToken);
+    await faultHooks?.beforeIo?.('write', 'complete-replace');
     const committedPreferences = await finishRestore(db, expectedUid, {
       ...compBase,
       phase: 'COMPLETED',
@@ -836,8 +851,9 @@ export async function executeReplace(
       // The size preflight runs before any snapshot or ledger write. There is
       // nothing to recover, so let the user start over with another backup.
       const preflightRejected = currentPhase === 'PREPARING' && !snapshotMeta &&
-        errorMsg === 'SNAPSHOT_TOO_LARGE';
+        (errorMsg === 'SNAPSHOT_TOO_LARGE' || errorMsg.startsWith('REPLACE_PLAN_CONFLICTS:'));
       try {
+        await faultHooks?.beforeIo?.('write', 'record-replace-failure');
         await setRestoreOperation(expectedUid, {
           operationId,
           ownerUid: expectedUid,
@@ -847,13 +863,14 @@ export async function executeReplace(
           createdAt: initialCreatedAt,
           updatedAt: nextOpUpdatedAt(),
           ...(snapshotMeta ? { snapshotMeta } : {}),
-          error: errorMsg.slice(0, 500),
+          error: isRestoreQuotaError(err) ? RECOVERY_QUOTA_ERROR : errorMsg.slice(0, 500),
           failedFromPhase: currentPhase,
           initiatorPlatform: 'web',
           progress: {
             leaseHolder: currentTabId,
             leaseExpiresAt: preflightRejected ? Date.now() + RECOVERY_LEASE_DURATION_MS : 0,
             fencingToken,
+            ...(currentPhase === 'PREPARING' ? { step: CAPTURING_SNAPSHOT } : {}),
           },
         });
       } catch (err2) {
@@ -886,8 +903,8 @@ export async function resumeReplace(
     throw new Error('FINGERPRINT_MISMATCH: Selected backup does not match the unfinished operation');
   }
 
-  // Resuming re-runs idempotent batches to complete the replace
-  return executeReplace(backup, expectedUid, faultHooks, true);
+  // Resuming reconciles the authoritative state against the same backup.
+  return executeReplace(backup, expectedUid, faultHooks, true, operation);
 }
 
 /**
@@ -906,18 +923,18 @@ export async function rollbackReplace(
   const db = getFirebaseFirestore();
   if (!db) throw new Error('FIRESTORE_UNAVAILABLE');
 
-  const snapshot = await readSafetySnapshot(expectedUid);
-  if (snapshot.operationId !== operation.operationId) throw new Error('SNAPSHOT_OPERATION_MISMATCH');
+  if (operation.ownerUid !== expectedUid) throw new Error('AUTH_ACCOUNT_CHANGED');
 
-  const currentTabId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `tab_${Date.now()}_${Math.random()}`;
   if (activeOperationsByUid.has(expectedUid)) {
     throw new Error('RESTORE_OPERATION_ALREADY_IN_PROGRESS');
   }
-  const { fencingToken } = await acquireRecoveryLease(db, expectedUid, currentTabId, true);
   activeOperationsByUid.add(expectedUid);
   const releaseCritical = beginCriticalOperation();
+  const currentTabId = crypto.randomUUID();
+  let claimed: RestoreOperationDoc | undefined;
+  let fencingToken = 0;
   let rollbackCommitted = false;
-  let lastOpUpdatedAt = operation.updatedAt ?? 0;
+  let lastOpUpdatedAt = operation.updatedAt;
   const nextOpUpdatedAt = () => {
     const candidate = Math.max(Date.now(), lastOpUpdatedAt + 1);
     lastOpUpdatedAt = candidate;
@@ -931,17 +948,21 @@ export async function rollbackReplace(
   });
 
   try {
-    // 1. Mark journal: ROLLING_BACK
-    await setRestoreOperation(expectedUid, {
-      ...operation,
-      phase: 'ROLLING_BACK',
-      updatedAt: nextOpUpdatedAt(),
-      progress: {
-        leaseHolder: currentTabId,
-        leaseExpiresAt: Date.now() + RECOVERY_LEASE_DURATION_MS,
-        fencingToken,
-      },
+    if (canCancelSnapshotCapture(operation)) {
+      await cancelSnapshotCapture(db, operation);
+      return;
+    }
+    await faultHooks?.beforeIo?.('read', 'rollback-snapshot');
+    const snapshot = await readSafetySnapshot(expectedUid, operation.snapshotMeta);
+    if (snapshot.operationId !== operation.operationId) throw new Error('SNAPSHOT_OPERATION_MISMATCH');
+
+    claimed = await acquireRecoveryLease(db, expectedUid, currentTabId, true, {
+      phase: 'ROLLING_BACK', platform: 'web', fingerprint: operation.backupFingerprint,
+      operationId: operation.operationId,
     });
+    operation = claimed;
+    fencingToken = claimed.progress!.fencingToken!;
+    lastOpUpdatedAt = claimed.updatedAt;
 
     if (faultHooks?.failDuringRollback) {
       throw new Error('FAULT_INJECTED_DURING_ROLLBACK');
@@ -1062,45 +1083,18 @@ export async function rollbackReplace(
     // revision reconciliation retries the pair and a rollback never advances its journal
     // without its expenses (AUD-006).
     await verifyAndRenewRecoveryLease(db, expectedUid, currentTabId, fencingToken);
-    const snapshotExpenseIds = new Set(snapshot.expenses.map((e) => e.id));
-    for (const chunk of chunkByCategory(snapshot.expenses, RESTORE_BATCH_CHUNK_SIZE)) {
-      await commitRestoredExpenses(
-        db,
-        expectedUid,
-        chunk.map((e) => ({
-          id: e.id,
-          payload: {
-            amount: Math.round(e.amount * 100) / 100,
-            dateMillis: Math.trunc(e.dateMillis),
-            categoryId: e.categoryId,
-            note: e.note.slice(0, 2000),
-            transactionType: e.transactionType,
-            id: e.id,
-            ...(e.deleted !== undefined ? { deleted: e.deleted } : {}),
-            ...(e.cloudId ? { cloudId: e.cloudId } : {}),
-            ...(e.categoryCloudId != null ? { categoryCloudId: e.categoryCloudId } : {}),
-            ...(e.receiptImagePath != null ? { receiptImagePath: e.receiptImagePath } : {}),
-          },
-        })),
-        {
-          merge: false,
-          patchBatch: (batch) =>
-            batch.update(
-              doc(db, 'users', expectedUid, META_COLLECTION, RESTORE_OPERATION_DOC),
-              restoreFenceUpdatePayload(makeFence('rollback_expenses')),
-            ),
-        },
-      );
-    }
-
-    // 4. Query current expenses from server and delete any that were NOT in the snapshot
-    await verifyAndRenewRecoveryLease(db, expectedUid, currentTabId, fencingToken);
+    await faultHooks?.beforeIo?.('read', 'rollback-ledger');
     const currentExpSnap = await getDocsFromServer(collection(db, 'users', expectedUid, EXPENSES_COLLECTION));
+    const storedExpenses = new Map(currentExpSnap.docs.map((d) => [d.id, d.data()]));
+    const snapshotExpenseIds = new Set(snapshot.expenses.map((e) => e.id));
+    // Delete extra expenses before recreating missing rows to bound peak ledger size.
+    await verifyAndRenewRecoveryLease(db, expectedUid, currentTabId, fencingToken);
     const extraExpenseIds = currentExpSnap.docs
       .filter((d) => !snapshotExpenseIds.has(d.id))
       .map((d) => d.id);
 
     for (let i = 0; i < extraExpenseIds.length; i += RESTORE_BATCH_CHUNK_SIZE) {
+      await faultHooks?.beforeIo?.('delete', 'rollback-expenses');
       const chunk = extraExpenseIds.slice(i, i + RESTORE_BATCH_CHUNK_SIZE);
       const batch = writeBatch(db);
       for (const id of chunk) {
@@ -1114,6 +1108,34 @@ export async function rollbackReplace(
       await batch.commit();
     }
 
+    const expenseUpserts = snapshot.expenses.map((e) => ({
+      id: e.id,
+      categoryId: e.categoryId,
+      payload: {
+        ...restoredExpenseFields(e),
+        ...(e.deleted !== undefined ? { deleted: e.deleted } : {}),
+        ...(e.cloudId ? { cloudId: e.cloudId } : {}),
+        ...(e.categoryCloudId != null ? { categoryCloudId: e.categoryCloudId } : {}),
+        ...(e.receiptImagePath != null ? { receiptImagePath: e.receiptImagePath } : {}),
+      },
+    })).filter((e) => !matchesExpenseFields(storedExpenses.get(e.id), e.payload, true));
+    for (const chunk of chunkByCategory(expenseUpserts, RESTORE_BATCH_CHUNK_SIZE)) {
+      await faultHooks?.beforeIo?.('write', 'rollback-expenses');
+      await commitRestoredExpenses(
+        db,
+        expectedUid,
+        chunk,
+        {
+          merge: false,
+          patchBatch: (batch) =>
+            batch.update(
+              doc(db, 'users', expectedUid, META_COLLECTION, RESTORE_OPERATION_DOC),
+              restoreFenceUpdatePayload(makeFence('rollback_expenses')),
+            ),
+        },
+      );
+    }
+
     if (snapshot.categoryBudgets) {
       await replaceBudgetCollection(expectedUid, snapshot.categoryBudgets, makeFence('rollback_budgets'));
     }
@@ -1121,6 +1143,7 @@ export async function rollbackReplace(
     // Restore the preference document and advance the journal atomically.
     const { progress: _rollProg, ...rollBase } = operation;
     await verifyAndRenewRecoveryLease(db, expectedUid, currentTabId, fencingToken);
+    await faultHooks?.beforeIo?.('write', 'complete-rollback');
     const restoredPrefs = await finishRestore(db, expectedUid, {
       ...rollBase,
       phase: 'ROLLED_BACK',
@@ -1136,22 +1159,22 @@ export async function rollbackReplace(
     rollbackCommitted = true;
     if (restoredPrefs) usePreferencesStore.getState().applySyncedPreferences(restoredPrefs);
 
-    // 7. Delete snapshot data after rollback
-    await deleteSafetySnapshot(expectedUid);
+    // Keep the terminal journal available for cleanup if quota runs out here.
+    await deleteSafetySnapshot(expectedUid).catch(() => undefined);
 
     // Notify application
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('ausgegeben:data-changed'));
     }
   } catch (err: unknown) {
-    if (rollbackCommitted) throw err;
+    if (!claimed || rollbackCommitted) throw err;
     const errorMsg = err instanceof Error ? err.message : String(err);
     try {
       await setRestoreOperation(expectedUid, {
         ...operation,
         phase: 'FAILED_RECOVERABLE',
         updatedAt: nextOpUpdatedAt(),
-        error: `Rollback failed: ${errorMsg}`.slice(0, 500),
+        error: isRestoreQuotaError(err) ? RECOVERY_QUOTA_ERROR : `Rollback failed: ${errorMsg}`.slice(0, 500),
         failedFromPhase: 'ROLLING_BACK',
         progress: {
           leaseHolder: currentTabId,
@@ -1173,8 +1196,8 @@ export async function rollbackReplace(
  * Dismisses a terminal operation (COMPLETED or ROLLED_BACK) and cleans up the journal.
  */
 export async function dismissCompletedOperation(userId: string): Promise<void> {
-  await deleteRestoreOperation(userId);
   await deleteSafetySnapshot(userId);
+  await deleteRestoreOperation(userId);
 }
 
 async function replaceBudgetCollection(uid: string, budgets: CategoryBudget[], fence: RestoreFence) {

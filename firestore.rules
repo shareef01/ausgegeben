@@ -464,41 +464,77 @@ service cloud.firestore {
       // Protect PREPARING once a lease holder has claimed it, plus all active phases.
       // Every non-terminal transition requires the fence; terminal transitions require
       // it too while a lease is active.
-      return (resource.data.phase == 'PREPARING' && beforeHolder == '' && afterHolder == '')
+      return (recoverySnapshotHeld(resource.data)
+          ? fenced && (!(request.resource.data.phase in ['COMPLETED', 'ROLLED_BACK'])
+            || (beforeHolder != '' && beforeExpiresAt >= request.time.toMillis()))
+          : (resource.data.phase == 'PREPARING' && beforeHolder == '' && afterHolder == '')
         || !(resource.data.phase in ['PREPARING', 'SNAPSHOT_READY', 'APPLYING', 'ROLLING_BACK', 'VERIFYING'])
         || (request.resource.data.phase in ['PREPARING', 'SNAPSHOT_READY', 'APPLYING', 'ROLLING_BACK', 'VERIFYING', 'FAILED_RECOVERABLE'] && fenced)
         || (!(request.resource.data.phase in ['PREPARING', 'SNAPSHOT_READY', 'APPLYING', 'ROLLING_BACK', 'VERIFYING', 'FAILED_RECOVERABLE'])
-          && (fenced || beforeExpiresAt < request.time.toMillis() || beforeHolder == ''));
+          && (fenced || beforeExpiresAt < request.time.toMillis() || beforeHolder == '')));
     }
 
-    function activeRestoreLease(userId) {
-      let opPath = /databases/$(database)/documents/users/$(userId)/meta/restoreOperation;
-      return exists(opPath)
-        && get(opPath).data.phase in ['APPLYING', 'ROLLING_BACK', 'VERIFYING']
-        && get(opPath).data.get('progress', {}).get('leaseHolder', '') != ''
-        && get(opPath).data.get('progress', {}).get('leaseExpiresAt', 0) >= request.time.toMillis();
+    function recoverySnapshotHeld(op) {
+      return 'snapshotMeta' in op && !(op.phase in ['COMPLETED', 'ROLLED_BACK']);
     }
 
-    function mutatedWithActiveRestoreFence(userId) {
-      let opPath = /databases/$(database)/documents/users/$(userId)/meta/restoreOperation;
+    function liveRestoreWriter(op) {
+      return op.phase in ['APPLYING', 'ROLLING_BACK', 'VERIFYING']
+        && op.get('progress', {}).get('leaseHolder', '') != ''
+        && op.get('progress', {}).get('leaseExpiresAt', 0) >= request.time.toMillis();
+    }
+
+    function mutatedWithActiveRestoreFence(opPath, op) {
       // Calling getAfter() directly (without existsAfter()) saves 1 doc access per batch
       // and fails closed if a batch tries to delete meta/restoreOperation alongside a write.
-      return getAfter(opPath).data.updatedAt > get(opPath).data.updatedAt
-        || getAfter(opPath).data.phase != get(opPath).data.phase;
+      return getAfter(opPath).data.updatedAt > op.updatedAt
+        || getAfter(opPath).data.phase != op.phase;
     }
 
-    // AUS-A01: While a live restore/rollback lease is active, ordinary mutations from
-    // other tabs, devices, offline queues, or background catch-up are refused unless
-    // they atomically advance meta/restoreOperation under validRestoreLeaseUpdate().
+    // The sealed snapshot holds the ledger stable across lease expiry. Only the
+    // live restore writer can advance it, in the same commit as the journal.
+    function permitsRestoreMutation(opPath, op) {
+      let liveWriter = liveRestoreWriter(op);
+      let capturing = op.phase == 'PREPARING'
+        && op.get('progress', {}).get('step', '') == 'capturing_snapshot'
+        && op.get('progress', {}).get('leaseExpiresAt', 0) >= request.time.toMillis();
+      return (!recoverySnapshotHeld(op) && !liveWriter && !capturing)
+        || (liveWriter && mutatedWithActiveRestoreFence(opPath, op));
+    }
+
     function allowWriteDuringRestore(userId) {
-      return !activeRestoreLease(userId) || mutatedWithActiveRestoreFence(userId);
+      let opPath = /databases/$(database)/documents/users/$(userId)/meta/restoreOperation;
+      return !exists(opPath) || permitsRestoreMutation(opPath, get(opPath).data);
     }
 
     function restoreRollingBackFenced(userId) {
       let opPath = /databases/$(database)/documents/users/$(userId)/meta/restoreOperation;
-      return activeRestoreLease(userId)
+      return exists(opPath)
         && get(opPath).data.phase == 'ROLLING_BACK'
-        && mutatedWithActiveRestoreFence(userId);
+        && liveRestoreWriter(get(opPath).data)
+        && mutatedWithActiveRestoreFence(opPath, get(opPath).data);
+    }
+
+    function preservesRecoverySnapshot() {
+      return (!(resource.data.phase in ['COMPLETED', 'ROLLED_BACK'])
+          || request.resource.data.phase in [resource.data.phase, 'PREPARING'])
+        && (!recoverySnapshotHeld(resource.data)
+          || (request.resource.data.get('snapshotMeta', {}) == resource.data.snapshotMeta
+          && (request.resource.data.phase != 'COMPLETED' || resource.data.phase == 'VERIFYING')
+          && (request.resource.data.phase != 'ROLLED_BACK' || resource.data.phase == 'ROLLING_BACK')));
+    }
+
+    function preservesUnsealedCapture() {
+      let before = resource.data;
+      let after = request.resource.data;
+      return before.phase in ['COMPLETED', 'ROLLED_BACK']
+        || 'snapshotMeta' in before
+        || before.get('progress', {}).get('step', '') != 'capturing_snapshot'
+        || after.phase == 'ROLLED_BACK'
+        || (after.phase == 'SNAPSHOT_READY' && 'snapshotMeta' in after)
+        || (after.get('progress', {}).get('step', '') == 'capturing_snapshot'
+          && (after.phase == 'PREPARING'
+            || (after.phase == 'FAILED_RECOVERABLE' && after.get('failedFromPhase', '') == 'PREPARING')));
     }
 
     function restoreOperationCanDelete() {
@@ -556,6 +592,9 @@ service cloud.firestore {
       let opPath = /databases/$(database)/documents/users/$(userId)/meta/restoreOperation;
       return exists(opPath)
         && get(opPath).data.phase == 'PREPARING'
+        && !('snapshotMeta' in get(opPath).data)
+        && (get(opPath).data.get('progress', {}).get('step', '') != 'capturing_snapshot'
+          || get(opPath).data.progress.leaseExpiresAt >= request.time.toMillis())
         && get(opPath).data.operationId == request.resource.data.operationId;
     }
 
@@ -773,6 +812,8 @@ service cloud.firestore {
           && validRestoreOperation()
           && request.resource.data.ownerUid == resource.data.ownerUid
           && validRestoreLeaseUpdate()
+          && preservesRecoverySnapshot()
+          && preservesUnsealedCapture()
           && (resource.data.phase in ['COMPLETED', 'ROLLED_BACK']
               || request.resource.data.operationId == resource.data.operationId);
         allow delete: if docId == 'restoreOperation' && canDeleteOwned(userId)

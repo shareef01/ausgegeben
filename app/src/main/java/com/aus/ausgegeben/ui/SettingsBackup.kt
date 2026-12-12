@@ -298,7 +298,10 @@ internal fun LazyListScope.unfinishedReplacementBannerItem(state: SettingsBackup
                                 val res = repository.rollbackReplace(op, uid)
                                 if (res.isSuccess) {
                                     haptics.success()
-                                    onShowMessage(context.getString(R.string.settings_replace_rollback_success))
+                                    onShowMessage(context.getString(
+                                        if (ReplacePlanner.canCancelSnapshotCapture(op)) R.string.settings_replace_cancel_success
+                                        else R.string.settings_replace_rollback_success,
+                                    ))
                                 } else {
                                     haptics.light()
                                     onShowMessage(

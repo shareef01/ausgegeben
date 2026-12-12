@@ -902,6 +902,7 @@ class AppRepository @Inject constructor(
             val snap = restoreOpDoc(u).get().await()
             if (!snap.exists()) return false
             val phaseStr = snap.getString("phase") ?: return false
+            if (snap.get("snapshotMeta") != null && phaseStr != "COMPLETED" && phaseStr != "ROLLED_BACK") return true
             val active = phaseStr == ReplacePlanner.RestorePhase.PREPARING.name ||
                 phaseStr == ReplacePlanner.RestorePhase.SNAPSHOT_READY.name ||
                 phaseStr == ReplacePlanner.RestorePhase.APPLYING.name ||

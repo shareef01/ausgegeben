@@ -1,7 +1,6 @@
 /**
  * The Replace operation document (meta/restoreOperation) and the recovery lease that
- * stops two tabs or devices from running the same Replace at once. Moved out of
- * backupReplace.ts unchanged; backupReplace.ts re-exports these functions.
+ * stops two tabs or devices from running the same Replace at once.
  */
 import {
   deleteDoc,
@@ -53,6 +52,18 @@ export async function deleteRestoreOperation(userId: string): Promise<void> {
 }
 
 export const RECOVERY_LEASE_DURATION_MS = 60_000;
+export const CAPTURING_SNAPSHOT = 'capturing_snapshot';
+export const RECOVERY_QUOTA_ERROR = 'RESOURCE_EXHAUSTED';
+
+export function isRestoreQuotaError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error &&
+    error.code === 'resource-exhausted';
+}
+
+export function canCancelSnapshotCapture(op: RestoreOperationDoc): boolean {
+  return !op.snapshotMeta && op.progress?.step === CAPTURING_SNAPSHOT &&
+    (op.phase === 'PREPARING' || (op.phase === 'FAILED_RECOVERABLE' && op.failedFromPhase === 'PREPARING'));
+}
 
 export interface RestoreFence {
   holderId: string;
@@ -80,8 +91,11 @@ export async function acquireRecoveryLease(
   userId: string,
   holderId: string,
   isResume: boolean,
-): Promise<{ fencingToken: number; operationId: string; existingOp: RestoreOperationDoc | null }> {
+  claim: { phase: 'PREPARING' | 'ROLLING_BACK'; platform: 'web'; fingerprint: string; operationId?: string },
+): Promise<RestoreOperationDoc> {
   const ref = doc(db, 'users', userId, META_COLLECTION, RESTORE_OPERATION_DOC);
+  // Honor SDK offline mode before starting a transaction.
+  await getDocFromServer(ref);
   return await runTransaction(db, async (tx) => {
     const snap = await tx.get(ref);
     const now = Date.now();
@@ -92,28 +106,67 @@ export async function acquireRecoveryLease(
     if (snap.exists()) {
       existingOp = snap.data() as RestoreOperationDoc;
       const isInFlight = existingOp.phase !== 'COMPLETED' && existingOp.phase !== 'ROLLED_BACK';
-      const isActivelyProcessing = isInFlight && existingOp.phase !== 'FAILED_RECOVERABLE';
       const currentHolder = existingOp.progress?.leaseHolder;
       const expiresAt = existingOp.progress?.leaseExpiresAt ?? 0;
       fencingToken = (existingOp.progress?.fencingToken ?? 0) + 1;
 
       if (!isResume && isInFlight) {
-        if (isActivelyProcessing && currentHolder && currentHolder !== holderId && expiresAt > now) {
+        if (currentHolder && currentHolder !== holderId && expiresAt > now) {
           throw new Error('CONCURRENT_OPERATION_LEASE_ACTIVE: Another browser tab or device is actively processing this restore operation');
         }
         throw new Error(`UNRESOLVED_RESTORE_OPERATION: ${existingOp.phase}`);
       }
 
-      if (isActivelyProcessing) {
+      if (isInFlight) {
         if (currentHolder && currentHolder !== holderId && expiresAt > now) {
           throw new Error('CONCURRENT_OPERATION_LEASE_ACTIVE: Another browser tab or device is actively processing this restore operation');
         }
         operationId = existingOp.operationId;
-      } else {
-        operationId = existingOp.operationId;
       }
     }
-    return { fencingToken, operationId, existingOp };
+    if (isResume && (!existingOp || ['COMPLETED', 'ROLLED_BACK'].includes(existingOp.phase) ||
+      (claim.operationId !== undefined && claim.operationId !== existingOp.operationId))) {
+      throw new Error('RESTORE_OPERATION_CHANGED');
+    }
+    if (isResume && claim.phase === 'ROLLING_BACK' && !existingOp?.snapshotMeta) {
+      throw new Error('SNAPSHOT_NOT_FOUND');
+    }
+    if (isResume && existingOp?.initiatorPlatform && existingOp.initiatorPlatform !== claim.platform) {
+      throw new Error('RESTORE_ORIGIN_PLATFORM_REQUIRED');
+    }
+    const operation: RestoreOperationDoc = {
+      operationId,
+      ownerUid: userId,
+      mode: 'replace',
+      backupFingerprint: claim.fingerprint,
+      phase: claim.phase,
+      initiatorPlatform: claim.platform,
+      createdAt: isResume && existingOp ? existingOp.createdAt : now,
+      updatedAt: Math.max(now, (existingOp?.updatedAt ?? 0) + 1),
+      ...(isResume && existingOp?.snapshotMeta ? { snapshotMeta: existingOp.snapshotMeta } : {}),
+      progress: {
+        leaseHolder: holderId,
+        leaseExpiresAt: now + RECOVERY_LEASE_DURATION_MS,
+        fencingToken,
+        ...(claim.phase === 'PREPARING' ? { step: CAPTURING_SNAPSHOT } : {}),
+      },
+    };
+    tx.set(ref, operation);
+    return operation;
+  });
+}
+
+export async function cancelSnapshotCapture(db: Firestore, operation: RestoreOperationDoc): Promise<void> {
+  const ref = doc(db, 'users', operation.ownerUid, META_COLLECTION, RESTORE_OPERATION_DOC);
+  await runTransaction(db, async tx => {
+    const current = (await tx.get(ref)).data() as RestoreOperationDoc | undefined;
+    if (current?.operationId !== operation.operationId || !canCancelSnapshotCapture(current)) {
+      throw new Error('RESTORE_OPERATION_CHANGED');
+    }
+    if ((current.progress?.leaseExpiresAt ?? 0) >= Date.now()) {
+      throw new Error('CONCURRENT_OPERATION_LEASE_ACTIVE');
+    }
+    tx.update(ref, { phase: 'ROLLED_BACK', updatedAt: Math.max(Date.now(), current.updatedAt + 1) });
   });
 }
 
@@ -124,24 +177,18 @@ export async function verifyAndRenewRecoveryLease(
   fencingToken: number,
 ): Promise<void> {
   const ref = doc(db, 'users', userId, META_COLLECTION, RESTORE_OPERATION_DOC);
-  const snap = await getDocFromServer(ref);
-  if (!snap.exists()) {
-    throw new Error('LEASE_LOST: Restore operation document was removed');
-  }
-  const data = snap.data() as RestoreOperationDoc;
-  if (data.progress?.leaseHolder !== holderId) {
-    throw new Error(`LEASE_LOST: Lease was taken over by ${data.progress?.leaseHolder}`);
-  }
-  if (data.progress?.fencingToken !== fencingToken) {
-    throw new Error(`FENCING_TOKEN_MISMATCH: Expected token ${fencingToken}, got ${data.progress?.fencingToken}`);
-  }
-  // Extend lease expiration (advancing updatedAt strictly past stored value)
-  const now = Date.now();
-  await setDoc(ref, {
-    progress: {
-      ...data.progress,
-      leaseExpiresAt: now + RECOVERY_LEASE_DURATION_MS,
-    },
-    updatedAt: Math.max(now, (data.updatedAt ?? 0) + 1),
-  }, { merge: true });
+  await runTransaction(db, async tx => {
+    const data = (await tx.get(ref)).data() as RestoreOperationDoc | undefined;
+    if (data?.progress?.leaseHolder !== holderId) {
+      throw new Error('LEASE_LOST');
+    }
+    if (data.progress.fencingToken !== fencingToken) {
+      throw new Error('FENCING_TOKEN_MISMATCH');
+    }
+    const now = Date.now();
+    tx.update(ref, {
+      'progress.leaseExpiresAt': now + RECOVERY_LEASE_DURATION_MS,
+      updatedAt: Math.max(now, data.updatedAt + 1),
+    });
+  });
 }

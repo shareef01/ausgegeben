@@ -9,18 +9,21 @@ import {
   getDoc,
   getDocFromServer,
   getDocsFromServer,
+  runTransaction,
   setDoc,
   writeBatch,
 } from 'firebase/firestore';
 import { getFirebaseFirestore } from '@/services/firebase';
 import * as safety from '@/services/safetySnapshot';
-import { RESTORE_SNAPSHOT_COLLECTION } from '@/repositories/firestorePaths';
+import { META_COLLECTION, RESTORE_OPERATION_DOC, RESTORE_SNAPSHOT_COLLECTION } from '@/repositories/firestorePaths';
 import type { Category, Expense, SyncedPreferences } from '@/models/types';
 import type { CategoryBudget } from '@/services/categoryBudgets';
 import type { RecurringTemplate } from '@/services/recurrence';
 import type { OccurrenceReceipt } from '@/services/recurringBackupSection';
 import { RESTORE_BATCH_CHUNK_SIZE } from '@/services/restoreLimits';
 import { checkSnapshotPayload, packSnapshotChunks } from '@/services/snapshotChunks';
+import { RECOVERY_LEASE_DURATION_MS } from '@/services/restoreOperation';
+import type { SnapshotMeta } from '@/services/backupReplace';
 
 /**
  * Creates persistent, chunked safety snapshot documents under /users/{userId}/restoreSnapshot/.
@@ -34,11 +37,30 @@ export async function createSafetySnapshot(
   categoryBudgets?: CategoryBudget[],
   recurringTemplates?: RecurringTemplate[],
   recurringReceipts?: OccurrenceReceipt[],
-): Promise<{ chunkCount: number; totalExpenses: number; totalCategories: number; receiptChunkCount?: number }> {
+  lease?: { holderId: string; fencingToken: number },
+): Promise<SnapshotMeta> {
   const db = getFirebaseFirestore();
   if (!db) throw new Error('FIRESTORE_UNAVAILABLE');
 
   const now = Date.now();
+  const journal = doc(db, 'users', userId, META_COLLECTION, RESTORE_OPERATION_DOC);
+  const writeChunk = async (id: string, payload: object) => {
+    const ref = doc(db, 'users', userId, RESTORE_SNAPSHOT_COLLECTION, id);
+    if (!lease) return setDoc(ref, payload);
+    await runTransaction(db, async tx => {
+      const current = (await tx.get(journal)).data();
+      if (current?.operationId !== operationId || current.phase !== 'PREPARING' ||
+          current.progress?.leaseHolder !== lease.holderId ||
+          current.progress?.fencingToken !== lease.fencingToken) {
+        throw new Error('LEASE_LOST');
+      }
+      const currentTime = Date.now();
+      if (current.progress.leaseExpiresAt - currentTime < RECOVERY_LEASE_DURATION_MS / 3) {
+        tx.update(journal, { 'progress.leaseExpiresAt': currentTime + RECOVERY_LEASE_DURATION_MS });
+      }
+      tx.set(ref, payload);
+    });
+  };
   const base = { operationId, ownerUid: userId, createdAt: now };
   const chunkHeader = { ...base, chunkIndex: 0, chunkCount: 0 };
   const expenseChunks = packSnapshotChunks(expenses.map((e) => ({
@@ -90,15 +112,13 @@ export async function createSafetySnapshot(
   };
   checkSnapshotPayload(meta);
   const metaRef = doc(db, 'users', userId, RESTORE_SNAPSHOT_COLLECTION, 'meta');
-  await setDoc(metaRef, meta);
+  await writeChunk('meta', meta);
 
   for (const [chunkIndex, rows] of expenseChunks.entries()) {
-    const chunkRef = doc(db, 'users', userId, RESTORE_SNAPSHOT_COLLECTION, `chunk_${chunkIndex}`);
-    await setDoc(chunkRef, { ...base, chunkIndex, chunkCount, expenses: rows });
+    await writeChunk(`chunk_${chunkIndex}`, { ...base, chunkIndex, chunkCount, expenses: rows });
   }
   for (const [chunkIndex, rows] of receiptChunks.entries()) {
-    const chunkRef = doc(db, 'users', userId, RESTORE_SNAPSHOT_COLLECTION, `receipt_chunk_${chunkIndex}`);
-    await setDoc(chunkRef, { ...base, chunkIndex, chunkCount: receiptChunkCount, recurringReceipts: rows });
+    await writeChunk(`receipt_chunk_${chunkIndex}`, { ...base, chunkIndex, chunkCount: receiptChunkCount, recurringReceipts: rows });
   }
 
   // Verify write back
@@ -110,6 +130,7 @@ export async function createSafetySnapshot(
   return {
     chunkCount,
     receiptChunkCount,
+    totalReceipts: recurringReceipts?.length ?? 0,
     totalExpenses: expenses.length,
     totalCategories: categories.length,
   };
@@ -118,7 +139,7 @@ export async function createSafetySnapshot(
 /**
  * Reads back the stored safety snapshot.
  */
-export async function readSafetySnapshot(userId: string): Promise<{
+export async function readSafetySnapshot(userId: string, expected?: SnapshotMeta): Promise<{
   operationId: string;
   expenses: Expense[];
   categories: Category[];
@@ -141,6 +162,7 @@ export async function readSafetySnapshot(userId: string): Promise<{
   const metaData = (metaSnap.data() ?? {}) as Record<string, unknown>;
   const snapshotOperationId = safety.operationId(metaData);
   const snapshotChunkCount = safety.chunkCount(metaData, 'chunkCount');
+  safety.requireCount(expected?.chunkCount ?? null, snapshotChunkCount, 'meta.chunkCount');
   const snapshotCategories = safety.categories(metaData);
   safety.requireCount(
     safety.declaredCount(metaData, 'totalCategories'),
@@ -156,12 +178,17 @@ export async function readSafetySnapshot(userId: string): Promise<{
     const chunkRef = doc(db, 'users', userId, RESTORE_SNAPSHOT_COLLECTION, `chunk_${i}`);
     const chunkSnap = await getDocFromServer(chunkRef);
     if (!chunkSnap.exists() || chunkSnap.data().operationId !== snapshotOperationId) throw new Error('SNAPSHOT_CHUNK_MISSING_OR_CHANGED');
-    allExpenses.push(...safety.expenses(chunkSnap.data() as Record<string, unknown>, `chunk_${i}`));
+    const data = chunkSnap.data();
+    safety.checkChunkHeader(data, `chunk_${i}`, i, snapshotChunkCount);
+    allExpenses.push(...safety.expenses(data, `chunk_${i}`));
   }
   safety.requireCount(safety.declaredCount(metaData, 'totalExpenses'), allExpenses.length, 'meta.totalExpenses');
+  safety.requireCount(expected?.totalExpenses ?? null, allExpenses.length, 'meta.totalExpenses');
+  safety.requireCount(expected?.totalCategories ?? null, snapshotCategories.length, 'meta.totalCategories');
 
   const allReceipts: OccurrenceReceipt[] = [];
   const receiptChunkCount = safety.chunkCount(metaData, 'receiptChunkCount', 'meta', 0);
+  safety.requireCount(expected?.receiptChunkCount ?? null, receiptChunkCount, 'meta.receiptChunkCount');
   if (receiptChunkCount > 0) {
     for (let i = 0; i < receiptChunkCount; i++) {
       const chunkRef = doc(db, 'users', userId, RESTORE_SNAPSHOT_COLLECTION, `receipt_chunk_${i}`);
@@ -172,12 +199,19 @@ export async function readSafetySnapshot(userId: string): Promise<{
         throw new Error('SNAPSHOT_CHUNK_MISSING_OR_CHANGED');
       }
       const data = chunkSnap.data() as Record<string, unknown>;
+      safety.checkChunkHeader(data, `receipt_chunk_${i}`, i, receiptChunkCount);
       allReceipts.push(...safety.receipts(data.recurringReceipts, `receipt_chunk_${i}.recurringReceipts`));
     }
   } else {
     allReceipts.push(...safety.receipts(metaData.recurringReceipts, 'meta.recurringReceipts'));
   }
   safety.requireCount(safety.declaredCount(metaData, 'totalReceipts'), allReceipts.length, 'meta.totalReceipts');
+  safety.requireCount(expected?.totalReceipts ?? null, allReceipts.length, 'meta.totalReceipts');
+  safety.checkUniqueIds(allExpenses.map(row => row.id), 'expenses');
+  safety.checkUniqueIds(allReceipts.map(row => row.id), 'recurringReceipts');
+  safety.checkUniqueIds(snapshotCategories.map(row => row.id), 'meta.categories');
+  safety.checkUniqueIds(snapshotBudgets?.map(row => row.categoryId), 'meta.categoryBudgets');
+  safety.checkUniqueIds(snapshotTemplates?.map(row => row.id), 'meta.recurringTemplates');
 
   return {
     categoryBudgets: snapshotBudgets,

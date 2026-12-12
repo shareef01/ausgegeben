@@ -13,6 +13,7 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.FirebaseFirestoreSettings
 import com.google.firebase.firestore.MemoryCacheSettings
 import com.google.firebase.firestore.Source
@@ -687,21 +688,25 @@ class FirestoreEmulatorRecoveryTest {
         assertTrue(repository.restoreBackup(modern.copy(categoryBudgets = listOf(budget.copy(monthlyLimit = 50.0))), uid).isSuccess)
         assertEquals(50.0, repository.getCategoryBudgets(uid).single().monthlyLimit, 0.0)
         assertTrue(repository.saveCategoryBudget(uid, cat.id, budget.copy(monthlyLimit = 25.0), repository.getCategoryBudgets(uid).single().updatedAt).isSuccess)
-        assertTrue(repository.executeReplace(modern, uid).isSuccess)
+        assertEquals("FAULT_INJECTED_BEFORE_PREFERENCES", repository.executeReplace(
+            modern, uid, ReplacePlanner.ReplaceFaultHooks(failBeforePreferences = true),
+        ).exceptionOrNull()?.message)
         assertEquals(2, repository.getCategoryBudgets(uid).size)
         assertEquals(50.0, repository.getCategoryBudgets(uid).first { it.categoryId == cat.id }.monthlyLimit, 0.0)
         assertTrue(repository.rollbackReplace(repository.getRestoreOperation(uid)!!, uid).isSuccess)
         assertEquals(listOf(cat.id), repository.getCategoryBudgets(uid).map { it.categoryId })
         assertEquals(25.0, repository.getCategoryBudgets(uid).single().monthlyLimit, 0.0)
         val empty = format.parseBackup(modernJson)!!
-        assertTrue(repository.executeReplace(empty, uid).isSuccess)
+        assertEquals("FAULT_INJECTED_BEFORE_PREFERENCES", repository.executeReplace(
+            empty, uid, ReplacePlanner.ReplaceFaultHooks(failBeforePreferences = true),
+        ).exceptionOrNull()?.message)
         assertTrue(repository.getCategoryBudgets(uid).isEmpty())
         val emptyOperation = repository.getRestoreOperation(uid)!!
         assertTrue(repository.rollbackReplace(emptyOperation.copy(operationId = "stale-operation"), uid).isFailure)
         db.disableNetwork().await()
         try { assertTrue(repository.rollbackReplace(emptyOperation, uid).isFailure) }
         finally { db.enableNetwork().await() }
-        assertEquals(com.aus.ausgegeben.util.ReplacePlanner.RestorePhase.COMPLETED, repository.getRestoreOperation(uid)!!.phase)
+        assertEquals(com.aus.ausgegeben.util.ReplacePlanner.RestorePhase.FAILED_RECOVERABLE, repository.getRestoreOperation(uid)!!.phase)
         assertTrue(repository.getCategoryBudgets(uid).isEmpty())
         assertTrue(repository.rollbackReplace(emptyOperation, uid).isSuccess)
         assertEquals(25.0, repository.getCategoryBudgets(uid).single().monthlyLimit, 0.0)
@@ -944,11 +949,12 @@ class FirestoreEmulatorRecoveryTest {
     @Test
     fun rel2_failedResumeKeepsOriginalSnapshot_andRollbackRestoresDeletedLegacyRow() = runRecoveryTest {
         val prefRef = db.document("users/$uid/settings/preferences")
+        val liveRevision = System.currentTimeMillis() + 120_000L
         val originalPrefs = mapOf(
             "currency" to "EUR", "locale" to "en", "themeMode" to "system",
             "onboardingComplete" to true, "dailyReminder" to false,
             "reminderHour" to 19, "reminderMinute" to 0, "analyticsPeriod" to "this_month",
-            "monthlyBudget" to null, "updatedAt" to System.currentTimeMillis(),
+            "monthlyBudget" to null, "updatedAt" to liveRevision,
         )
         prefRef.set(originalPrefs).await()
         seedExpense(
@@ -979,8 +985,13 @@ class FirestoreEmulatorRecoveryTest {
         )
         assertEquals("FAULT_INJECTED_DURING_VERIFICATION", failedVerification.exceptionOrNull()?.message)
         assertEquals("EUR", prefRef.get(Source.SERVER).await().getString("currency"))
-        val liveRevision = System.currentTimeMillis() + 120_000L
-        prefRef.update(mapOf("currency" to "USD", "updatedAt" to liveRevision)).await()
+        val interveningEdit = runCatching {
+            prefRef.update(mapOf("currency" to "USD", "updatedAt" to liveRevision + 1)).await()
+        }
+        assertEquals(
+            FirebaseFirestoreException.Code.PERMISSION_DENIED,
+            (interveningEdit.exceptionOrNull() as? FirebaseFirestoreException)?.code,
+        )
         op = repository.getRestoreOperation(uid)
         val rolledBack = repository.rollbackReplace(op!!, uid)
         assertTrue("rollback failed: ${rolledBack.exceptionOrNull()}", rolledBack.isSuccess)

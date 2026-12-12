@@ -169,6 +169,15 @@ export function operationId(meta: Row, path = 'meta'): string {
   return text(meta, 'operationId', path, { max: 64 });
 }
 
+export function checkChunkHeader(chunk: Row, path: string, index: number, count: number): void {
+  requireCount(declaredCount(chunk, 'chunkIndex', path), index, `${path}.chunkIndex`);
+  requireCount(declaredCount(chunk, 'chunkCount', path), count, `${path}.chunkCount`);
+}
+
+export function checkUniqueIds(ids: string[] | undefined, path: string): void {
+  if (ids && new Set(ids).size !== ids.length) fail(path, 'duplicate document IDs');
+}
+
 export function categories(meta: Row, path = 'meta'): Category[] {
   return asRows(meta.categories, `${path}.categories`).map((rowValue, index) => {
     const rowPath = `${path}.categories[${index}]`;

@@ -26,11 +26,7 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { SettingsRow } from '@/components/SettingsRow';
 import { IconAlertTriangle, IconShield, IconUpload } from '@/components/Icons';
 import packageJson from '../../package.json';
-
-function isFirestoreAtCapacity(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && 'code' in error &&
-    error.code === 'resource-exhausted';
-}
+import { canCancelSnapshotCapture, isRestoreQuotaError, RECOVERY_QUOTA_ERROR } from '@/services/restoreOperation';
 
 /**
  * Backup export, restore (merge) and Replace on the Settings screen: the state, the
@@ -171,7 +167,7 @@ export function useSettingsBackup() {
       );
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : '';
-      if (isFirestoreAtCapacity(err)) {
+      if (isRestoreQuotaError(err)) {
         useToastStore.getState().show(t('settingsFirestoreAtCapacity'));
       } else if (msg === 'AUTH_ACCOUNT_CHANGED') {
         useToastStore.getState().show(t('settingsRestoreAuthChanged'));
@@ -251,7 +247,7 @@ export function useSettingsBackup() {
     } catch (err: unknown) {
       const msg = err instanceof Error && err.message === 'SNAPSHOT_TOO_LARGE'
         ? t('settingsSnapshotTooLarge')
-        : isFirestoreAtCapacity(err) ? t('settingsFirestoreAtCapacity') : t('backupErrorGeneric');
+        : isRestoreQuotaError(err) ? t('settingsFirestoreAtCapacity') : t('backupErrorGeneric');
       useToastStore.getState().show(t('settingsReplaceFailed', { error: msg }));
       setShowReplaceConfirm(false);
       setPendingReplace(null);
@@ -283,9 +279,10 @@ export function useSettingsBackup() {
       await rollbackReplace(unresolvedOp, user.uid);
       const op = await getRestoreOperation(user.uid);
       setUnresolvedOp(op);
-      useToastStore.getState().show(t('settingsReplaceRollbackSuccess'));
+      useToastStore.getState().show(t(canCancelSnapshotCapture(unresolvedOp)
+        ? 'settingsReplaceCancelSuccess' : 'settingsReplaceRollbackSuccess'));
     } catch (err: unknown) {
-      const msg = isFirestoreAtCapacity(err) ? t('settingsFirestoreAtCapacity') : t('backupErrorGeneric');
+      const msg = isRestoreQuotaError(err) ? t('settingsFirestoreAtCapacity') : t('backupErrorGeneric');
       useToastStore.getState().show(t('settingsReplaceRollbackFailed', { error: msg }));
       void getRestoreOperation(user.uid).then(setUnresolvedOp);
     } finally {
@@ -350,7 +347,9 @@ export function ReplaceUnresolvedBanner({ backup }: { backup: SettingsBackupStat
               ? t('settingsReplaceRollbackSuccess')
               : unresolvedOp.initiatorPlatform && unresolvedOp.initiatorPlatform !== 'web'
                 ? t('settingsReplaceForeignPlatform', { platform: unresolvedOp.initiatorPlatform })
-                : `${t('settingsReplaceUnresolvedBanner')} (${unresolvedOp.phase})`}
+                : unresolvedOp.error === RECOVERY_QUOTA_ERROR
+                  ? t('settingsReplaceQuotaWait')
+                  : t('settingsReplaceUnresolvedBanner')}
         </p>
         <div className="settings-replace-unresolved__actions">
           {unresolvedOp.phase === 'COMPLETED' || unresolvedOp.phase === 'ROLLED_BACK' ? (
@@ -374,14 +373,14 @@ export function ReplaceUnresolvedBanner({ backup }: { backup: SettingsBackupStat
                   {t('settingsReplaceResume')}
                 </button>
               )}
-              {unresolvedOp.snapshotMeta ? (
+              {unresolvedOp.snapshotMeta || canCancelSnapshotCapture(unresolvedOp) ? (
                 <button
                   type="button"
                   className="settings-replace-unresolved__action settings-replace-unresolved__action--destructive"
                   disabled={replacingBackup}
                   onClick={() => void handleRollbackReplace()}
                 >
-                  {t('settingsReplaceRollback')}
+                  {t(canCancelSnapshotCapture(unresolvedOp) ? 'settingsReplaceCancel' : 'settingsReplaceRollback')}
                 </button>
               ) : null}
             </>

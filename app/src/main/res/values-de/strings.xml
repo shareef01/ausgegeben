@@ -138,7 +138,10 @@
     <string name="settings_replace_success">daten erfolgreich ersetzt</string>
     <string name="settings_replace_fingerprint_mismatch">Die ausgewählte Sicherung passt nicht zum unvollständigen Vorgang.</string>
     <string name="settings_replace_unresolved_banner">eine vorherige backup-ersetzung wurde nicht abgeschlossen.</string>
+    <string name="settings_replace_quota_wait">Das Ersetzen pausiert, weil das Cloud-Kontingent erschöpft ist. Setze es fort oder stelle die vorherigen Daten wieder her, sobald wieder Kontingent verfügbar ist.</string>
     <string name="settings_replace_resume">ersetzung fortsetzen</string>
+    <string name="settings_replace_cancel">Ersetzen abbrechen</string>
+    <string name="settings_replace_cancel_success">Das Ersetzen wurde abgebrochen, bevor Einträge geändert wurden</string>
     <string name="settings_replace_rollback">vorherige daten wiederherstellen</string>
     <string name="settings_replace_dismiss">verwerfen</string>
     <string name="settings_replace_rollback_success">vorherige daten aus dem sicherheits-snapshot wiederhergestellt</string>

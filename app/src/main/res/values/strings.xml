@@ -137,7 +137,10 @@
     <string name="settings_replace_success">Data replaced successfully</string>
     <string name="settings_replace_fingerprint_mismatch">Selected backup does not match the unfinished operation.</string>
     <string name="settings_replace_unresolved_banner">A previous backup replacement did not finish.</string>
+    <string name="settings_replace_quota_wait">Replacement is paused because cloud quota was reached. Resume or roll back when quota is available.</string>
     <string name="settings_replace_resume">Resume replacement</string>
+    <string name="settings_replace_cancel">Cancel replacement</string>
+    <string name="settings_replace_cancel_success">Replacement cancelled before changing your records</string>
     <string name="settings_replace_rollback">Restore previous data</string>
     <string name="settings_replace_dismiss">Dismiss</string>
     <string name="settings_replace_rollback_success">Previous data restored from safety snapshot</string>

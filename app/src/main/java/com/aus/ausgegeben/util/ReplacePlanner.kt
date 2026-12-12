@@ -50,8 +50,8 @@ object ReplacePlanner {
         val chunkCount: Int,
         val totalExpenses: Int,
         val totalCategories: Int,
-        val receiptChunkCount: Int = 0,
-        val totalReceipts: Int = 0,
+        val receiptChunkCount: Int? = null,
+        val totalReceipts: Int? = null,
     )
 
     data class RestoreOperationDoc(
@@ -70,6 +70,14 @@ object ReplacePlanner {
         val initiatorPlatform: String = "android",
     )
 
+    internal const val CAPTURING_SNAPSHOT = "capturing_snapshot"
+    internal const val RECOVERY_QUOTA_ERROR = "RESOURCE_EXHAUSTED"
+
+    internal fun canCancelSnapshotCapture(op: RestoreOperationDoc): Boolean =
+        op.snapshotMeta == null && op.progress?.step == CAPTURING_SNAPSHOT &&
+            (op.phase == RestorePhase.PREPARING ||
+                (op.phase == RestorePhase.FAILED_RECOVERABLE && op.failedFromPhase == RestorePhase.PREPARING))
+
     data class ReplaceFaultHooks(
         val failAfterSnapshot: Boolean = false,
         val failAfterCategoryBatch: Int? = null,
@@ -78,6 +86,7 @@ object ReplacePlanner {
         val failBeforePreferences: Boolean = false,
         val failDuringVerification: Boolean = false,
         val failDuringRollback: Boolean = false,
+        val beforeIo: (suspend (kind: String, checkpoint: String) -> Unit)? = null,
     )
 
     data class ReplaceResult(

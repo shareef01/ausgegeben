@@ -623,13 +623,13 @@ export const expenseRepository = {
     if (!userId || !fs()) return false;
     try {
       // Offline, a server read only waits out the SDK's connection timeout before
-      // falling back to the cache anyway. The rules independently enforce fencing
-      // on APPLYING / ROLLING_BACK / VERIFYING at the server trust boundary.
+      // falling back to the cache anyway. Rules independently enforce recovery fencing.
       const ref = metaDoc(userId, RESTORE_OPERATION_DOC);
       const snap = isKnownOffline() ? await getDocFromCache(ref) : await getDoc(ref);
       if (!snap.exists()) return false;
       const data = snap.data();
       const phase = data?.phase;
+      if (data?.snapshotMeta && phase !== 'COMPLETED' && phase !== 'ROLLED_BACK') return true;
       if (
         phase !== 'PREPARING' &&
         phase !== 'SNAPSHOT_READY' &&
@@ -640,7 +640,7 @@ export const expenseRepository = {
         return false;
       }
       const expiresAt = data?.progress?.leaseExpiresAt;
-      // Treat expired leases as no longer actively blocking ordinary writes.
+      // Only an unsealed preparation can stop blocking as its lease expires.
       if (typeof expiresAt === 'number' && expiresAt > 0 && expiresAt < Date.now()) {
         return false;
       }
