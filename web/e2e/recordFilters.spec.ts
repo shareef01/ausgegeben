@@ -76,6 +76,9 @@ test('Records composite filters, reactive results, clear and account boundary', 
   await expect(page.locator('.record-filters .period-select__trigger')).toHaveAttribute('aria-expanded', 'false');
   await page.locator('.record-filters .period-select__trigger').click();
   await page.getByRole('option', { name: en.recordPeriodAllTime, exact: true }).click();
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { recordMetrics: { calls: number } }).recordMetrics.calls,
+  )).toBe(1);
   await expect(page.locator('.txn-row-wrap')).toHaveCount(1);
   expect(await search.inputValue()).toBe('coffee');
   expect(await page.evaluate(() => (window as unknown as { recordMetrics: { budgetCalls: number } }).recordMetrics.budgetCalls)).toBe(0);
@@ -85,6 +88,9 @@ test('Records composite filters, reactive results, clear and account boundary', 
   });
   await page.locator('.record-filters .period-select__trigger').click();
   await page.getByRole('option', { name: en.recordPeriodThisMonth, exact: true }).click();
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { recordMetrics: { calls: number } }).recordMetrics.calls,
+  )).toBe(2);
   await expect(page.locator('.txn-row-wrap')).toHaveCount(1);
   await page.evaluate(() => {
     const callback = (window as unknown as { previousRecordCallback: (rows: unknown[], error: boolean, cached: boolean) => void }).previousRecordCallback;
