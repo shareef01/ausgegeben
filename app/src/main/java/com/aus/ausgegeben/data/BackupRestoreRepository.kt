@@ -31,9 +31,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.tasks.await
 
 /**
- * Records per safety-snapshot document, matching web's restoreLimits.ts. 300 keeps a
- * worst-case chunk (2,000-character notes plus every bounded legacy field) under
- * Firestore's 1 MiB document limit.
+ * Maximum records per safety-snapshot document, matching web's restoreLimits.ts.
+ * SnapshotChunks also limits each document by its estimated UTF-8 size.
  */
 internal const val SNAPSHOT_CHUNK_SIZE = 300
 
@@ -752,20 +751,41 @@ internal class BackupRestoreRepository(
         expenseLegacyFields: Map<String, Map<String, Any>> = emptyMap(),
     ): ReplacePlanner.SnapshotMeta {
         val now = System.currentTimeMillis()
-        val chunkSize = SNAPSHOT_CHUNK_SIZE
-        val chunkCount = if (expenses.isEmpty()) 1 else (expenses.size + chunkSize - 1) / chunkSize
-
         val currentRecurring = getRecurringBackupSection(u)
-        val receiptsChunkSize = SNAPSHOT_CHUNK_SIZE
-        val receiptChunkCount = if (currentRecurring.receipts.isEmpty()) 0 else (currentRecurring.receipts.size + receiptsChunkSize - 1) / receiptsChunkSize
-        // Refuse before writing anything: the rules reject chunk_100 onward, and failing
-        // here leaves the account untouched rather than with a partial snapshot.
-        check(chunkCount <= MAX_SNAPSHOT_CHUNKS && receiptChunkCount <= MAX_SNAPSHOT_CHUNKS) { "SNAPSHOT_TOO_LARGE" }
+        val base = mapOf("operationId" to operationId, "ownerUid" to u, "createdAt" to now)
+        val header = base + mapOf("chunkIndex" to 0, "chunkCount" to 0)
+        val expenseChunks = packSnapshotChunks(
+            expenses.map { e ->
+                mapOf(
+                    "id" to e.id,
+                    "amount" to e.amount,
+                    "dateMillis" to e.dateMillis,
+                    "categoryId" to e.categoryId,
+                    "note" to e.note,
+                    "transactionType" to e.transactionType,
+                    "deleted" to e.deleted,
+                    "updatedAt" to now,
+                ) + expenseLegacyFields[e.id].orEmpty()
+            },
+            header + ("expenses" to emptyList<Any>()),
+        ).ifEmpty { listOf(emptyList()) } // Older readers expect one chunk for an empty account.
+        val receiptChunks = packSnapshotChunks(
+            currentRecurring.receipts.map {
+                mapOf(
+                    "id" to it.id,
+                    "templateId" to it.templateId,
+                    "scheduledDate" to it.scheduledDate,
+                    "expenseId" to it.expenseId,
+                    "createdAt" to it.createdAt,
+                )
+            },
+            header + ("recurringReceipts" to emptyList<Any>()),
+        )
+        val chunkCount = expenseChunks.size
+        val receiptChunkCount = receiptChunks.size
 
         val metaPayload = buildMap<String, Any?> {
-            put("operationId", operationId)
-            put("ownerUid", u)
-            put("createdAt", now)
+            putAll(base)
             put("chunkCount", chunkCount)
             put("totalExpenses", expenses.size)
             put("totalCategories", categories.size)
@@ -805,43 +825,19 @@ internal class BackupRestoreRepository(
                 },
             )
         }
+        // Preflight all payloads before writing metadata or chunks.
+        checkSnapshotPayload(metaPayload)
         snapshotDoc(u, "meta").set(metaPayload).await()
 
-        for (i in 0 until receiptChunkCount) {
-            val chunkReceipts = currentRecurring.receipts.drop(i * receiptsChunkSize).take(receiptsChunkSize)
-            val chunkPayload = mapOf(
-                "operationId" to operationId,
-                "ownerUid" to u,
-                "createdAt" to now,
-                "chunkIndex" to i,
-                "chunkCount" to receiptChunkCount,
-                "recurringReceipts" to chunkReceipts.map { mapOf("id" to it.id, "templateId" to it.templateId, "scheduledDate" to it.scheduledDate, "expenseId" to it.expenseId, "createdAt" to it.createdAt) },
-            )
-            snapshotDoc(u, "receipt_chunk_$i").set(chunkPayload).await()
+        for ((i, rows) in receiptChunks.withIndex()) {
+            snapshotDoc(u, "receipt_chunk_$i").set(
+                base + mapOf("chunkIndex" to i, "chunkCount" to receiptChunkCount, "recurringReceipts" to rows),
+            ).await()
         }
-
-        for (i in 0 until chunkCount) {
-            val chunkExpenses = expenses.drop(i * chunkSize).take(chunkSize)
-            val chunkPayload = mapOf(
-                "operationId" to operationId,
-                "ownerUid" to u,
-                "createdAt" to now,
-                "chunkIndex" to i,
-                "chunkCount" to chunkCount,
-                "expenses" to chunkExpenses.map { e ->
-                    mapOf(
-                        "id" to e.id,
-                        "amount" to e.amount,
-                        "dateMillis" to e.dateMillis,
-                        "categoryId" to e.categoryId,
-                        "note" to e.note,
-                        "transactionType" to e.transactionType,
-                        "deleted" to e.deleted,
-                        "updatedAt" to now,
-                    ) + expenseLegacyFields[e.id].orEmpty()
-                },
-            )
-            snapshotDoc(u, "chunk_$i").set(chunkPayload).await()
+        for ((i, rows) in expenseChunks.withIndex()) {
+            snapshotDoc(u, "chunk_$i").set(
+                base + mapOf("chunkIndex" to i, "chunkCount" to chunkCount, "expenses" to rows),
+            ).await()
         }
 
         val checkMeta = snapshotDoc(u, "meta").get().await()
@@ -1293,6 +1289,9 @@ internal class BackupRestoreRepository(
             if (currentPhase != ReplacePlanner.RestorePhase.COMPLETED &&
                 (preparingWritten || currentPhase != ReplacePlanner.RestorePhase.PREPARING || snapshotMeta != null)
             ) {
+                // Size preflight runs before any snapshot or ledger write.
+                val preflightRejected = currentPhase == ReplacePlanner.RestorePhase.PREPARING &&
+                    snapshotMeta == null && errorMsg == "SNAPSHOT_TOO_LARGE"
                 try {
                     setRestoreOperation(
                         expectedUid,
@@ -1301,7 +1300,8 @@ internal class BackupRestoreRepository(
                             ownerUid = expectedUid,
                             mode = "replace",
                             backupFingerprint = ReplacePlanner.computeBackupFingerprint(backup),
-                            phase = ReplacePlanner.RestorePhase.FAILED_RECOVERABLE,
+                            phase = if (preflightRejected) ReplacePlanner.RestorePhase.ROLLED_BACK
+                                else ReplacePlanner.RestorePhase.FAILED_RECOVERABLE,
                             createdAt = initialCreatedAt,
                             updatedAt = nextOpUpdatedAt(),
                             snapshotMeta = snapshotMeta,
@@ -1313,7 +1313,7 @@ internal class BackupRestoreRepository(
                             // immediate resume or rollback fail as a concurrent client.
                             progress = ReplacePlanner.RestoreJournalProgress(
                                 leaseHolder = currentClientId,
-                                leaseExpiresAt = 0L,
+                                leaseExpiresAt = if (preflightRejected) System.currentTimeMillis() + 60_000L else 0L,
                                 fencingToken = fencingToken,
                             ),
                         ),

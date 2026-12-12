@@ -502,20 +502,15 @@ service cloud.firestore {
     }
 
     function restoreOperationCanDelete() {
-      let progress = resource.data.get('progress', {});
-      let holder = progress.get('leaseHolder', '');
-      let expiresAt = progress.get('leaseExpiresAt', 0);
-      return resource.data.phase in ['COMPLETED', 'ROLLED_BACK']
-        || holder == ''
-        || expiresAt < request.time.toMillis();
+      // Lease expiry permits a recovery client to take over. Cleanup requires
+      // the operation to have reached a terminal state.
+      return resource.data.phase in ['COMPLETED', 'ROLLED_BACK'];
     }
 
     function restoreSnapshotCanDelete(userId) {
       let opPath = /databases/$(database)/documents/users/$(userId)/meta/restoreOperation;
       return !exists(opPath)
-        || get(opPath).data.phase in ['COMPLETED', 'ROLLED_BACK', 'PREPARING']
-        || get(opPath).data.get('progress', {}).get('leaseHolder', '') == ''
-        || get(opPath).data.get('progress', {}).get('leaseExpiresAt', 0) < request.time.toMillis();
+        || get(opPath).data.phase in ['COMPLETED', 'ROLLED_BACK'];
     }
 
     function validSnapshotDoc() {
@@ -547,9 +542,9 @@ service cloud.firestore {
     // Firestore's 1 MiB of arbitrary data. What can be bounded is how many there are:
     // only the IDs both clients write (meta, chunk_0..99, receipt_chunk_0..99), so one
     // account holds at most ~200 MiB here instead of filling the project's shared Spark
-    // storage. At SNAPSHOT_CHUNK_SIZE = 300 that covers 30,000 transactions; clients
-    // refuse a larger replace before writing any snapshot document, while the account
-    // is still untouched. Keep these numbers in step with
+    // storage. At 300 records per chunk that covers up to 30,000 transactions.
+    // Clients also pack by size and reject a snapshot that exceeds either bound
+    // before writing any snapshot document. Keep these numbers in step with
     // web/src/services/restoreLimits.ts and BackupRestoreRepository.createSafetySnapshot.
     function validSnapshotChunkId(id) {
       return id == 'meta' || id.matches('^(receipt_)?chunk_([0-9]|[1-9][0-9])$');

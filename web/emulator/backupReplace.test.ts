@@ -63,6 +63,29 @@ describe('backupReplace on real Firestore emulator with rules enforced', () => {
     expect(written.empty).toBe(true);
   });
 
+  it('round-trips an account with multibyte notes through a replace safety snapshot', async () => {
+    const db = enforcedFirestore();
+    const backup = createTestBackup({ numExpenses: 1 });
+    const category = backup.categories[0];
+    await setDoc(doc(db, 'users', TEST_UID, 'categories', category.id), {
+      ...category, updatedAt: 1000,
+    });
+    const note = '界'.repeat(1_500);
+    const expense = { ...backup.expenses[0], note, updatedAt: 1000 };
+    const ids = Array.from({ length: 300 }, (_, i) => `original-${i}`);
+    for (let i = 0; i < ids.length; i += 25) {
+      await Promise.all(ids.slice(i, i + 25).map((id) => (
+        setDoc(doc(db, 'users', TEST_UID, 'expenses', id), { ...expense, id })
+      )));
+    }
+
+    await expect(executeReplace(backup, TEST_UID, { failAfterSnapshot: true }))
+      .rejects.toThrow('FAULT_INJECTED_AFTER_SNAPSHOT');
+    const snapshot = await readSafetySnapshot(TEST_UID);
+    expect(snapshot.expenses.map(({ id }) => id).sort()).toEqual(ids.sort());
+    expect(snapshot.expenses.every((row) => row.note === note)).toBe(true);
+  });
+
   function createTestBackup(params?: {
     numExpenses?: number;
     prefix?: string;

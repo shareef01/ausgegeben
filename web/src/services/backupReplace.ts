@@ -833,14 +833,17 @@ export async function executeReplace(
     // must journal FAILED_RECOVERABLE with leaseExpiresAt: 0 so the 60s lease is released
     // immediately instead of stranding retries (N-04).
     if (currentPhase !== 'COMPLETED' && (preparingWritten || currentPhase !== 'PREPARING' || snapshotMeta)) {
-      // Mark as FAILED_RECOVERABLE
+      // The size preflight runs before any snapshot or ledger write. There is
+      // nothing to recover, so let the user start over with another backup.
+      const preflightRejected = currentPhase === 'PREPARING' && !snapshotMeta &&
+        errorMsg === 'SNAPSHOT_TOO_LARGE';
       try {
         await setRestoreOperation(expectedUid, {
           operationId,
           ownerUid: expectedUid,
           mode: 'replace',
           backupFingerprint: await computeBackupFingerprint(backup),
-          phase: 'FAILED_RECOVERABLE',
+          phase: preflightRejected ? 'ROLLED_BACK' : 'FAILED_RECOVERABLE',
           createdAt: initialCreatedAt,
           updatedAt: nextOpUpdatedAt(),
           ...(snapshotMeta ? { snapshotMeta } : {}),
@@ -849,7 +852,7 @@ export async function executeReplace(
           initiatorPlatform: 'web',
           progress: {
             leaseHolder: currentTabId,
-            leaseExpiresAt: 0,
+            leaseExpiresAt: preflightRejected ? Date.now() + RECOVERY_LEASE_DURATION_MS : 0,
             fencingToken,
           },
         });

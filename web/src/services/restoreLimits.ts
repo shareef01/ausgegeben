@@ -4,8 +4,8 @@
  */
 export const RESTORE_BATCH_CHUNK_SIZE = 400;
 /**
- * Records per safety-snapshot document. 300 keeps a worst-case chunk (2,000-character
- * notes plus every bounded legacy field) under Firestore's 1 MiB document limit.
+ * Maximum records per safety-snapshot document, as enforced by the rules.
+ * Snapshot packing also caps each document by its estimated UTF-8 size.
  */
 export const SNAPSHOT_CHUNK_SIZE = 300;
 /**

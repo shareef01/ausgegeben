@@ -1,8 +1,7 @@
 /**
  * The Replace safety snapshot: a chunked copy of the account's categories, expenses,
  * budgets, recurring templates and preferences under /users/{userId}/restoreSnapshot/,
- * written before Replace changes anything and read back by rollback. Moved out of
- * backupReplace.ts unchanged; backupReplace.ts re-exports these functions.
+ * written before Replace changes anything and read back by rollback.
  */
 import {
   collection,
@@ -20,11 +19,9 @@ import type { Category, Expense, SyncedPreferences } from '@/models/types';
 import type { CategoryBudget } from '@/services/categoryBudgets';
 import type { RecurringTemplate } from '@/services/recurrence';
 import type { OccurrenceReceipt } from '@/services/recurringBackupSection';
-import { MAX_SNAPSHOT_CHUNKS, RESTORE_BATCH_CHUNK_SIZE, SNAPSHOT_CHUNK_SIZE } from '@/services/restoreLimits';
+import { RESTORE_BATCH_CHUNK_SIZE } from '@/services/restoreLimits';
+import { checkSnapshotPayload, packSnapshotChunks } from '@/services/snapshotChunks';
 
-/**
- * Creates persistent, chunked safety snapshot documents under /users/{userId}/restoreSnapshot/.
- */
 /**
  * Creates persistent, chunked safety snapshot documents under /users/{userId}/restoreSnapshot/.
  */
@@ -42,22 +39,37 @@ export async function createSafetySnapshot(
   if (!db) throw new Error('FIRESTORE_UNAVAILABLE');
 
   const now = Date.now();
-  const chunkCount = Math.ceil(expenses.length / SNAPSHOT_CHUNK_SIZE) || 1;
-  const receiptChunkCount = recurringReceipts && recurringReceipts.length > 0
-    ? Math.ceil(recurringReceipts.length / SNAPSHOT_CHUNK_SIZE)
-    : 0;
-  // Refuse before writing anything: the rules would reject chunk_100 onward, and failing
-  // here leaves the account untouched rather than with a partial snapshot.
-  if (chunkCount > MAX_SNAPSHOT_CHUNKS || receiptChunkCount > MAX_SNAPSHOT_CHUNKS) {
-    throw new Error('SNAPSHOT_TOO_LARGE');
-  }
+  const base = { operationId, ownerUid: userId, createdAt: now };
+  const chunkHeader = { ...base, chunkIndex: 0, chunkCount: 0 };
+  const expenseChunks = packSnapshotChunks(expenses.map((e) => ({
+    id: e.id,
+    amount: e.amount,
+    dateMillis: e.dateMillis,
+    categoryId: e.categoryId,
+    note: e.note,
+    transactionType: e.transactionType,
+    updatedAt: e.updatedAt ?? now,
+    ...(e.idempotencyKey ? { idempotencyKey: e.idempotencyKey } : {}),
+    ...(e.deleted !== undefined ? { deleted: e.deleted } : {}),
+    ...(e.cloudId ? { cloudId: e.cloudId } : {}),
+    ...(e.categoryCloudId != null ? { categoryCloudId: e.categoryCloudId } : {}),
+    ...(e.receiptImagePath != null ? { receiptImagePath: e.receiptImagePath } : {}),
+  })), { ...chunkHeader, expenses: [] });
+  // Older readers expect at least one expense chunk, even for an empty account.
+  if (expenseChunks.length === 0) expenseChunks.push([]);
+  const receiptChunks = packSnapshotChunks((recurringReceipts ?? []).map((r) => ({
+    id: r.id,
+    templateId: r.templateId,
+    scheduledDate: r.scheduledDate,
+    expenseId: r.expenseId,
+    createdAt: r.createdAt,
+  })), { ...chunkHeader, recurringReceipts: [] });
+  const chunkCount = expenseChunks.length;
+  const receiptChunkCount = receiptChunks.length;
 
-  // Write snapshot metadata (unbounded recurring receipts are chunked separately to obey 1MB Firestore limit)
-  const metaRef = doc(db, 'users', userId, RESTORE_SNAPSHOT_COLLECTION, 'meta');
-  await setDoc(metaRef, {
-    operationId,
-    ownerUid: userId,
-    createdAt: now,
+  // Preflight all payloads before writing metadata or chunks.
+  const meta = {
+    ...base,
     chunkCount,
     receiptChunkCount,
     totalExpenses: expenses.length,
@@ -75,55 +87,18 @@ export async function createSafetySnapshot(
       sortOrder: c.sortOrder,
       updatedAt: c.updatedAt ?? now,
     })),
-  });
+  };
+  checkSnapshotPayload(meta);
+  const metaRef = doc(db, 'users', userId, RESTORE_SNAPSHOT_COLLECTION, 'meta');
+  await setDoc(metaRef, meta);
 
-  // Write expense chunks
-  for (let i = 0; i < chunkCount; i++) {
-    const chunkExpenses = expenses.slice(i * SNAPSHOT_CHUNK_SIZE, (i + 1) * SNAPSHOT_CHUNK_SIZE);
-    const chunkRef = doc(db, 'users', userId, RESTORE_SNAPSHOT_COLLECTION, `chunk_${i}`);
-    await setDoc(chunkRef, {
-      operationId,
-      ownerUid: userId,
-      createdAt: now,
-      chunkIndex: i,
-      chunkCount,
-      expenses: chunkExpenses.map((e) => ({
-        id: e.id,
-        amount: e.amount,
-        dateMillis: e.dateMillis,
-        categoryId: e.categoryId,
-        note: e.note,
-        transactionType: e.transactionType,
-        updatedAt: e.updatedAt ?? now,
-        ...(e.idempotencyKey ? { idempotencyKey: e.idempotencyKey } : {}),
-        ...(e.deleted !== undefined ? { deleted: e.deleted } : {}),
-        ...(e.cloudId ? { cloudId: e.cloudId } : {}),
-        ...(e.categoryCloudId != null ? { categoryCloudId: e.categoryCloudId } : {}),
-        ...(e.receiptImagePath != null ? { receiptImagePath: e.receiptImagePath } : {}),
-      })),
-    });
+  for (const [chunkIndex, rows] of expenseChunks.entries()) {
+    const chunkRef = doc(db, 'users', userId, RESTORE_SNAPSHOT_COLLECTION, `chunk_${chunkIndex}`);
+    await setDoc(chunkRef, { ...base, chunkIndex, chunkCount, expenses: rows });
   }
-
-  // Write recurring receipt chunks (chunked separately to prevent exceeding 1MB per document)
-  if (recurringReceipts && receiptChunkCount > 0) {
-    for (let i = 0; i < receiptChunkCount; i++) {
-      const chunkReceipts = recurringReceipts.slice(i * SNAPSHOT_CHUNK_SIZE, (i + 1) * SNAPSHOT_CHUNK_SIZE);
-      const chunkRef = doc(db, 'users', userId, RESTORE_SNAPSHOT_COLLECTION, `receipt_chunk_${i}`);
-      await setDoc(chunkRef, {
-        operationId,
-        ownerUid: userId,
-        createdAt: now,
-        chunkIndex: i,
-        chunkCount: receiptChunkCount,
-        recurringReceipts: chunkReceipts.map((r) => ({
-          id: r.id,
-          templateId: r.templateId,
-          scheduledDate: r.scheduledDate,
-          expenseId: r.expenseId,
-          createdAt: r.createdAt,
-        })),
-      });
-    }
+  for (const [chunkIndex, rows] of receiptChunks.entries()) {
+    const chunkRef = doc(db, 'users', userId, RESTORE_SNAPSHOT_COLLECTION, `receipt_chunk_${chunkIndex}`);
+    await setDoc(chunkRef, { ...base, chunkIndex, chunkCount: receiptChunkCount, recurringReceipts: rows });
   }
 
   // Verify write back

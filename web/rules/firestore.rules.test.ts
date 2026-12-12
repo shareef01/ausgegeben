@@ -1142,12 +1142,13 @@ describe('firestore.rules', () => {
       updatedAt: Date.now(),
     };
 
-    it('allows verified owner to create, update, read, and delete restoreOperation', async () => {
+    it('allows verified owner to create, update, and clean up a completed restore', async () => {
       const db = testEnv.authenticatedContext('alice', { email_verified: true }).firestore();
       const opRef = doc(db, 'users/alice/meta/restoreOperation');
       await assertSucceeds(setDoc(opRef, validOp));
       await assertSucceeds(getDoc(opRef));
       await assertSucceeds(updateDoc(opRef, { phase: 'SNAPSHOT_READY', updatedAt: Date.now() }));
+      await assertSucceeds(updateDoc(opRef, { phase: 'COMPLETED', updatedAt: Date.now() }));
       await assertSucceeds(deleteDoc(opRef));
     });
 
@@ -1182,7 +1183,7 @@ describe('firestore.rules', () => {
         await setDoc(doc(ctx.firestore(), 'users/alice/meta/restoreOperation'), { ...validOp, ...overrides });
       });
 
-    it('allows verified owner to create, read, update, and delete restoreSnapshot docs', async () => {
+    it('allows the verified owner to write a preparing snapshot and clean it up after completion', async () => {
       await seedOp();
       const db = testEnv.authenticatedContext('alice', { email_verified: true }).firestore();
       const chunkRef = doc(db, 'users/alice/restoreSnapshot/chunk_0');
@@ -1199,6 +1200,7 @@ describe('firestore.rules', () => {
       await assertSucceeds(setDoc(chunkRef, validChunk));
       await assertSucceeds(getDoc(chunkRef));
       await assertSucceeds(updateDoc(chunkRef, { totalExpenses: 1 }));
+      await seedOp({ phase: 'COMPLETED' });
       await assertSucceeds(deleteDoc(chunkRef));
     });
 
@@ -1230,6 +1232,23 @@ describe('firestore.rules', () => {
     describe('restoreSnapshot storage bounds', () => {
       const chunk = { operationId: 'op-123', ownerUid: 'alice', createdAt: Date.now(), chunkIndex: 0, expenses: [] };
       const alice = () => testEnv.authenticatedContext('alice', { email_verified: true }).firestore();
+
+      it('keeps recovery data until the operation is terminal even after the lease expires', async () => {
+        const db = alice();
+        const journal = doc(db, 'users/alice/meta/restoreOperation');
+        const snapshot = doc(db, 'users/alice/restoreSnapshot/chunk_0');
+        await seedOp();
+        await assertSucceeds(setDoc(snapshot, chunk));
+        const progress = { leaseHolder: 'old-client', leaseExpiresAt: 1, fencingToken: 1 };
+        for (const phase of ['PREPARING', 'SNAPSHOT_READY', 'APPLYING', 'VERIFYING', 'ROLLING_BACK', 'FAILED_RECOVERABLE']) {
+          await seedOp({ phase, progress });
+          await assertFails(deleteDoc(journal));
+          await assertFails(deleteDoc(snapshot));
+        }
+        await seedOp({ phase: 'ROLLED_BACK', progress });
+        await assertSucceeds(deleteDoc(snapshot));
+        await assertSucceeds(deleteDoc(journal));
+      });
 
       it('refuses snapshot writes when no restore is running', async () => {
         await assertFails(setDoc(doc(alice(), 'users/alice/restoreSnapshot/chunk_0'), chunk));
