@@ -87,10 +87,17 @@ test('Records composite filters, reactive results, clear and account boundary', 
     (window as unknown as { previousRecordCallback: unknown }).previousRecordCallback = metrics.lastCallback;
   });
   await page.locator('.record-filters .period-select__trigger').click();
-  await page.getByRole('option', { name: en.recordPeriodThisMonth, exact: true }).click();
+  await page.getByRole('option').nth(1).click();
   await expect.poll(() => page.evaluate(() =>
     (window as unknown as { recordMetrics: { calls: number } }).recordMetrics.calls,
   )).toBe(2);
+  await expect(page.locator('.txn-row-wrap')).toHaveCount(0);
+  expect(await page.evaluate(() => (window as unknown as { recordMetrics: { budgetCalls: number } }).recordMetrics.budgetCalls)).toBe(0);
+  await page.locator('.record-filters .period-select__trigger').click();
+  await page.getByRole('option', { name: en.recordPeriodThisMonth, exact: true }).click();
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { recordMetrics: { calls: number } }).recordMetrics.calls,
+  )).toBe(3);
   await expect(page.locator('.txn-row-wrap')).toHaveCount(1);
   await page.evaluate(() => {
     const callback = (window as unknown as { previousRecordCallback: (rows: unknown[], error: boolean, cached: boolean) => void }).previousRecordCallback;

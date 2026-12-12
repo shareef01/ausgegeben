@@ -65,8 +65,6 @@ export interface RecordUiState {
   /** Calendar-month top expense category name (Android Record chip parity). */
   topExpenseCategoryName: string | null;
   monthlyBudget: number | null;
-  /** Current calendar month up to today (soft-deletes and rows dated after today excluded): budget bar and top category. */
-  monthExpenses: Expense[];
   /** Current-month expenses dated tomorrow or later, in currency units: committed spending shown separately. */
   monthUpcoming: number;
   /** Day-key → [income, expense] from the full period (not search/type-filtered). */
