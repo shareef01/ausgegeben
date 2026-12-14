@@ -57,6 +57,11 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
+internal fun expenseRecoveryGeneration(operation: DocumentSnapshot?): String =
+    if (operation?.exists() == true) "${operation.getString("operationId")}:${operation.getString("phase")}" else ""
+
+internal fun expenseWriteFence(generation: String) = mapOf("generation" to generation, "nonce" to UUID.randomUUID().toString())
+
 @Singleton
 class AppRepository @Inject constructor(
     @ApplicationContext private val appContext: Context,
@@ -92,7 +97,7 @@ class AppRepository @Inject constructor(
             override fun legacyExpenseFields(m: Map<String, Any?>) = this@AppRepository.legacyExpenseFields(m)
             override fun roundAmount(amount: Double) = this@AppRepository.roundAmount(amount)
             override suspend fun getCategoryBudgets(u: String) = this@AppRepository.getCategoryBudgets(u)
-            override suspend fun getRecurringBackupSection(u: String) = this@AppRepository.getRecurringBackupSection(u)
+            override suspend fun getRecurringTemplatesForCapture(u: String) = recurringRepository.getAll(u)
             override suspend fun applyBudgetCollection(
                 u: String,
                 budgets: List<com.aus.ausgegeben.data.entity.CategoryBudget>,
@@ -293,7 +298,13 @@ class AppRepository @Inject constructor(
             // half-deleted account up as a working fresh one. The account is therefore
             // unusable — no categories, so nothing can be recorded — until the user either
             // retries deletion successfully.
-            if (isAccountDeletionPending()) {
+            // Cache the recovery generation before users start editing the ledger offline.
+            val deletionPending = coroutineScope {
+                val marker = async { isAccountDeletionPending() }
+                readExpenseRestore(u)
+                marker.await()
+            }
+            if (deletionPending) {
                 Log.w(TAG, "ensureSeeded skipped: account deletion incomplete")
                 return
             }
@@ -721,12 +732,15 @@ class AppRepository @Inject constructor(
             check(uid() == u) { "AUTH_ACCOUNT_CHANGED" }
             recurringRepository.restoreTemplate(u, t, t.id, fenceUpdate)
         }
-        recurringRepository.restoreReceipts(u, section.receipts, fenceUpdate)
+        // A fenced rollback can use the same server view for both operations.
+        val sealedReceipts = if (deleteExtraReceipts && fenceUpdate != null) recurringRepository.getReceipts(u) else null
+        recurringRepository.restoreReceipts(u, section.receipts, fenceUpdate, sealedReceipts)
         if (deleteExtraReceipts && fenceUpdate != null) {
             recurringRepository.deleteExtraReceipts(
                 u,
                 section.receipts.map { it.id }.toSet(),
                 fenceUpdate,
+                sealedReceipts,
             )
         }
     }
@@ -897,35 +911,32 @@ class AppRepository @Inject constructor(
             submit()
         }
 
-    private suspend fun isRestoreOperationActive(u: String): Boolean {
-        return try {
-            val snap = restoreOpDoc(u).get().await()
-            if (!snap.exists()) return false
-            val phaseStr = snap.getString("phase") ?: return false
-            val active = phaseStr == ReplacePlanner.RestorePhase.PREPARING.name ||
-                phaseStr == ReplacePlanner.RestorePhase.SNAPSHOT_READY.name ||
-                phaseStr == ReplacePlanner.RestorePhase.APPLYING.name ||
-                phaseStr == ReplacePlanner.RestorePhase.VERIFYING.name ||
-                phaseStr == ReplacePlanner.RestorePhase.ROLLING_BACK.name
-            if (!active) return false
-            val progress = snap.get("progress") as? Map<*, *>
-            val expiresAt = (progress?.get("leaseExpiresAt") as? Number)?.toLong() ?: 0L
-            if (expiresAt > 0L && expiresAt < System.currentTimeMillis()) return false
-            true
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            false
-        }
+    private suspend fun readExpenseRestore(uid: String): DocumentSnapshot? = try {
+        restoreOpDoc(uid).get().await()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null // A missing offline cache entry is provisional until the Rules check replay.
+    }
+
+    private fun isActiveExpenseRestore(snapshot: DocumentSnapshot?): Boolean {
+        val phase = snapshot?.getString("phase") ?: return false
+        if (phase == "COMPLETED" || phase == "ROLLED_BACK") return false
+        if (snapshot.get("snapshotMeta") != null || snapshot.get("captureCheckpoint") != null) return true
+        if (phase !in listOf("PREPARING", "SNAPSHOT_READY", "APPLYING", "VERIFYING", "ROLLING_BACK")) return false
+        val expiresAt = snapshot.getLong("progress.leaseExpiresAt") ?: 0L
+        return expiresAt <= 0L || expiresAt >= System.currentTimeMillis()
     }
 
     private suspend fun insertExpenseScoped(expense: Expense, idempotencyKey: String?, expectedUid: String?): Result<String> = runSuspendCatching {
         val u = uid() ?: throw IllegalStateException("Not signed in")
         check(expectedUid == null || u == expectedUid) { "AUTH_ACCOUNT_CHANGED" }
         requireVerifiedEmail()
-        if (isRestoreOperationActive(u)) {
+        val operation = readExpenseRestore(u)
+        if (isActiveExpenseRestore(operation)) {
             throw IllegalStateException("ACCOUNT_RESTORE_IN_PROGRESS")
         }
+        val writeFence = expenseWriteFence(expenseRecoveryGeneration(operation))
         if (idempotencyKey != null) {
             // Historical releases used random ids. Return an existing legacy row before
             // deriving the modern identity so an upgrade does not duplicate history.
@@ -947,7 +958,7 @@ class AppRepository @Inject constructor(
             val ref = expDoc(u, id)
             // The raw legacy-lookup field is rules-bounded; deterministic identity is
             // fixed-size and therefore still supports arbitrarily long caller keys.
-            val payload = expensePayload(e, idempotencyKey.takeIf { it.length < 128 })
+            val payload = expensePayload(e, idempotencyKey.takeIf { it.length < 128 }) + ("writeFence" to writeFence)
 
             // Cache-first lookup to allow offline idempotent insertion
             val cached = try { ref.get(Source.CACHE).await() } catch (_: Exception) { null }
@@ -985,14 +996,16 @@ class AppRepository @Inject constructor(
             amount = roundAmount(expense.amount),
             note = expense.note.trim().take(2000)
         )
-        submitExpenseWrite(u) { expDoc(u, id).set(expensePayload(e, idempotencyKey)) }.awaitOrQueue()
+        val payload = expensePayload(e, idempotencyKey) + ("writeFence" to writeFence)
+        submitExpenseWrite(u) { expDoc(u, id).set(payload) }.awaitOrQueue()
         id
     }
 
     override suspend fun updateExpense(expense: Expense, original: Expense?): Result<Unit> = runSuspendCatching {
         val u = uid() ?: throw IllegalStateException("Not signed in")
         requireVerifiedEmail()
-        if (isRestoreOperationActive(u)) {
+        val operation = readExpenseRestore(u)
+        if (isActiveExpenseRestore(operation)) {
             throw IllegalStateException("ACCOUNT_RESTORE_IN_PROGRESS")
         }
         val snap = expDoc(u, expense.id).get().await()
@@ -1008,6 +1021,7 @@ class AppRepository @Inject constructor(
         val storedUpdatedAt = snap.getLong("updatedAt") ?: 0L
         payload["updatedAt"] = maxOf(System.currentTimeMillis(), storedUpdatedAt)
         payload["idempotencyKey"] = FieldValue.delete()
+        payload["writeFence"] = expenseWriteFence(expenseRecoveryGeneration(operation))
         try {
             submitExpenseWrite(u) { expDoc(u, expense.id).update(payload) }.awaitOrQueue()
         } catch (e: FirebaseFirestoreException) {
@@ -1018,23 +1032,27 @@ class AppRepository @Inject constructor(
         }
     }
 
-    override suspend fun deleteExpense(expense: Expense): Result<Unit> = runSuspendCatching {
-        val u = uid() ?: throw IllegalStateException("Not signed in")
-        requireVerifiedEmail()
-        if (isRestoreOperationActive(u)) {
-            throw IllegalStateException("ACCOUNT_RESTORE_IN_PROGRESS")
-        }
-        submitExpenseWrite(u) { expDoc(u, expense.id).delete() }.awaitOrQueue()
-    }
+    override suspend fun deleteExpense(expense: Expense): Result<Unit> = deleteExpenseScoped(expense.id, null)
 
-    override suspend fun deleteRecordExpense(expense: Expense, expectedUid: String): Result<Unit> = runSuspendCatching {
-        val u = uid() ?: throw IllegalStateException("Not signed in")
-        check(u == expectedUid) { "AUTH_ACCOUNT_CHANGED" }
+    override suspend fun deleteRecordExpense(expense: Expense, expectedUid: String): Result<Unit> =
+        deleteExpenseScoped(expense.id, expectedUid)
+
+    private suspend fun deleteExpenseScoped(id: String, expectedUid: String?): Result<Unit> = runSuspendCatching {
+        val uid = uid() ?: throw IllegalStateException("Not signed in")
+        check(expectedUid == null || uid == expectedUid) { "AUTH_ACCOUNT_CHANGED" }
         requireVerifiedEmail()
-        if (isRestoreOperationActive(u)) {
-            throw IllegalStateException("ACCOUNT_RESTORE_IN_PROGRESS")
-        }
-        submitExpenseWrite(u) { expDoc(u, expense.id).delete() }.awaitOrQueue()
+        val operation = readExpenseRestore(uid)
+        check(!isActiveExpenseRestore(operation)) { "ACCOUNT_RESTORE_IN_PROGRESS" }
+        val ref = expDoc(uid, id)
+        val snapshot = ref.get().await()
+        if (!snapshot.exists() || snapshot.getBoolean("deleted") == true) return@runSuspendCatching
+        val generation = expenseRecoveryGeneration(operation)
+        submitExpenseWrite(uid) {
+            ref.update(mapOf(
+                "deleted" to true,
+                "deleteFence" to mapOf("generation" to generation, "revision" to snapshot.get("updatedAt")),
+            ))
+        }.awaitOrQueue()
     }
 
     override suspend fun duplicateRecordExpense(expense: Expense, expectedUid: String): Result<Unit> =
@@ -1048,7 +1066,8 @@ class AppRepository @Inject constructor(
     suspend fun restoreBackup(
         backup: BackupFormat.ParsedBackup,
         expectedUid: String,
-    ): Result<RestoreUtils.RestoreResult> = backupRestore.restoreBackup(backup, expectedUid)
+        beforeMergeExpenseRead: ((List<String>) -> Unit)? = null,
+    ): Result<RestoreUtils.RestoreResult> = backupRestore.restoreBackup(backup, expectedUid, beforeMergeExpenseRead)
 
     suspend fun planReplace(backup: BackupFormat.ParsedBackup): Result<ReplacePlanner.ReplacePlan> =
         backupRestore.planReplace(backup)
@@ -1290,6 +1309,7 @@ class AppRepository @Inject constructor(
                 "categoryId" to categoryId,
                 "transactionType" to transactionType,
                 "idempotencyKey" to FieldValue.delete(),
+                "writeFence" to expenseWriteFence(expenseRecoveryGeneration(readExpenseRestore(u))),
             )
             docs.chunked(450).forEach { chunk ->
                 try {
@@ -1379,15 +1399,18 @@ class AppRepository @Inject constructor(
      * Mirrors reassignExpenses() in the web repository.
      */
     private suspend fun reassignExpenses(
+        uid: String,
         docs: List<DocumentSnapshot>,
         toCategoryId: String,
     ): Int {
+        if (docs.isEmpty()) return 0
         var unfixable = 0
         // Omit updatedAt (web parity) so rows with slightly skewed future timestamps
         // preserve their stored updatedAt under monotonicallyIncreasingUpdatedAt().
         val updateMap = mapOf(
             "categoryId" to toCategoryId,
             "idempotencyKey" to FieldValue.delete(),
+            "writeFence" to expenseWriteFence(expenseRecoveryGeneration(readExpenseRestore(uid))),
         )
         docs.chunked(450).forEach { chunk ->
             try {
@@ -1426,7 +1449,7 @@ class AppRepository @Inject constructor(
         u: String,
         fromCategoryId: String,
         toCategoryId: String,
-    ): Int = reassignExpenses(expenseDocsForCategory(u, fromCategoryId), toCategoryId)
+    ): Int = reassignExpenses(u, expenseDocsForCategory(u, fromCategoryId), toCategoryId)
 
     private suspend fun deleteCategoryInto(u: String, fromCategoryId: String, toCategoryId: String?) {
         val source = catDoc(u, fromCategoryId)
@@ -1440,11 +1463,11 @@ class AppRepository @Inject constructor(
         try {
             var linked = expenseDocsForCategory(u, fromCategoryId)
             if (toCategoryId == null) {
-                if (linked.isNotEmpty()) throw CategoryInUseException()
+                if (linked.any { it.getBoolean("deleted") != true }) throw CategoryInUseException()
             } else {
                 if (linked.isNotEmpty()) {
                     if (toCategoryId == UNCATEGORIZED_ID) ensureUncategorizedCategory(u)
-                    reassignExpenses(linked, toCategoryId)
+                    reassignExpenses(u, linked, toCategoryId)
                 }
                 linked = expenseDocsForCategory(u, fromCategoryId)
                 if (linked.isNotEmpty()) throw CategoryInUseException()
@@ -1505,7 +1528,7 @@ class AppRepository @Inject constructor(
         }
         val unfixable = if (orphans.isNotEmpty()) {
             ensureUncategorizedCategory(u)
-            reassignExpenses(orphans, UNCATEGORIZED_ID)
+            reassignExpenses(u, orphans, UNCATEGORIZED_ID)
         } else 0
         Log.i(TAG, "Repaired ${orphans.size - unfixable} orphaned expense(s), $unfixable unfixable")
         return OrphanRepairPageResult(

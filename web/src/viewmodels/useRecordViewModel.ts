@@ -215,8 +215,6 @@ export function useRecordViewModel() {
   const [categories, setCategories] = useState<Category[]>([]);
   /** Expenses for the active list period (scoped query — not unbounded). */
   const [periodExpenses, setPeriodExpenses] = useState<Expense[]>([]);
-  /** Always current calendar month — for budget bar when list period differs. */
-  const [monthBudgetExpenses, setMonthBudgetExpenses] = useState<Expense[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [dataTruncated, setDataTruncated] = useState(false);
@@ -240,10 +238,6 @@ export function useRecordViewModel() {
     listPeriod === 'all_time' ? null : analyticsDateRangeMillis(listPeriod, today) ?? thisMonthRange(today),
   );
   const listRange = useMemo(() => JSON.parse(listRangeKey) as [number, number] | null, [listRangeKey]);
-  // The monthly-budget bar always tracks the current calendar month, whatever period is listed.
-  const currentMonthKey = JSON.stringify(thisMonthRange(today));
-  const currentMonthRange = useMemo(() => JSON.parse(currentMonthKey) as [number, number], [currentMonthKey]);
-
   // Declared before the effect below, which lists it as a dependency: a dependency array
   // is evaluated during render, so naming a const declared further down would throw.
   const resetFilters = useCallback(() => {
@@ -261,7 +255,6 @@ export function useRecordViewModel() {
     const switched = owner.current !== userId;
     owner.current = userId;
     setPeriodExpenses([]);
-    setMonthBudgetExpenses([]);
     if (switched) { setCategories([]); resetFilters(); }
     if (switched) setSoftDeletedIds(new Set());
     setLoading(true);
@@ -269,13 +262,11 @@ export function useRecordViewModel() {
     setDataTruncated(true);
     let catsReady = false;
     let listReady = false;
-    let budgetReady = viewingCurrentMonth;
     let catsError = false;
     let listError = false;
-    let budgetError = false;
-    const syncLoadError = () => setLoadError(catsError || listError || budgetError);
+    const syncLoadError = () => setLoadError(catsError || listError);
     const tryReady = () => {
-      if (catsReady && listReady && budgetReady) setLoading(false);
+      if (catsReady && listReady) setLoading(false);
     };
 
     const unsubCats = expenseRepository.onCategoriesChanged((cats, error) => {
@@ -291,37 +282,22 @@ export function useRecordViewModel() {
       tryReady();
     });
 
-    let unsubBudget = () => {};
     const unsubList = expenseRepository.onRecordExpenses(listRange?.[0] ?? null, listRange?.[1] ?? null, (exps, error, incomplete) => {
       if (!alive || useAuthStore.getState().user?.uid !== userId) return;
       listError = error;
       setPeriodExpenses(exps);
       setDataTruncated(incomplete);
-      if (viewingCurrentMonth) setMonthBudgetExpenses(exps);
       syncLoadError();
       listReady = true;
       tryReady();
     });
 
-    if (!viewingCurrentMonth) {
-      const [start, end] = currentMonthRange;
-      unsubBudget = expenseRepository.onExpensesInRange(start, end, (exps, error) => {
-        if (!alive || useAuthStore.getState().user?.uid !== userId) return;
-        if (!error) setMonthBudgetExpenses(exps);
-        budgetError = !!error;
-        syncLoadError();
-        budgetReady = true;
-        tryReady();
-      });
-    }
-
     return () => {
       alive = false;
       unsubCats();
       unsubList();
-      unsubBudget();
     };
-  }, [userId, listPeriod, listRange, currentMonthRange, viewingCurrentMonth, reloadEpoch, resetFilters]);
+  }, [userId, listPeriod, listRange, reloadEpoch, resetFilters]);
 
   useEffect(() => () => {
     if (useAuthStore.getState().user?.uid !== userId) {
@@ -330,33 +306,6 @@ export function useRecordViewModel() {
   }, [userId]);
 
   const reload = useCallback(async () => { setReloadEpoch(v => v + 1); }, []);
-
-  // Budget bar and top category: the current month as it stands today. Rows dated later this
-  // month are listed (with an "upcoming" header) but not counted until their day arrives.
-  const monthExpenses = useMemo(
-    () => rowsCountedToDate(monthBudgetExpenses.filter((e) => !softDeletedIds.has(e.id)), currentMonthRange, today),
-    [monthBudgetExpenses, softDeletedIds, currentMonthRange, today],
-  );
-
-  const monthSpent = useMemo(
-    () => {
-      const minor = monthExpenses
-        .filter((e) => e.transactionType === 'expense')
-        .reduce((s, e) => s + toMinorUnits(e.amount), 0);
-      return fromMinorUnits(minor);
-    },
-    [monthExpenses],
-  );
-
-  // F-05: current-month expenses dated tomorrow or later. Shown as a separate
-  // "upcoming/anticipated" line; never added to monthSpent or the budget progress bar.
-  const monthUpcoming = useMemo(() => {
-    const cutoff = startOfTomorrowMillis(today);
-    const minor = monthBudgetExpenses
-      .filter((e) => !softDeletedIds.has(e.id) && e.transactionType === 'expense' && e.dateMillis >= cutoff)
-      .reduce((sum, e) => sum + toMinorUnits(e.amount), 0);
-    return fromMinorUnits(minor);
-  }, [monthBudgetExpenses, softDeletedIds, today]);
 
   const summaryExpenses = useMemo(
     () => periodExpenses.filter((e) => !softDeletedIds.has(e.id)),
@@ -369,6 +318,25 @@ export function useRecordViewModel() {
     () => rowsCountedToDate(summaryExpenses, listRange, today),
     [summaryExpenses, listRange, today],
   );
+
+  // The budget bar is visible only on current-month views. Its actual and
+  // upcoming amounts use the same live rows as the current-month list.
+  const monthSpent = useMemo(() => {
+    if (!viewingCurrentMonth) return 0;
+    const minor = summaryTotalsExpenses
+      .filter((e) => e.transactionType === 'expense')
+      .reduce((sum, e) => sum + toMinorUnits(e.amount), 0);
+    return fromMinorUnits(minor);
+  }, [summaryTotalsExpenses, viewingCurrentMonth]);
+
+  const monthUpcoming = useMemo(() => {
+    if (!viewingCurrentMonth) return 0;
+    const cutoff = startOfTomorrowMillis(today);
+    const minor = summaryExpenses
+      .filter((e) => e.transactionType === 'expense' && e.dateMillis >= cutoff)
+      .reduce((sum, e) => sum + toMinorUnits(e.amount), 0);
+    return fromMinorUnits(minor);
+  }, [summaryExpenses, today, viewingCurrentMonth]);
 
   /**
    * The list and its day totals, derived together so they can never come from different inputs
@@ -477,13 +445,12 @@ export function useRecordViewModel() {
     listPeriod,
     topExpenseCategoryName: topExpenseCategory,
     monthlyBudget,
-    monthExpenses: owner.current === userId ? monthExpenses : [],
     monthUpcoming: owner.current === userId ? monthUpcoming : 0,
     dayTotalsByLabel,
     loading: owner.current !== userId || loading,
     loadError,
     dataTruncated,
-  }), [filteredExpenses, summaryTotalsExpenses, categories, searchQuery, typeFilter, categoryIdsFilter, minAmount, maxAmount, sortOrder, activeFilterCount, listPeriod, topExpenseCategory, monthlyBudget, monthExpenses, monthUpcoming, dayTotalsByLabel, loading, loadError, dataTruncated, userId]);
+  }), [filteredExpenses, summaryTotalsExpenses, categories, searchQuery, typeFilter, categoryIdsFilter, minAmount, maxAmount, sortOrder, activeFilterCount, listPeriod, topExpenseCategory, monthlyBudget, monthUpcoming, dayTotalsByLabel, loading, loadError, dataTruncated, userId]);
 
   const requestDelete = useCallback(async (id: string) => {
     const deletingUid = userId;

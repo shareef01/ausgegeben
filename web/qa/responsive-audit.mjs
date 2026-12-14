@@ -87,7 +87,8 @@ async function waitForStoredTheme(page, mode) {
   });
   if (!uid) return { ok: false, stored: 'no signed-in user' };
   const project = process.env.PROJECT_ID ?? 'demo-ausgegeben';
-  const url = `http://127.0.0.1:8080/v1/projects/${project}/databases/(default)/documents/users/${uid}/settings/preferences`;
+  const host = process.env.FIRESTORE_EMULATOR_HOST ?? '127.0.0.1:8080';
+  const url = `http://${host}/v1/projects/${project}/databases/(default)/documents/users/${uid}/settings/preferences`;
   let stored = 'unread';
   for (let i = 0; i < 40; i++) {
     const res = await fetch(url, { headers: { Authorization: 'Bearer owner' } }).catch(() => null);
@@ -197,7 +198,15 @@ function measure(touch) {
 
 /** Tab through Record and check the visited regions advance left→right / top→bottom visually. */
 async function recordFocusOrder(page) {
-  await page.evaluate(() => document.querySelector('#app-main')?.focus());
+  const expected = await page.evaluate(() => {
+    const main = document.querySelector('#app-main');
+    main.focus();
+    const regions = { summary: '.widget-stack', filters: '.record-filters', list: '.content-col' };
+    return Object.entries(regions).map(([name, selector]) => ({
+      name, rect: main.querySelector(`.tab-panel--active ${selector}`).getBoundingClientRect(),
+    })).sort((a, b) => Math.abs(a.rect.left - b.rect.left) < 8
+      ? a.rect.top - b.rect.top : a.rect.left - b.rect.left).map(({ name }) => name);
+  });
   const seen = [];
   for (let i = 0; i < 60; i++) {
     await page.keyboard.press('Tab');
@@ -206,12 +215,12 @@ async function recordFocusOrder(page) {
       const region = a?.closest('.widget-stack') ? 'summary'
         : a?.closest('.record-filters') ? 'filters'
           : a?.closest('.content-col') ? 'list' : null;
-      return region ? { region, x: Math.round(a.getBoundingClientRect().left) } : null;
+      return region;
     });
-    if (r && seen.at(-1)?.region !== r.region) seen.push(r);
-    if (r?.region === 'list') break;
+    if (r && seen.at(-1) !== r) seen.push(r);
+    if (r === 'list') break;
   }
-  return seen;
+  return { expected, seen };
 }
 
 for (const scheme of contrastOnly ? [] : ['dark', 'light']) {
@@ -240,10 +249,9 @@ for (const scheme of contrastOnly ? [] : ['dark', 'light']) {
     }
     if (scheme === 'dark' && w >= 768) {
       await gotoTab(page, 'record');
-      const order = await recordFocusOrder(page);
-      const xs = order.map((o) => o.x);
-      const monotonic = xs.every((x, i) => i === 0 || x >= xs[i - 1] - 4 || order[i].region === 'list' && order[i - 1].region !== 'list' && w < 1440);
-      line(monotonic, `Record focus order follows visual order @${w}: ${order.map((o) => `${o.region}@${o.x}`).join(' → ')}`);
+      const { expected, seen } = await recordFocusOrder(page);
+      line(seen.join() === expected.join(),
+        `Record focus order @${w}: ${seen.join(' → ')} (visual: ${expected.join(' → ')})`);
     }
     await context.close();
   }

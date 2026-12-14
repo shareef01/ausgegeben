@@ -1,16 +1,21 @@
 import { categoryBudgetRepository } from '@/services/categoryBudgets';
 import { recurringRepository } from '@/services/recurringRepository';
+import { computeBackupFingerprint } from '@/services/backupReplace';
 import { assertReceiptIdentities } from '@/services/recurringBackupSection';
-import { collection, deleteField, doc, getDocFromServer, getDocsFromServer, setDoc, writeBatch } from 'firebase/firestore';
+import { collection, deleteField, doc, getDocFromServer, getDocsFromServer, documentId, query, where, runTransaction, writeBatch } from 'firebase/firestore';
 import { getFirebaseFirestore } from '@/services/firebase';
 import { useAuthStore } from '@/services/authStore';
 import { chunkByBudgetCheck, chunkByCategory } from '@/utils/restoreBatches';
-import { commitRestoredExpenses } from '@/services/restoreExpenseBatch';
+import { commitRestoredExpenses, matchesRestoredExpense, readStoredExpenses } from '@/services/restoreExpenseBatch';
 import { usePreferencesStore } from '@/services/preferencesStore';
 import { sanitizeSyncedPreferences } from '@/services/preferencesSync';
 import { beginCriticalOperation } from '@/services/staleBuild';
+import { expenseRecoveryGeneration, expenseWriteFence } from '@/services/restoreOperation';
 import {
   CATEGORIES_COLLECTION,
+  META_COLLECTION,
+  MERGE_PROGRESS_DOC,
+  RESTORE_OPERATION_DOC,
   PREFERENCES_DOC,
   SETTINGS_COLLECTION,
 } from '@/repositories/firestorePaths';
@@ -42,6 +47,8 @@ export interface RestoreResult {
 export interface RestoreFaultHooks {
   /** Runs after the category batch committed and before the first expense batch starts. */
   afterCategories?: () => Promise<void> | void;
+  beforeExpenseRead?: (ids: readonly string[]) => Promise<void> | void;
+  afterExpenseBatch?: () => Promise<void> | void;
   /** Runs after the preference revision was computed and before the final preference write. */
   beforePreferences?: () => Promise<void> | void;
 }
@@ -141,80 +148,89 @@ export async function restoreBackup(
       throw new Error('PREFERENCES_REVISION_UNWRITABLE');
     }
 
-    // Pre-flight check: query existing categories from server to detect conflicting transactionType or busy state
-    const catColRef = collection(db, 'users', expectedUid, CATEGORIES_COLLECTION);
-    const existingCatsSnap = await getDocsFromServer(catColRef);
-    const existingCatsById = new Map<string, Record<string, unknown>>(
-      existingCatsSnap.docs.map((d) => [d.id, d.data() as Record<string, unknown>]),
-    );
-
-    for (const c of backup.categories) {
-      const existing = existingCatsById.get(c.id);
-      if (existing && existing.transactionType && existing.transactionType !== c.transactionType) {
-        throw new Error(`CATEGORY_TYPE_CONFLICT: ${c.id}`);
+    const progressRef = doc(db, 'users', expectedUid, META_COLLECTION, MERGE_PROGRESS_DOC);
+    const restoreRef = doc(db, 'users', expectedUid, META_COLLECTION, RESTORE_OPERATION_DOC);
+    const fingerprint = await computeBackupFingerprint(backup);
+    const progress = await runTransaction(db, async tx => {
+      const recovery = (await tx.get(restoreRef)).data();
+      const current = (await tx.get(progressRef)).data();
+      const generation = expenseRecoveryGeneration(recovery);
+      if (current?.fingerprint === fingerprint && current.generation === generation && current.platform === 'web') {
+        return { operationId: current.operationId as string, nextBatch: current.nextBatch as number, generation };
       }
-      // The merge leaves these markers in place, and the rules refuse new expenses for a
-      // category being deleted and budgets for one being migrated. Without this check the
-      // restore failed only after every category (and earlier expense batches) had been
-      // written. Refuse before the first write instead; the operation finishes on its own.
-      if (existing && (existing.deletionState === 'deleting' || existing.migrationState === 'migrating')) {
-        throw new Error(`CATEGORY_BUSY: ${c.id}`);
+      const next = { operationId: crypto.randomUUID(), nextBatch: 0 };
+      tx.set(progressRef, { ...next, fingerprint, generation, platform: 'web' });
+      return { ...next, generation };
+    });
+    const orderById = <T extends { id: string }>(rows: readonly T[]) =>
+      [...rows].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    const categoryBatches = chunkByBudgetCheck(orderById(backup.categories), RESTORE_BATCH_CHUNK_SIZE,
+      undefined, c => c.transactionType !== 'expense');
+    const expenseBatches = chunkByCategory(orderById(backup.expenses), RESTORE_BATCH_CHUNK_SIZE);
+    const totalBatches = categoryBatches.length + expenseBatches.length;
+    if (!Number.isInteger(progress.nextBatch) || progress.nextBatch < 0 || progress.nextBatch > totalBatches) {
+      throw new Error('MERGE_CHECKPOINT_INVALID');
+    }
+    const pendingCategories = categoryBatches.slice(progress.nextBatch).flat();
+    const existing = new Map<string, Record<string, unknown>>();
+    const categories = collection(db, 'users', expectedUid, CATEGORIES_COLLECTION);
+    for (let start = 0; start < pendingCategories.length; start += 30) {
+      const ids = pendingCategories.slice(start, start + 30).map(row => row.id);
+      const page = await getDocsFromServer(query(categories, where(documentId(), 'in', ids)));
+      for (const row of page.docs) existing.set(row.id, row.data());
+    }
+    for (const category of pendingCategories) {
+      const stored = existing.get(category.id);
+      if (stored?.transactionType && stored.transactionType !== category.transactionType) {
+        throw new Error(`CATEGORY_TYPE_CONFLICT: ${category.id}`);
+      }
+      if (stored?.deletionState === 'deleting' || stored?.migrationState === 'migrating') {
+        throw new Error(`CATEGORY_BUSY: ${category.id}`);
       }
     }
-
-    // 1. Write categories in chunks of RESTORE_BATCH_CHUNK_SIZE, budgeted by document access:
-    // a non-expense category costs the rules one `existsAfter(categoryBudgets/{id})` call per
-    // batch, and the batch may only make 20 in total (AUD-001).
-    for (const chunk of chunkByBudgetCheck(
-      backup.categories,
-      RESTORE_BATCH_CHUNK_SIZE,
-      undefined,
-      (c) => c.transactionType !== 'expense',
-    )) {
+    for (let index = progress.nextBatch; index < categoryBatches.length; index++) {
       const batch = writeBatch(db);
-      for (const c of chunk) {
-        const ref = doc(db, 'users', expectedUid, CATEGORIES_COLLECTION, c.id);
-        const rawExistingUpdatedAt = existingCatsById.get(c.id)?.updatedAt;
-        const existingUpdatedAt = typeof rawExistingUpdatedAt === 'number' ? rawExistingUpdatedAt : undefined;
-        batch.set(
-          ref,
-          {
-            name: c.name.trim().slice(0, 80),
-            iconName: c.iconName.slice(0, 63),
-            colorInt: c.colorInt | 0,
-            transactionType: c.transactionType,
-            sortOrder: Math.max(0, Math.trunc(c.sortOrder)),
-            updatedAt: restoredCategoryRevision(c.updatedAt, Date.now(), existingUpdatedAt),
-            id: c.id,
-          },
-          { merge: true },
-        );
+      for (const category of categoryBatches[index]) {
+        const revision = existing.get(category.id)?.updatedAt;
+        batch.set(doc(categories, category.id), {
+          name: category.name.trim().slice(0, 80), iconName: category.iconName.slice(0, 63),
+          colorInt: category.colorInt | 0, transactionType: category.transactionType,
+          sortOrder: Math.max(0, Math.trunc(category.sortOrder)), id: category.id,
+          updatedAt: restoredCategoryRevision(category.updatedAt, Date.now(), typeof revision === 'number' ? revision : undefined),
+        }, { merge: true });
       }
+      batch.update(progressRef, { operationId: progress.operationId, nextBatch: index + 1 });
       await batch.commit();
     }
 
     await faultHooks?.afterCategories?.();
-
-    // 2. Write expenses in chunks the rules' per-batch read limit accepts. A restore is a new
-    // write, so `commitRestoredExpenses` re-stamps `updatedAt` — and reconciles the one row it
-    // cannot predict, whose stored revision sits ahead of this device's clock (AUD-006).
-    for (const chunk of chunkByCategory(backup.expenses, RESTORE_BATCH_CHUNK_SIZE)) {
-      await commitRestoredExpenses(
-        db,
-        expectedUid,
-        chunk.map((e) => ({
+    const expenseStart = Math.max(0, progress.nextBatch - categoryBatches.length);
+    for (let index = expenseStart; index < expenseBatches.length; index++) {
+      const proposed = expenseBatches[index].map(e => ({
+        id: e.id,
+        payload: {
+          amount: Math.round(e.amount * 100) / 100,
+          dateMillis: Math.trunc(e.dateMillis),
+          categoryId: e.categoryId,
+          note: (e.note ?? '').slice(0, 2000),
+          transactionType: e.transactionType,
           id: e.id,
-          payload: {
-            amount: Math.round(e.amount * 100) / 100,
-            dateMillis: Math.trunc(e.dateMillis),
-            categoryId: e.categoryId,
-            note: (e.note ?? '').slice(0, 2000),
-            transactionType: e.transactionType,
-            id: e.id,
-            deleted: deleteField(),
-          },
-        })),
-      );
+          deleted: deleteField(),
+          deleteFence: deleteField(),
+        },
+      }));
+      const ids = proposed.map(row => row.id);
+      await faultHooks?.beforeExpenseRead?.(ids);
+      const current = await readStoredExpenses(db, expectedUid, ids);
+      const writeFence = expenseWriteFence(progress.generation);
+      const remaining = proposed.filter(row => !matchesRestoredExpense(current.get(row.id), row, true))
+        .map(row => ({ ...row, payload: { ...row.payload, writeFence } }));
+      await commitRestoredExpenses(db, expectedUid, remaining, {
+        patchBatch: batch => batch.update(progressRef, {
+          operationId: progress.operationId, nextBatch: categoryBatches.length + index + 1,
+        }),
+      });
+      await faultHooks?.afterExpenseBatch?.();
     }
 
     for (const budget of backup.categoryBudgets ?? []) {
@@ -245,7 +261,14 @@ export async function restoreBackup(
 
     const prefRef = doc(db, 'users', expectedUid, SETTINGS_COLLECTION, PREFERENCES_DOC);
     await faultHooks?.beforePreferences?.();
-    await setDoc(prefRef, synced, { merge: true });
+    await runTransaction(db, async tx => {
+      const current = (await tx.get(progressRef)).data();
+      if (current?.operationId !== progress.operationId || current.nextBatch !== totalBatches) {
+        throw new Error('MERGE_CHECKPOINT_CHANGED');
+      }
+      tx.set(prefRef, synced, { merge: true });
+      tx.delete(progressRef);
+    });
     usePreferencesStore.getState().applySyncedPreferences(synced);
 
     if (typeof window !== 'undefined') {

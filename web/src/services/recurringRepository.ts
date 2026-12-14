@@ -2,7 +2,7 @@ import { collection, doc, getDocFromServer, getDocsFromServer, limit, onSnapshot
 import { getFirebaseFirestore } from '@/services/firebase';
 import { useAuthStore } from '@/services/authStore';
 import { META_COLLECTION, OCCURRENCES_COLLECTION, RECURRING_COLLECTION, RESTORE_OPERATION_DOC } from '@/repositories/firestorePaths';
-import { restoreFenceUpdatePayload, type RestoreFence } from '@/services/restoreOperation';
+import { expenseRecoveryGeneration, expenseWriteFence, restoreFenceUpdatePayload, type RestoreFence } from '@/services/restoreOperation';
 import { expenseDocumentId } from '@/utils/idempotency';
 import { expenseWritePayload } from '@/utils/firestorePayloads';
 import { assertReceiptIdentities, type OccurrenceReceipt } from './recurringBackupSection';
@@ -252,7 +252,15 @@ return {
         });
       }
       if (!receipt.exists()) {
-        if (!existing.exists()) tx.set(expense, expenseWritePayload({ id: expenseId, amount: template.amount, categoryId: template.categoryId, note: template.note, transactionType: template.transactionType, dateMillis: occurrenceMillis(date, template.timeZone) }, { idempotencyKey: key, updatedAt: now }));
+        if (!existing.exists()) {
+          const recovery = await tx.get(doc(db(), 'users', uid, META_COLLECTION, RESTORE_OPERATION_DOC));
+          tx.set(expense, {
+            ...expenseWritePayload({ id: expenseId, amount: template.amount, categoryId: template.categoryId,
+              note: template.note, transactionType: template.transactionType, dateMillis: occurrenceMillis(date, template.timeZone) },
+            { idempotencyKey: key, updatedAt: now }),
+            writeFence: expenseWriteFence(expenseRecoveryGeneration(recovery.data())),
+          });
+        }
         tx.set(occurrence, { templateId: id, scheduledDate: date, expenseId, createdAt: now });
       }
       const nextIndex = template.nextIndex + 1, nextDate = occurrenceDate(template, nextIndex);
@@ -356,10 +364,10 @@ return {
     owned(uid);
     return snap.docs.map(d => ({ ...d.data(), id: d.id } as OccurrenceReceipt));
   },
-  async restoreReceipts(uid: string, receipts: OccurrenceReceipt[], fence?: RestoreFence) {
+  async restoreReceipts(uid: string, receipts: OccurrenceReceipt[], fence?: RestoreFence, sealedReceipts?: OccurrenceReceipt[]) {
     owned(uid);
     if (!receipts.length) return;
-    const current = await this.getAllReceipts(uid);
+    const current = sealedReceipts ?? await this.getAllReceipts(uid);
     const existing = new Set(current.map(r => r.id));
     const toWrite = receipts.filter(r => !existing.has(r.id));
     // Backstop for every restore path: a written receipt can never be corrected, so refuse
@@ -384,9 +392,9 @@ return {
       await batch.commit();
     }
   },
-  async deleteExtraReceipts(uid: string, keepIds: ReadonlySet<string>, fence: RestoreFence) {
+  async deleteExtraReceipts(uid: string, keepIds: ReadonlySet<string>, fence: RestoreFence, sealedReceipts?: OccurrenceReceipt[]) {
     owned(uid);
-    const current = await this.getAllReceipts(uid);
+    const current = sealedReceipts ?? await this.getAllReceipts(uid);
     const toDelete = current.filter(r => !keepIds.has(r.id));
     for (let i = 0; i < toDelete.length; i += 400) {
       const chunk = toDelete.slice(i, i + 400);

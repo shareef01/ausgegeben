@@ -76,7 +76,13 @@ fun UnfinishedReplacementBanner(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    if (!op.error.isNullOrBlank()) {
+                    if (op.error == ReplacePlanner.RECOVERY_QUOTA_ERROR) {
+                        Text(
+                            text = stringResource(R.string.settings_replace_quota_wait),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = financeExpenseTextColor(),
+                        )
+                    } else if (!op.error.isNullOrBlank()) {
                         Text(
                             text = op.error,
                             style = MaterialTheme.typography.bodySmall,
@@ -99,12 +105,17 @@ fun UnfinishedReplacementBanner(
                         Text(stringResource(R.string.settings_replace_dismiss))
                     }
                 } else {
-                    AppOutlinedButton(
-                        onClick = onRollback,
-                        enabled = !busy,
-                        modifier = Modifier.height(36.dp),
-                    ) {
-                        Text(stringResource(R.string.settings_replace_rollback))
+                    if (!isForeignPlatform && (op.snapshotMeta != null || ReplacePlanner.canCancelSnapshotCapture(op))) {
+                        AppOutlinedButton(
+                            onClick = onRollback,
+                            enabled = !busy,
+                            modifier = Modifier.height(36.dp),
+                        ) {
+                            Text(stringResource(
+                                if (ReplacePlanner.canCancelSnapshotCapture(op)) R.string.settings_replace_cancel
+                                else R.string.settings_replace_rollback,
+                            ))
+                        }
                     }
                     if (!isForeignPlatform) {
                         AppButton(

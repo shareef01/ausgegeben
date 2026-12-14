@@ -26,6 +26,7 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { SettingsRow } from '@/components/SettingsRow';
 import { IconAlertTriangle, IconShield, IconUpload } from '@/components/Icons';
 import packageJson from '../../package.json';
+import { canCancelSnapshotCapture, isRestoreQuotaError, RECOVERY_QUOTA_ERROR } from '@/services/restoreOperation';
 
 /**
  * Backup export, restore (merge) and Replace on the Settings screen: the state, the
@@ -68,7 +69,7 @@ export function useSettingsBackup() {
     let active = true;
     void getRestoreOperation(user.uid)
       .then((op) => {
-        if (active) setUnresolvedOp(op);
+        if (active) setUnresolvedOp(op?.dismissed ? null : op);
       })
       .catch(() => {
         if (active) setUnresolvedOp(null);
@@ -166,7 +167,9 @@ export function useSettingsBackup() {
       );
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : '';
-      if (msg === 'AUTH_ACCOUNT_CHANGED') {
+      if (isRestoreQuotaError(err)) {
+        useToastStore.getState().show(t('settingsFirestoreAtCapacity'));
+      } else if (msg === 'AUTH_ACCOUNT_CHANGED') {
         useToastStore.getState().show(t('settingsRestoreAuthChanged'));
       } else if (msg.startsWith('CATEGORY_TYPE_CONFLICT')) {
         useToastStore.getState().show(t('settingsRestoreConflict'));
@@ -190,11 +193,10 @@ export function useSettingsBackup() {
     if (!currentUser) return;
     try {
       const { backup } = await readAndValidateBackupFile(file);
-      const currentExpenses = await expenseRepository.getAllExpensesForBackup();
       const currentCategories = await expenseRepository.getAllCategories();
       const plan = planReplace({
         backup,
-        currentExpenses,
+        currentExpenses: [],
         currentCategories,
         currentPreferences: toSyncedPreferences(usePreferencesStore.getState()),
       });
@@ -237,17 +239,19 @@ export function useSettingsBackup() {
         await executeReplace(pendingReplace.backup, pendingReplace.fileUid);
       }
       const op = await getRestoreOperation(pendingReplace.fileUid);
-      setUnresolvedOp(op);
+      setUnresolvedOp(op?.dismissed ? null : op);
       setShowReplaceConfirm(false);
       setPendingReplace(null);
       useToastStore.getState().show(t('settingsReplaceSuccess'));
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : t('backupErrorGeneric');
+      const msg = err instanceof Error && err.message === 'SNAPSHOT_TOO_LARGE'
+        ? t('settingsSnapshotTooLarge')
+        : isRestoreQuotaError(err) ? t('settingsFirestoreAtCapacity') : t('backupErrorGeneric');
       useToastStore.getState().show(t('settingsReplaceFailed', { error: msg }));
       setShowReplaceConfirm(false);
       setPendingReplace(null);
       if (user) {
-        void getRestoreOperation(user.uid).then(setUnresolvedOp);
+        void getRestoreOperation(user.uid).then(op => setUnresolvedOp(op?.dismissed ? null : op));
       }
     } finally {
       setReplacingBackup(false);
@@ -273,12 +277,13 @@ export function useSettingsBackup() {
     try {
       await rollbackReplace(unresolvedOp, user.uid);
       const op = await getRestoreOperation(user.uid);
-      setUnresolvedOp(op);
-      useToastStore.getState().show(t('settingsReplaceRollbackSuccess'));
+      setUnresolvedOp(op?.dismissed ? null : op);
+      useToastStore.getState().show(t(canCancelSnapshotCapture(unresolvedOp)
+        ? 'settingsReplaceCancelSuccess' : 'settingsReplaceRollbackSuccess'));
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : t('backupErrorGeneric');
+      const msg = isRestoreQuotaError(err) ? t('settingsFirestoreAtCapacity') : t('backupErrorGeneric');
       useToastStore.getState().show(t('settingsReplaceRollbackFailed', { error: msg }));
-      void getRestoreOperation(user.uid).then(setUnresolvedOp);
+      void getRestoreOperation(user.uid).then(op => setUnresolvedOp(op?.dismissed ? null : op));
     } finally {
       setReplacingBackup(false);
     }
@@ -341,7 +346,9 @@ export function ReplaceUnresolvedBanner({ backup }: { backup: SettingsBackupStat
               ? t('settingsReplaceRollbackSuccess')
               : unresolvedOp.initiatorPlatform && unresolvedOp.initiatorPlatform !== 'web'
                 ? t('settingsReplaceForeignPlatform', { platform: unresolvedOp.initiatorPlatform })
-                : `${t('settingsReplaceUnresolvedBanner')} (${unresolvedOp.phase})`}
+                : unresolvedOp.error === RECOVERY_QUOTA_ERROR
+                  ? t('settingsReplaceQuotaWait')
+                  : t('settingsReplaceUnresolvedBanner')}
         </p>
         <div className="settings-replace-unresolved__actions">
           {unresolvedOp.phase === 'COMPLETED' || unresolvedOp.phase === 'ROLLED_BACK' ? (
@@ -365,14 +372,14 @@ export function ReplaceUnresolvedBanner({ backup }: { backup: SettingsBackupStat
                   {t('settingsReplaceResume')}
                 </button>
               )}
-              {unresolvedOp.snapshotMeta ? (
+              {unresolvedOp.snapshotMeta || canCancelSnapshotCapture(unresolvedOp) ? (
                 <button
                   type="button"
                   className="settings-replace-unresolved__action settings-replace-unresolved__action--destructive"
                   disabled={replacingBackup}
                   onClick={() => void handleRollbackReplace()}
                 >
-                  {t('settingsReplaceRollback')}
+                  {t(canCancelSnapshotCapture(unresolvedOp) ? 'settingsReplaceCancel' : 'settingsReplaceRollback')}
                 </button>
               ) : null}
             </>
@@ -521,7 +528,6 @@ export function SettingsBackupDialogs({ backup }: { backup: SettingsBackupState 
                 {t('settingsReplaceBackupPreflight', {
                   backupExpenses: String(pendingReplace.plan.counts.backupExpenseCount),
                   backupCategories: String(pendingReplace.plan.counts.backupCategoryCount),
-                  toDelete: String(pendingReplace.plan.counts.expensesToDeleteCount),
                   toUpsertCategories: String(pendingReplace.plan.counts.categoriesToUpsertCount),
                   keptCategories: String(pendingReplace.plan.counts.categoriesPreservedCount),
                 })}

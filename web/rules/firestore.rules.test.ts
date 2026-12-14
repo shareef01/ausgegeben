@@ -937,6 +937,22 @@ describe('firestore.rules', () => {
   });
 
   describe('account deletion timestamp window and lifecycle (GO-3)', () => {
+    it('does not commit a new restore journal in the same batch as the deletion marker', async () => {
+      const db = testEnv.authenticatedContext('alice', recentAuthClaims(true)).firestore();
+      const now = Date.now();
+      const marker = doc(db, 'users/alice/meta/accountDeletion');
+      const journal = doc(db, 'users/alice/meta/restoreOperation');
+      const batch = writeBatch(db);
+      batch.set(marker, { pendingDeletion: true, state: 'deleting', startedAt: now });
+      batch.set(journal, {
+        operationId: 'deletion-race', ownerUid: 'alice', backupFingerprint: 'fixture',
+        mode: 'replace', phase: 'PREPARING', createdAt: now, updatedAt: now,
+      });
+      await assertFails(batch.commit());
+      expect((await getDoc(marker)).exists()).toBe(false);
+      expect((await getDoc(journal)).exists()).toBe(false);
+    });
+
     it('allows deletion marker within valid time window (current, -4m, +30s)', async () => {
       const db = testEnv.authenticatedContext('alice', recentAuthClaims(false)).firestore();
       const markerRef = doc(db, 'users/alice/meta/accountDeletion');
@@ -1142,13 +1158,16 @@ describe('firestore.rules', () => {
       updatedAt: Date.now(),
     };
 
-    it('allows verified owner to create, update, read, and delete restoreOperation', async () => {
+    it('allows the owner to dismiss a completed restore while retaining its delete generation', async () => {
       const db = testEnv.authenticatedContext('alice', { email_verified: true }).firestore();
       const opRef = doc(db, 'users/alice/meta/restoreOperation');
       await assertSucceeds(setDoc(opRef, validOp));
       await assertSucceeds(getDoc(opRef));
       await assertSucceeds(updateDoc(opRef, { phase: 'SNAPSHOT_READY', updatedAt: Date.now() }));
-      await assertSucceeds(deleteDoc(opRef));
+      await assertSucceeds(updateDoc(opRef, { phase: 'COMPLETED', updatedAt: Date.now() }));
+      await assertSucceeds(updateDoc(opRef, { dismissed: true }));
+      await assertFails(updateDoc(opRef, { dismissed: true, 'progress.fencingToken': 5 }));
+      await assertFails(deleteDoc(opRef));
     });
 
     it('rejects restoreOperation creation if unverified or wrong ownerUid', async () => {
@@ -1182,7 +1201,7 @@ describe('firestore.rules', () => {
         await setDoc(doc(ctx.firestore(), 'users/alice/meta/restoreOperation'), { ...validOp, ...overrides });
       });
 
-    it('allows verified owner to create, read, update, and delete restoreSnapshot docs', async () => {
+    it('allows the verified owner to write a preparing snapshot and clean it up after completion', async () => {
       await seedOp();
       const db = testEnv.authenticatedContext('alice', { email_verified: true }).firestore();
       const chunkRef = doc(db, 'users/alice/restoreSnapshot/chunk_0');
@@ -1199,6 +1218,7 @@ describe('firestore.rules', () => {
       await assertSucceeds(setDoc(chunkRef, validChunk));
       await assertSucceeds(getDoc(chunkRef));
       await assertSucceeds(updateDoc(chunkRef, { totalExpenses: 1 }));
+      await seedOp({ phase: 'COMPLETED' });
       await assertSucceeds(deleteDoc(chunkRef));
     });
 
@@ -1230,6 +1250,45 @@ describe('firestore.rules', () => {
     describe('restoreSnapshot storage bounds', () => {
       const chunk = { operationId: 'op-123', ownerUid: 'alice', createdAt: Date.now(), chunkIndex: 0, expenses: [] };
       const alice = () => testEnv.authenticatedContext('alice', { email_verified: true }).firestore();
+
+      it('keeps recovery data until the operation is terminal even after the lease expires', async () => {
+        const db = alice();
+        const journal = doc(db, 'users/alice/meta/restoreOperation');
+        const snapshot = doc(db, 'users/alice/restoreSnapshot/chunk_0');
+        await seedOp();
+        await assertSucceeds(setDoc(snapshot, chunk));
+        const progress = { leaseHolder: 'old-client', leaseExpiresAt: 1, fencingToken: 1 };
+        for (const phase of ['PREPARING', 'SNAPSHOT_READY', 'APPLYING', 'VERIFYING', 'ROLLING_BACK', 'FAILED_RECOVERABLE']) {
+          await seedOp({ phase, progress });
+          await assertFails(deleteDoc(journal));
+          await assertFails(deleteDoc(snapshot));
+        }
+        await seedOp({ phase: 'ROLLED_BACK', progress });
+        await assertSucceeds(deleteDoc(snapshot));
+        await assertFails(deleteDoc(journal));
+      });
+
+      it('keeps ordinary ledger mutations paused in every sealed, nonterminal phase after expiry', async () => {
+        const db = alice();
+        const category = doc(db, 'users/alice/categories/recovery-probe');
+        const payload = {
+          name: 'Recovery fixture', iconName: 'food', colorInt: -1,
+          transactionType: 'expense', sortOrder: 0, updatedAt: Date.now(),
+        };
+        const progress = { leaseHolder: 'old-client', leaseExpiresAt: 1, fencingToken: 1 };
+        const snapshotMeta = { chunkCount: 1, totalExpenses: 0, totalCategories: 0 };
+        for (const phase of ['PREPARING', 'SNAPSHOT_READY', 'APPLYING', 'VERIFYING', 'ROLLING_BACK', 'FAILED_RECOVERABLE']) {
+          await seedOp({ phase, progress, snapshotMeta });
+          await assertFails(setDoc(category, payload));
+        }
+        const journal = doc(db, 'users/alice/meta/restoreOperation');
+        await seedOp({ phase: 'VERIFYING', progress, snapshotMeta });
+        await assertFails(updateDoc(journal, { phase: 'COMPLETED', updatedAt: Date.now() }));
+        await seedOp({ phase: 'ROLLING_BACK', progress, snapshotMeta });
+        await assertFails(updateDoc(journal, { phase: 'ROLLED_BACK', updatedAt: Date.now() }));
+        await seedOp({ phase: 'PREPARING', progress: { ...progress, step: 'capturing_snapshot' } });
+        await assertSucceeds(setDoc(category, payload));
+      });
 
       it('refuses snapshot writes when no restore is running', async () => {
         await assertFails(setDoc(doc(alice(), 'users/alice/restoreSnapshot/chunk_0'), chunk));
@@ -1576,6 +1635,7 @@ describe('atomic recovery lease fencing', () => {
         mode: 'replace',
         backupFingerprint: 'fp-1',
         phase: 'APPLYING',
+        snapshotMeta: { chunkCount: 1, totalExpenses: 1, totalCategories: 1 },
         createdAt: now - 5000,
         updatedAt: now - 5000,
         progress: {
@@ -1600,6 +1660,7 @@ describe('atomic recovery lease fencing', () => {
       'progress.leaseExpiresAt': now + 60_000,
       'progress.lastBatchCommittedAt': now,
       'progress.step': 'categories',
+      expenseCheckpoint: { direction: 'replace', stage: 'scan', afterId: 'original-400' },
     });
     await assertSucceeds(validBatch.commit());
 
@@ -1613,6 +1674,7 @@ describe('atomic recovery lease fencing', () => {
       'progress.leaseExpiresAt': now + 60_000,
       'progress.lastBatchCommittedAt': now + 10,
       'progress.step': 'categories',
+      expenseCheckpoint: { direction: 'replace', stage: 'done' },
     });
     await assertFails(staleBatch.commit());
 
@@ -1628,6 +1690,17 @@ describe('atomic recovery lease fencing', () => {
       'progress.step': 'categories',
     });
     await assertFails(supersededBatch.commit());
+    expect((await getDoc(doc(db, restoreDocPath('alice')))).data()?.expenseCheckpoint)
+      .toEqual({ direction: 'replace', stage: 'scan', afterId: 'original-400' });
+    expect((await getDoc(doc(db, categoryPath('alice', 'cat-1')))).data()?.name).toBe('Updated Groceries');
+
+    // A cached client writes the complete Phase II payload without the new optional field.
+    const journal = doc(db, restoreDocPath('alice'));
+    const legacy = (await getDoc(journal)).data()!;
+    delete legacy.expenseCheckpoint;
+    await assertSucceeds(setDoc(journal, { ...legacy, updatedAt: now + 30 }));
+    expect((await getDoc(journal)).data()?.expenseCheckpoint).toBeUndefined();
+    expect((await getDoc(journal)).data()?.snapshotMeta).toEqual(legacy.snapshotMeta);
   });
 
   it('fences terminal transitions so a superseded holder cannot complete the operation', async () => {
@@ -1683,6 +1756,23 @@ describe('atomic recovery lease fencing', () => {
         progress: { leaseHolder: 'clientB', leaseExpiresAt: now + 60_000, fencingToken: 7 },
       }),
     );
+
+    await testEnv.withSecurityRulesDisabled(async context => {
+      await setDoc(doc(context.firestore(), categoryPath('alice', 'cat-1')), validCategory);
+    });
+    const journal = doc(db, restoreDocPath('alice'));
+    const category = doc(db, categoryPath('alice', 'cat-1'));
+    const delayedBatch = writeBatch(db);
+    delayedBatch.update(category, { name: 'Delayed restore', updatedAt: now + 200 });
+    delayedBatch.update(journal, {
+      updatedAt: now + 200,
+      'progress.leaseHolder': 'clientA',
+      'progress.leaseExpiresAt': now + 60_000,
+      'progress.fencingToken': 5,
+    });
+    await assertFails(delayedBatch.commit());
+    expect((await getDoc(category)).data()?.name).toBe(validCategory.name);
+    await assertSucceeds(updateDoc(category, { name: 'Ordinary edit', updatedAt: now + 300 }));
   });
 
   it('rejects lease renewals that pin a far-future leaseExpiresAt', async () => {
@@ -1732,5 +1822,86 @@ describe('atomic recovery lease fencing', () => {
       'progress.step': 'categories',
     });
     await assertSucceeds(boundedBatch.commit());
+  });
+});
+
+describe('durable recovery progress', () => {
+  it('holds a checkpointed capture past lease expiry and rejects a takeover that drops progress', async () => {
+    const db = testEnv.authenticatedContext('capture-owner', recentAuthClaims(true)).firestore();
+    const journal = doc(db, 'users/capture-owner/meta/restoreOperation');
+    const category = doc(db, categoryPath('capture-owner'));
+    const now = Date.now();
+    const captureCheckpoint = {
+      stage: 'expenses', afterId: 'ledger-299', expenseChunks: 1, expenseRows: 300,
+      receiptChunks: 0, receiptRows: 0, tail: 0, nextHeader: 0,
+    };
+    const operation = {
+      operationId: 'capture-operation', ownerUid: 'capture-owner', mode: 'replace', backupFingerprint: 'fixture',
+      phase: 'PREPARING', createdAt: now, updatedAt: now,
+      progress: { step: 'capturing_snapshot', leaseHolder: 'old', leaseExpiresAt: 1, fencingToken: 1 },
+    };
+    await testEnv.withSecurityRulesDisabled(async context => {
+      await setDoc(doc(context.firestore(), journal.path), { ...operation, captureCheckpoint });
+    });
+    await assertFails(setDoc(category, validCategory));
+    const takeover = { ...operation, updatedAt: now + 1,
+      progress: { ...operation.progress, leaseHolder: 'new', leaseExpiresAt: now + 60_000, fencingToken: 2 } };
+    await assertFails(setDoc(journal, takeover));
+    await assertFails(setDoc(journal, { ...takeover, captureCheckpoint: { ...captureCheckpoint, expenseRows: 299 } }));
+    await assertSucceeds(setDoc(journal, { ...takeover, captureCheckpoint }));
+  });
+
+  it('rejects a stale Merge cursor and keeps its stale financial patch atomic', async () => {
+    const uid = 'merge-owner';
+    const db = testEnv.authenticatedContext(uid, recentAuthClaims(true)).firestore();
+    const checkpoint = doc(db, 'users', uid, 'meta', 'mergeProgress');
+    const category = doc(db, categoryPath(uid, validExpense.categoryId));
+    const expense = doc(db, expensePath(uid));
+    await setDoc(category, validCategory);
+    await setDoc(expense, validExpense);
+    await assertSucceeds(setDoc(checkpoint, {
+      operationId: 'merge-one', fingerprint: 'fixture', generation: '', platform: 'web', nextBatch: 0,
+    }));
+    const successful = writeBatch(db);
+    successful.update(checkpoint, { nextBatch: 1, operationId: 'merge-one' });
+    successful.update(expense, { note: 'Committed once' });
+    await assertSucceeds(successful.commit());
+    const stale = writeBatch(db);
+    stale.update(checkpoint, { nextBatch: 1, operationId: 'merge-one' });
+    stale.update(expense, { note: 'Stale second mutation' });
+    await assertFails(stale.commit());
+    expect((await getDoc(expense)).data()?.note).toBe('Committed once');
+  });
+
+  it('requires a fresh recovery-generation writeFence for ordinary expense creates and edits after recovery', async () => {
+    const uid = 'write-fence-owner';
+    const db = testEnv.authenticatedContext(uid, recentAuthClaims(true)).firestore();
+    const category = doc(db, categoryPath(uid, validExpense.categoryId));
+    const expense = doc(db, expensePath(uid, 'fenced-1'));
+    const now = Date.now();
+    await testEnv.withSecurityRulesDisabled(async context => {
+      await setDoc(doc(context.firestore(), category.path), validCategory);
+      await setDoc(doc(context.firestore(), `users/${uid}/meta/restoreOperation`), {
+        operationId: 'op-completed', ownerUid: uid, mode: 'replace', backupFingerprint: 'fixture',
+        phase: 'COMPLETED', createdAt: now - 1000, updatedAt: now,
+      });
+    });
+
+    const generation = 'op-completed:COMPLETED';
+    const nonceA = '11111111-1111-4111-8111-111111111111';
+    const nonceB = '22222222-2222-4222-8222-222222222222';
+
+    // Creates after recovery require a valid writeFence matching the current generation.
+    await assertFails(setDoc(expense, validExpense));
+    await assertFails(setDoc(expense, { ...validExpense, writeFence: { generation: '', nonce: nonceA } }));
+    await assertFails(setDoc(expense, { ...validExpense, writeFence: { generation, nonce: 'short' } }));
+    await assertFails(setDoc(expense, { ...validExpense, writeFence: { generation, nonce: nonceA, extra: true } }));
+    await assertSucceeds(setDoc(expense, { ...validExpense, writeFence: { generation, nonce: nonceA } }));
+
+    // Updates after recovery cannot omit writeFence (inheriting the stored fence), reuse the same nonce, or use a stale generation.
+    await assertFails(updateDoc(expense, { note: 'Legacy patch', updatedAt: now + 1 }));
+    await assertFails(updateDoc(expense, { note: 'Reused nonce', updatedAt: now + 1, writeFence: { generation, nonce: nonceA } }));
+    await assertFails(updateDoc(expense, { note: 'Stale generation', updatedAt: now + 1, writeFence: { generation: 'op-old:COMPLETED', nonce: nonceB } }));
+    await assertSucceeds(updateDoc(expense, { note: 'Fresh edit', updatedAt: now + 1, writeFence: { generation, nonce: nonceB } }));
   });
 });

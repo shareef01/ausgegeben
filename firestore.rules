@@ -135,7 +135,7 @@ service cloud.firestore {
       return d.keys().hasOnly([
           'amount', 'dateMillis', 'categoryId', 'note', 'transactionType',
           'updatedAt', 'idempotencyKey', 'id',
-          'cloudId', 'categoryCloudId', 'receiptImagePath', 'deleted'
+          'cloudId', 'categoryCloudId', 'receiptImagePath', 'deleted', 'deleteFence', 'writeFence'
         ])
         && validLegacyExpenseFields(d)
         && d.keys().hasAll(['amount', 'dateMillis', 'categoryId', 'note', 'transactionType'])
@@ -158,7 +158,14 @@ service cloud.firestore {
         && validUpdatedAt(d)
         && (!('idempotencyKey' in d)
           || (d.idempotencyKey is string && d.idempotencyKey.size() < 128))
+        && (!('writeFence' in d) || validExpenseWriteFence(d.writeFence))
         && (!('id' in d) || (d.id is string && d.id.size() <= 64));
+    }
+
+    function validExpenseWriteFence(intent) {
+      return intent is map && intent.keys().hasOnly(['generation', 'nonce'])
+        && intent.generation is string && intent.generation.size() <= 100
+        && intent.nonce is string && intent.nonce.size() == 36;
     }
 
     function isIdempotentCreationReplay() {
@@ -412,7 +419,7 @@ service cloud.firestore {
       return d.keys().hasOnly([
           'operationId', 'ownerUid', 'mode', 'backupFingerprint', 'phase',
           'createdAt', 'updatedAt', 'plannedCounts', 'progress', 'snapshotMeta',
-          'error', 'failedFromPhase', 'initiatorPlatform'
+          'error', 'failedFromPhase', 'initiatorPlatform', 'expenseCheckpoint', 'dismissed', 'captureCheckpoint'
         ])
         && d.keys().hasAll(['operationId', 'ownerUid', 'mode', 'backupFingerprint', 'phase', 'createdAt', 'updatedAt'])
         && d.operationId is string && d.operationId.size() > 0 && d.operationId.size() <= 64
@@ -436,9 +443,62 @@ service cloud.firestore {
           'expensesToDeleteCount', 'categoriesToUpsertCount', 'categoriesPreservedCount'
         ])))
         && (!('progress' in d) || validRestoreProgress(d.progress))
+        && (!('expenseCheckpoint' in d)
+          || ('snapshotMeta' in d && validExpenseCheckpoint(d.expenseCheckpoint)))
+        && (!('captureCheckpoint' in d)
+          || (!('snapshotMeta' in d) && d.phase in ['PREPARING', 'FAILED_RECOVERABLE']
+            && validCaptureCheckpoint(d.captureCheckpoint)))
+        && (!('dismissed' in d) || (d.dismissed == true && d.phase in ['COMPLETED', 'ROLLED_BACK']))
         && (!('snapshotMeta' in d) || (d.snapshotMeta is map && d.snapshotMeta.keys().hasOnly([
           'chunkCount', 'totalExpenses', 'totalCategories', 'receiptChunkCount', 'totalReceipts'
         ])));
+    }
+
+    function validExpenseCheckpoint(p) {
+      return p is map
+        && p.direction in ['replace', 'rollback']
+        && ((p.keys().hasOnly(['direction', 'stage', 'afterId']) && p.stage == 'scan'
+            && p.afterId is string && p.afterId.size() > 0 && p.afterId.size() <= 1500)
+          || (p.keys().hasOnly(['direction', 'stage', 'nextBatch']) && p.stage == 'upsert'
+            && p.nextBatch is int && p.nextBatch >= 0 && p.nextBatch <= 30000)
+          || (p.keys().hasOnly(['direction', 'stage']) && p.stage == 'done'));
+    }
+
+    function validCaptureCheckpoint(p) {
+      return p is map && p.keys().hasOnly([
+          'stage', 'afterId', 'expenseChunks', 'expenseRows', 'receiptChunks', 'receiptRows', 'tail', 'nextHeader'
+        ])
+        && p.stage in ['expenses', 'receipts', 'finalize']
+        && (!('afterId' in p) || (p.afterId is string && p.afterId.size() > 0 && p.afterId.size() <= 1500))
+        && p.expenseChunks is int && p.expenseChunks >= 0 && p.expenseChunks <= 100
+        && p.receiptChunks is int && p.receiptChunks >= 0 && p.receiptChunks <= 100
+        && p.expenseRows is int && p.expenseRows >= 0 && p.expenseRows <= 30000
+        && p.receiptRows is int && p.receiptRows >= 0 && p.receiptRows <= 30000
+        && p.tail is int && p.tail >= 0 && p.tail < 300
+        && p.nextHeader is int && p.nextHeader >= 0 && p.nextHeader <= p.expenseChunks + p.receiptChunks;
+    }
+
+    function preservesCaptureCheckpoint() {
+      let before = resource.data;
+      let after = request.resource.data;
+      return !('captureCheckpoint' in before)
+        || ('captureCheckpoint' in after && advancesCapture(before.captureCheckpoint, after.captureCheckpoint))
+        || after.phase == 'ROLLED_BACK'
+        || (before.phase == 'PREPARING' && after.phase == 'SNAPSHOT_READY' && 'snapshotMeta' in after
+          && before.captureCheckpoint.stage == 'finalize'
+          && before.captureCheckpoint.nextHeader == before.captureCheckpoint.expenseChunks + before.captureCheckpoint.receiptChunks
+          && after.snapshotMeta.chunkCount == before.captureCheckpoint.expenseChunks
+          && after.snapshotMeta.totalExpenses == before.captureCheckpoint.expenseRows
+          && after.snapshotMeta.receiptChunkCount == before.captureCheckpoint.receiptChunks
+          && after.snapshotMeta.totalReceipts == before.captureCheckpoint.receiptRows);
+    }
+
+    function advancesCapture(before, after) {
+      return (before.stage == after.stage || (before.stage == 'expenses' && after.stage == 'receipts')
+          || (before.stage == 'receipts' && after.stage == 'finalize'))
+        && after.expenseRows >= before.expenseRows && after.expenseChunks >= before.expenseChunks
+        && after.receiptRows >= before.receiptRows && after.receiptChunks >= before.receiptChunks
+        && after.nextHeader >= before.nextHeader;
     }
 
     function validRestoreLeaseUpdate() {
@@ -464,58 +524,159 @@ service cloud.firestore {
       // Protect PREPARING once a lease holder has claimed it, plus all active phases.
       // Every non-terminal transition requires the fence; terminal transitions require
       // it too while a lease is active.
-      return (resource.data.phase == 'PREPARING' && beforeHolder == '' && afterHolder == '')
+      return ('captureCheckpoint' in resource.data
+          ? fenced || (request.resource.data.phase == 'ROLLED_BACK' && beforeExpiresAt < request.time.toMillis())
+          : recoverySnapshotHeld(resource.data)
+          ? fenced && (!(request.resource.data.phase in ['COMPLETED', 'ROLLED_BACK'])
+            || (beforeHolder != '' && beforeExpiresAt >= request.time.toMillis()))
+          : (resource.data.phase == 'PREPARING' && beforeHolder == '' && afterHolder == '')
         || !(resource.data.phase in ['PREPARING', 'SNAPSHOT_READY', 'APPLYING', 'ROLLING_BACK', 'VERIFYING'])
         || (request.resource.data.phase in ['PREPARING', 'SNAPSHOT_READY', 'APPLYING', 'ROLLING_BACK', 'VERIFYING', 'FAILED_RECOVERABLE'] && fenced)
         || (!(request.resource.data.phase in ['PREPARING', 'SNAPSHOT_READY', 'APPLYING', 'ROLLING_BACK', 'VERIFYING', 'FAILED_RECOVERABLE'])
-          && (fenced || beforeExpiresAt < request.time.toMillis() || beforeHolder == ''));
+          && (fenced || beforeExpiresAt < request.time.toMillis() || beforeHolder == '')));
     }
 
-    function activeRestoreLease(userId) {
-      let opPath = /databases/$(database)/documents/users/$(userId)/meta/restoreOperation;
-      return exists(opPath)
-        && get(opPath).data.phase in ['APPLYING', 'ROLLING_BACK', 'VERIFYING']
-        && get(opPath).data.get('progress', {}).get('leaseHolder', '') != ''
-        && get(opPath).data.get('progress', {}).get('leaseExpiresAt', 0) >= request.time.toMillis();
+    function recoverySnapshotHeld(op) {
+      return 'snapshotMeta' in op && !(op.phase in ['COMPLETED', 'ROLLED_BACK']);
     }
 
-    function mutatedWithActiveRestoreFence(userId) {
-      let opPath = /databases/$(database)/documents/users/$(userId)/meta/restoreOperation;
+    function liveRestoreWriter(op) {
+      return op.phase in ['APPLYING', 'ROLLING_BACK', 'VERIFYING']
+        && op.get('progress', {}).get('leaseHolder', '') != ''
+        && op.get('progress', {}).get('leaseExpiresAt', 0) >= request.time.toMillis();
+    }
+
+    function mutatedWithActiveRestoreFence(opPath, op) {
       // Calling getAfter() directly (without existsAfter()) saves 1 doc access per batch
       // and fails closed if a batch tries to delete meta/restoreOperation alongside a write.
-      return getAfter(opPath).data.updatedAt > get(opPath).data.updatedAt
-        || getAfter(opPath).data.phase != get(opPath).data.phase;
+      return getAfter(opPath).data.updatedAt > op.updatedAt
+        || getAfter(opPath).data.phase != op.phase;
     }
 
-    // AUS-A01: While a live restore/rollback lease is active, ordinary mutations from
-    // other tabs, devices, offline queues, or background catch-up are refused unless
-    // they atomically advance meta/restoreOperation under validRestoreLeaseUpdate().
+    // The sealed snapshot holds the ledger stable across lease expiry. Only the
+    // live restore writer can advance it, in the same commit as the journal.
+    function permitsRestoreMutation(opPath, op) {
+      let liveWriter = liveRestoreWriter(op);
+      let capturing = op.phase == 'PREPARING'
+        && op.get('progress', {}).get('step', '') == 'capturing_snapshot'
+        && op.get('progress', {}).get('leaseExpiresAt', 0) >= request.time.toMillis();
+      return (!recoverySnapshotHeld(op) && !('captureCheckpoint' in op) && !liveWriter && !capturing)
+        || (liveWriter && mutatedWithActiveRestoreFence(opPath, op));
+    }
+
     function allowWriteDuringRestore(userId) {
-      return !activeRestoreLease(userId) || mutatedWithActiveRestoreFence(userId);
+      let opPath = /databases/$(database)/documents/users/$(userId)/meta/restoreOperation;
+      return !exists(opPath) || permitsRestoreMutation(opPath, get(opPath).data);
+    }
+
+    function restoreExpenseWriter(userId) {
+      let opPath = /databases/$(database)/documents/users/$(userId)/meta/restoreOperation;
+      return exists(opPath) && liveRestoreWriter(get(opPath).data)
+        && mutatedWithActiveRestoreFence(opPath, get(opPath).data);
+    }
+
+    function expenseRecoveryGeneration(userId) {
+      let opPath = /databases/$(database)/documents/users/$(userId)/meta/restoreOperation;
+      return exists(opPath) ? get(opPath).data.operationId + ':' + get(opPath).data.phase : '';
+    }
+
+    function validMergeProgress(userId) {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['operationId', 'fingerprint', 'generation', 'platform', 'nextBatch'])
+        && d.operationId is string && d.operationId.size() > 0 && d.operationId.size() <= 64
+        && d.fingerprint is string && d.fingerprint.size() > 0 && d.fingerprint.size() <= 128
+        && d.generation == expenseRecoveryGeneration(userId)
+        && d.platform in ['web', 'android']
+        && d.nextBatch is int && d.nextBatch >= 0 && d.nextBatch <= 30500;
+    }
+
+    function validExpenseDeleteIntent(userId) {
+      let intent = request.resource.data.get('deleteFence', null);
+      return resource.data.get('deleted', false) != true
+        && request.resource.data.get('deleted', false) == true
+        && intent is map && intent.keys().hasOnly(['generation', 'revision'])
+        && intent.generation == expenseRecoveryGeneration(userId)
+        // A separate required revision prevents an update from implicitly inheriting
+        // the newer revision when Firestore merges the client's field patch.
+        && intent.revision == resource.data.get('updatedAt', null)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deleted', 'deleteFence']);
+    }
+
+    function mayHardDeleteExpense(userId) {
+      // Old clients may have removed the terminal journal before rollout. Absence
+      // cannot distinguish their queued hard deletes from current user actions.
+      return restoreExpenseWriter(userId)
+        || (resource.data.get('deleted', false) == true && allowWriteDuringRestore(userId));
+    }
+
+    function hasExpenseWriteFence(userId, updating) {
+      let intent = request.resource.data.get('writeFence', null);
+      let generation = expenseRecoveryGeneration(userId);
+      return (generation == '' && intent == null)
+        || (intent != null && intent.generation == generation
+          // A legacy field patch must not inherit a current fence from the stored row.
+          && (generation == '' || !updating || intent != resource.data.get('writeFence', null)))
+        || restoreExpenseWriter(userId);
+    }
+
+    function validExpenseEdit(userId) {
+      return validExpense()
+        && hasExpenseWriteFence(userId, true)
+        && (!('deleteFence' in request.resource.data)
+          || request.resource.data.deleteFence == resource.data.get('deleteFence', null))
+        && (request.resource.data.get('deleted', false) != true
+          || resource.data.get('deleted', false) == true || restoreExpenseWriter(userId))
+        && validExpenseMutation()
+        && monotonicallyIncreasingUpdatedAt()
+        && exists(/databases/$(database)/documents/users/$(userId)/categories/$(request.resource.data.categoryId))
+        && expenseCategoryAcceptsReferences(userId)
+        && expenseCategoryTypeMatches(userId);
     }
 
     function restoreRollingBackFenced(userId) {
       let opPath = /databases/$(database)/documents/users/$(userId)/meta/restoreOperation;
-      return activeRestoreLease(userId)
+      return exists(opPath)
         && get(opPath).data.phase == 'ROLLING_BACK'
-        && mutatedWithActiveRestoreFence(userId);
+        && liveRestoreWriter(get(opPath).data)
+        && mutatedWithActiveRestoreFence(opPath, get(opPath).data);
     }
 
-    function restoreOperationCanDelete() {
-      let progress = resource.data.get('progress', {});
-      let holder = progress.get('leaseHolder', '');
-      let expiresAt = progress.get('leaseExpiresAt', 0);
-      return resource.data.phase in ['COMPLETED', 'ROLLED_BACK']
-        || holder == ''
-        || expiresAt < request.time.toMillis();
+    function preservesRecoverySnapshot() {
+      return (!(resource.data.phase in ['COMPLETED', 'ROLLED_BACK'])
+          // A delayed batch can patch only progress, leaving the terminal phase
+          // untouched. Reject that batch even though ordinary writes are open again.
+          || (request.resource.data.phase == 'PREPARING'
+            && request.resource.data.operationId != resource.data.operationId))
+        && (!recoverySnapshotHeld(resource.data)
+          || (request.resource.data.get('snapshotMeta', {}) == resource.data.snapshotMeta
+          && (request.resource.data.phase != 'COMPLETED' || resource.data.phase == 'VERIFYING')
+          && (request.resource.data.phase != 'ROLLED_BACK' || resource.data.phase == 'ROLLING_BACK')));
+    }
+
+    function preservesUnsealedCapture() {
+      let before = resource.data;
+      let after = request.resource.data;
+      return before.phase in ['COMPLETED', 'ROLLED_BACK']
+        || 'snapshotMeta' in before
+        || before.get('progress', {}).get('step', '') != 'capturing_snapshot'
+        || after.phase == 'ROLLED_BACK'
+        || (after.phase == 'SNAPSHOT_READY' && 'snapshotMeta' in after)
+        || (after.get('progress', {}).get('step', '') == 'capturing_snapshot'
+          && (after.phase == 'PREPARING'
+            || (after.phase == 'FAILED_RECOVERABLE' && after.get('failedFromPhase', '') == 'PREPARING')));
+    }
+
+    function deletionDoesNotChangeRestoreJournal(userId) {
+      let opPath = /databases/$(database)/documents/users/$(userId)/meta/restoreOperation;
+      return exists(opPath)
+        ? existsAfter(opPath) && get(opPath).data == getAfter(opPath).data
+        : !existsAfter(opPath);
     }
 
     function restoreSnapshotCanDelete(userId) {
       let opPath = /databases/$(database)/documents/users/$(userId)/meta/restoreOperation;
       return !exists(opPath)
-        || get(opPath).data.phase in ['COMPLETED', 'ROLLED_BACK', 'PREPARING']
-        || get(opPath).data.get('progress', {}).get('leaseHolder', '') == ''
-        || get(opPath).data.get('progress', {}).get('leaseExpiresAt', 0) < request.time.toMillis();
+        || get(opPath).data.phase in ['COMPLETED', 'ROLLED_BACK'];
     }
 
     function validSnapshotDoc() {
@@ -547,10 +708,10 @@ service cloud.firestore {
     // Firestore's 1 MiB of arbitrary data. What can be bounded is how many there are:
     // only the IDs both clients write (meta, chunk_0..99, receipt_chunk_0..99), so one
     // account holds at most ~200 MiB here instead of filling the project's shared Spark
-    // storage. At SNAPSHOT_CHUNK_SIZE = 300 that covers 30,000 transactions; clients
-    // refuse a larger replace before writing any snapshot document, while the account
-    // is still untouched. Keep these numbers in step with
-    // web/src/services/restoreLimits.ts and BackupRestoreRepository.createSafetySnapshot.
+    // storage. At 300 records per chunk that covers up to 30,000 transactions.
+    // Clients also pack by size. Capture must finish within these bounds before
+    // it can seal the snapshot or start mutating the ledger. Keep these numbers
+    // in step with web/src/services/restoreLimits.ts and the Android snapshot packer.
     function validSnapshotChunkId(id) {
       return id == 'meta' || id.matches('^(receipt_)?chunk_([0-9]|[1-9][0-9])$');
     }
@@ -561,7 +722,14 @@ service cloud.firestore {
       let opPath = /databases/$(database)/documents/users/$(userId)/meta/restoreOperation;
       return exists(opPath)
         && get(opPath).data.phase == 'PREPARING'
-        && get(opPath).data.operationId == request.resource.data.operationId;
+        && !('snapshotMeta' in get(opPath).data)
+        && (get(opPath).data.get('progress', {}).get('step', '') != 'capturing_snapshot'
+          || get(opPath).data.progress.leaseExpiresAt >= request.time.toMillis())
+        && get(opPath).data.operationId == request.resource.data.operationId
+        && (!('captureCheckpoint' in get(opPath).data)
+          || (getAfter(opPath).data.updatedAt > get(opPath).data.updatedAt
+            && getAfter(opPath).data.progress.fencingToken == get(opPath).data.progress.fencingToken
+            && getAfter(opPath).data.progress.leaseHolder == get(opPath).data.progress.leaseHolder));
     }
 
     function recurringId(id) {
@@ -698,6 +866,8 @@ service cloud.firestore {
           && allowWriteDuringRestore(userId)
           && isEmailVerified()
           && validExpense()
+          && hasExpenseWriteFence(userId, false)
+          && !('deleteFence' in request.resource.data)
           && exists(/databases/$(database)/documents/users/$(userId)/categories/$(request.resource.data.categoryId))
           && expenseCategoryAcceptsReferences(userId)
           && expenseCategoryTypeMatches(userId);
@@ -705,14 +875,9 @@ service cloud.firestore {
           && accountAcceptsWrites(userId)
           && allowWriteDuringRestore(userId)
           && isEmailVerified()
-          && validExpense()
-          && validExpenseMutation()
-          && monotonicallyIncreasingUpdatedAt()
-          && exists(/databases/$(database)/documents/users/$(userId)/categories/$(request.resource.data.categoryId))
-          && expenseCategoryAcceptsReferences(userId)
-          && expenseCategoryTypeMatches(userId);
+          && (validExpenseDeleteIntent(userId) || validExpenseEdit(userId));
         allow delete: if canDeleteOwned(userId)
-          && (accountDeletionPending(userId) || allowWriteDuringRestore(userId));
+          && (accountDeletionPending(userId) || mayHardDeleteExpense(userId));
       }
 
       // Prefs require verification like other mutations — blocks unverified
@@ -764,7 +929,8 @@ service cloud.firestore {
         allow create, update: if isOwner(userId)
           && docId == 'accountDeletion'
           && hasRecentAuthentication()
-          && validAccountDeletion();
+          && validAccountDeletion()
+          && deletionDoesNotChangeRestoreJournal(userId);
         allow create: if isOwner(userId)
           && docId == 'restoreOperation'
           && accountAcceptsWrites(userId)
@@ -778,10 +944,33 @@ service cloud.firestore {
           && validRestoreOperation()
           && request.resource.data.ownerUid == resource.data.ownerUid
           && validRestoreLeaseUpdate()
+          && preservesRecoverySnapshot()
+          && preservesCaptureCheckpoint()
+          && preservesUnsealedCapture()
           && (resource.data.phase in ['COMPLETED', 'ROLLED_BACK']
               || request.resource.data.operationId == resource.data.operationId);
-        allow delete: if docId == 'restoreOperation' && canDeleteOwned(userId)
-          && (accountDeletionPending(userId) || restoreOperationCanDelete());
+        // Dismiss the terminal UI without throwing away the generation used by offline deletes.
+        allow update: if isOwner(userId) && docId == 'restoreOperation'
+          && isEmailVerified() && accountAcceptsWrites(userId)
+          && resource.data.phase in ['COMPLETED', 'ROLLED_BACK']
+          && request.resource.data.dismissed == true
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['dismissed']);
+        allow create: if docId == 'mergeProgress' && isOwner(userId)
+          && isEmailVerified() && accountAcceptsWrites(userId) && allowWriteDuringRestore(userId)
+          && validMergeProgress(userId) && request.resource.data.nextBatch == 0;
+        allow update: if docId == 'mergeProgress' && isOwner(userId)
+          && isEmailVerified() && accountAcceptsWrites(userId) && allowWriteDuringRestore(userId)
+          && validMergeProgress(userId)
+          && ((request.resource.data.operationId != resource.data.operationId && request.resource.data.nextBatch == 0)
+            || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nextBatch'])
+              && request.resource.data.nextBatch == resource.data.nextBatch + 1));
+        allow delete: if docId == 'mergeProgress' && isOwner(userId)
+          && (accountDeletionPending(userId)
+            || (isEmailVerified() && allowWriteDuringRestore(userId)
+              && (!exists(/databases/$(database)/documents/users/$(userId)/meta/mergeProgress)
+                || resource.data.generation == expenseRecoveryGeneration(userId))));
+
+        allow delete: if docId == 'restoreOperation' && isOwner(userId) && accountDeletionPending(userId);
       }
 
       match /restoreSnapshot/{chunkId} {

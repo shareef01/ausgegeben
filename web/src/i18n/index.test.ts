@@ -73,7 +73,7 @@ describe('i18n', () => {
 
   it('the Replace preflight shows how many current categories are kept', () => {
     const text = t('settingsReplaceBackupPreflight', {
-      backupExpenses: '3', backupCategories: '2', toDelete: '1', toUpsertCategories: '2', keptCategories: '4',
+      backupExpenses: '3', backupCategories: '2', toUpsertCategories: '2', keptCategories: '4',
     });
     expect(text).toContain('Current categories kept (not in the backup): 4');
     expect(text).not.toMatch(/\{\w+\}/);

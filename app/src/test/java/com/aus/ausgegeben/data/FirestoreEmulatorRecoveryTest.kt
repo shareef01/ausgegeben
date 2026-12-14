@@ -13,6 +13,7 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.FirebaseFirestoreSettings
 import com.google.firebase.firestore.MemoryCacheSettings
 import com.google.firebase.firestore.Source
@@ -687,21 +688,25 @@ class FirestoreEmulatorRecoveryTest {
         assertTrue(repository.restoreBackup(modern.copy(categoryBudgets = listOf(budget.copy(monthlyLimit = 50.0))), uid).isSuccess)
         assertEquals(50.0, repository.getCategoryBudgets(uid).single().monthlyLimit, 0.0)
         assertTrue(repository.saveCategoryBudget(uid, cat.id, budget.copy(monthlyLimit = 25.0), repository.getCategoryBudgets(uid).single().updatedAt).isSuccess)
-        assertTrue(repository.executeReplace(modern, uid).isSuccess)
+        assertEquals("FAULT_INJECTED_BEFORE_PREFERENCES", repository.executeReplace(
+            modern, uid, ReplacePlanner.ReplaceFaultHooks(failBeforePreferences = true),
+        ).exceptionOrNull()?.message)
         assertEquals(2, repository.getCategoryBudgets(uid).size)
         assertEquals(50.0, repository.getCategoryBudgets(uid).first { it.categoryId == cat.id }.monthlyLimit, 0.0)
         assertTrue(repository.rollbackReplace(repository.getRestoreOperation(uid)!!, uid).isSuccess)
         assertEquals(listOf(cat.id), repository.getCategoryBudgets(uid).map { it.categoryId })
         assertEquals(25.0, repository.getCategoryBudgets(uid).single().monthlyLimit, 0.0)
         val empty = format.parseBackup(modernJson)!!
-        assertTrue(repository.executeReplace(empty, uid).isSuccess)
+        assertEquals("FAULT_INJECTED_BEFORE_PREFERENCES", repository.executeReplace(
+            empty, uid, ReplacePlanner.ReplaceFaultHooks(failBeforePreferences = true),
+        ).exceptionOrNull()?.message)
         assertTrue(repository.getCategoryBudgets(uid).isEmpty())
         val emptyOperation = repository.getRestoreOperation(uid)!!
         assertTrue(repository.rollbackReplace(emptyOperation.copy(operationId = "stale-operation"), uid).isFailure)
         db.disableNetwork().await()
         try { assertTrue(repository.rollbackReplace(emptyOperation, uid).isFailure) }
         finally { db.enableNetwork().await() }
-        assertEquals(com.aus.ausgegeben.util.ReplacePlanner.RestorePhase.COMPLETED, repository.getRestoreOperation(uid)!!.phase)
+        assertEquals(com.aus.ausgegeben.util.ReplacePlanner.RestorePhase.FAILED_RECOVERABLE, repository.getRestoreOperation(uid)!!.phase)
         assertTrue(repository.getCategoryBudgets(uid).isEmpty())
         assertTrue(repository.rollbackReplace(emptyOperation, uid).isSuccess)
         assertEquals(25.0, repository.getCategoryBudgets(uid).single().monthlyLimit, 0.0)
@@ -787,11 +792,13 @@ class FirestoreEmulatorRecoveryTest {
         val editedId = repository.insertExpense(expense("Before offline edit"), null).getOrThrow()
         val deletedId = repository.insertExpense(expense("Before offline delete"), null).getOrThrow()
         val editedRef = expenseRef(editedId)
-        // The test cache eagerly evicts unobserved documents. Keep the edited row
-        // observed as the Records screen does while an existing row is open.
+        val deletedRef = expenseRef(deletedId)
+        // As on the Records screen, keep both rows observed in the eager test cache.
         val editListener = editedRef.addSnapshotListener { _, _ -> }
+        val deleteListener = deletedRef.addSnapshotListener { _, _ -> }
         try {
             editedRef.get(Source.SERVER).await()
+            deletedRef.get(Source.SERVER).await()
             db.disableNetwork().await()
             try {
                 assertTrue(editedRef.get(Source.CACHE).await().exists())
@@ -809,9 +816,11 @@ class FirestoreEmulatorRecoveryTest {
             val headers = mapOf("Authorization" to "Bearer $userAToken")
             val editedDoc = JSONObject(httpOkOrThrow("GET", expenseUrl(editedId), headers = headers))
             assertEquals("Offline edit", fieldString(editedDoc, "note"))
-            assertEquals(404, http("GET", expenseUrl(deletedId), headers = headers).first)
+            val deletedDoc = JSONObject(httpOkOrThrow("GET", expenseUrl(deletedId), headers = headers))
+            assertTrue(deletedDoc.getJSONObject("fields").getJSONObject("deleted").getBoolean("booleanValue"))
         } finally {
             editListener.remove()
+            deleteListener.remove()
         }
 
         // Production sign-out path: Auth.signOut → clearAccountLocalState → journal gone.
@@ -901,6 +910,12 @@ class FirestoreEmulatorRecoveryTest {
     )
 
     private suspend fun seedExpense(id: String, note: String, updatedAt: Long, extra: Map<String, Any> = emptyMap()) {
+        val generation = expenseRecoveryGeneration(
+            db.collection("users").document(uid).collection("meta").document("restoreOperation").get(Source.SERVER).await(),
+        )
+        val fence = if (generation.isNotEmpty() && "writeFence" !in extra) {
+            mapOf("writeFence" to expenseWriteFence(generation))
+        } else emptyMap()
         expenseRef(id).set(
             mapOf(
                 "amount" to 99.0,
@@ -909,7 +924,7 @@ class FirestoreEmulatorRecoveryTest {
                 "note" to note,
                 "transactionType" to "expense",
                 "updatedAt" to updatedAt,
-            ) + extra,
+            ) + fence + extra,
         ).await()
     }
 
@@ -925,9 +940,11 @@ class FirestoreEmulatorRecoveryTest {
         val replaced = repository.executeReplace(backupOf(backupExpense("rel-edited", "From backup", dayAgo)), uid)
         assertTrue("replace failed: ${replaced.exceptionOrNull()}", replaced.isSuccess)
         assertEquals(ReplacePlanner.RestorePhase.COMPLETED, replaced.getOrThrow().phase)
-        assertEquals("From backup", expenseRef("rel-edited").get(Source.SERVER).await().getString("note"))
+        val restored = expenseRef("rel-edited").get(Source.SERVER).await()
+        assertEquals("From backup", restored.getString("note"))
 
-        seedExpense("rel-edited", "Edited again", System.currentTimeMillis())
+        val editRevision = maxOf(System.currentTimeMillis(), restored.getLong("updatedAt")!! + 1)
+        seedExpense("rel-edited", "Edited again", editRevision)
         val longNote = "n".repeat(600)
         val merged = repository.restoreBackup(backupOf(backupExpense("rel-edited", longNote, dayAgo)), uid)
         assertTrue("merge restore failed: ${merged.exceptionOrNull()}", merged.isSuccess)
@@ -944,11 +961,12 @@ class FirestoreEmulatorRecoveryTest {
     @Test
     fun rel2_failedResumeKeepsOriginalSnapshot_andRollbackRestoresDeletedLegacyRow() = runRecoveryTest {
         val prefRef = db.document("users/$uid/settings/preferences")
+        val liveRevision = System.currentTimeMillis() + 120_000L
         val originalPrefs = mapOf(
             "currency" to "EUR", "locale" to "en", "themeMode" to "system",
             "onboardingComplete" to true, "dailyReminder" to false,
             "reminderHour" to 19, "reminderMinute" to 0, "analyticsPeriod" to "this_month",
-            "monthlyBudget" to null, "updatedAt" to System.currentTimeMillis(),
+            "monthlyBudget" to null, "updatedAt" to liveRevision,
         )
         prefRef.set(originalPrefs).await()
         seedExpense(
@@ -979,10 +997,23 @@ class FirestoreEmulatorRecoveryTest {
         )
         assertEquals("FAULT_INJECTED_DURING_VERIFICATION", failedVerification.exceptionOrNull()?.message)
         assertEquals("EUR", prefRef.get(Source.SERVER).await().getString("currency"))
-        val liveRevision = System.currentTimeMillis() + 120_000L
-        prefRef.update(mapOf("currency" to "USD", "updatedAt" to liveRevision)).await()
+        val interveningEdit = runCatching {
+            prefRef.update(mapOf("currency" to "USD", "updatedAt" to liveRevision + 1)).await()
+        }
+        assertEquals(
+            FirebaseFirestoreException.Code.PERMISSION_DENIED,
+            (interveningEdit.exceptionOrNull() as? FirebaseFirestoreException)?.code,
+        )
         op = repository.getRestoreOperation(uid)
-        val rolledBack = repository.rollbackReplace(op!!, uid)
+        val interruptedRollback = repository.rollbackReplace(op!!, uid, ReplacePlanner.ReplaceFaultHooks(
+            beforeIo = { _, step -> check(step != "complete-rollback") { "TEST_TERMINAL_ROLLBACK_INTERRUPTION" } },
+        ))
+        assertEquals("TEST_TERMINAL_ROLLBACK_INTERRUPTION", interruptedRollback.exceptionOrNull()?.message)
+        val checkpointed = checkNotNull(repository.getRestoreOperation(uid))
+        assertEquals(ReplacePlanner.ExpenseCheckpoint(direction = "rollback", stage = "done"), checkpointed.expenseCheckpoint)
+        val rolledBack = repository.rollbackReplace(checkpointed, uid, ReplacePlanner.ReplaceFaultHooks(
+            beforeIo = { _, step -> check(step != "rollback-snapshot") { "Unexpected full snapshot read" } },
+        ))
         assertTrue("rollback failed: ${rolledBack.exceptionOrNull()}", rolledBack.isSuccess)
         val restoredPrefs = prefRef.get(Source.SERVER).await()
         assertEquals("EUR", restoredPrefs.getString("currency"))
@@ -1079,6 +1110,15 @@ class FirestoreEmulatorRecoveryTest {
         var op = repository.getRestoreOperation(uid)
         assertEquals(ReplacePlanner.RestorePhase.FAILED_RECOVERABLE, op?.phase)
         assertNotNull("failure must keep snapshotMeta", op?.snapshotMeta)
+        assertEquals(ReplacePlanner.ExpenseCheckpoint(direction = "replace", stage = "done"), op?.expenseCheckpoint)
+
+        val resumed = repository.resumeReplace(
+            op!!, backup, uid, ReplacePlanner.ReplaceFaultHooks(failBeforePreferences = true),
+        )
+        assertTrue("resume should stop at the preferences fault", resumed.isFailure)
+        assertEquals(afterReplace.getLong("updatedAt"), expenseRef("rel-future").get(Source.SERVER).await().getLong("updatedAt"))
+        op = repository.getRestoreOperation(uid)
+        assertEquals(ReplacePlanner.ExpenseCheckpoint(direction = "replace", stage = "done"), op?.expenseCheckpoint)
 
         // Rollback must step over the revision the replace left behind.
         val rolledBack = repository.rollbackReplace(op!!, uid)
@@ -1086,6 +1126,152 @@ class FirestoreEmulatorRecoveryTest {
         op = repository.getRestoreOperation(uid)
         assertEquals(ReplacePlanner.RestorePhase.ROLLED_BACK, op?.phase)
         assertEquals("Original", expenseRef("rel-future").get(Source.SERVER).await().getString("note"))
+    }
+
+    private suspend fun runWebContender(stage: String, expenseId: String? = null) {
+        val cwd = java.io.File(checkNotNull(System.getProperty("user.dir")))
+        val web = java.io.File(if (java.io.File(cwd, "web").isDirectory) cwd else cwd.parentFile, "web")
+        val runner = java.io.File(web, "node_modules/vitest/vitest.mjs")
+        check(runner.isFile) { "Install the web test dependencies before running cross-client recovery" }
+        val token = checkNotNull(firebaseAuth.currentUser!!.getIdToken(false).await().token)
+        val output = kotlin.io.path.createTempFile("ausgegeben-web-contention", ".log").toFile()
+        val process = ProcessBuilder(
+            "node", runner.absolutePath, "run", "--pool=threads", "--config", "vitest.emulator.config.ts",
+            "emulator/recoveryContention.test.ts",
+        ).directory(web).redirectErrorStream(true).redirectOutput(output).apply {
+            environment()["RECOVERY_CONTENTION_STAGE"] = stage
+            environment()["RECOVERY_CONTENTION_UID"] = uid
+            environment()["RECOVERY_CONTENTION_TOKEN"] = token
+            if (expenseId != null) environment()["RECOVERY_CONTENTION_EXPENSE_ID"] = expenseId
+        }.start()
+        try {
+            check(process.waitFor(35, java.util.concurrent.TimeUnit.SECONDS) && process.exitValue() == 0) {
+                "Web recovery contention test failed ($stage): ${output.readText()}"
+            }
+        } finally {
+            if (process.isAlive) {
+                process.destroyForcibly()
+                process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)
+            }
+            output.delete()
+        }
+    }
+
+    @Test
+    fun rel12_androidAndWebCannotClaimEachOthersLiveRecovery() = runRecoveryTest {
+        val backup = backupOf(backupExpense("shared-row", "Shared account"))
+        val replaced = repository.executeReplace(backup, uid, ReplacePlanner.ReplaceFaultHooks(
+            beforeIo = { _, step -> if (step == "capture-ledger") runWebContender("android-holds") },
+        ))
+        assertTrue("Android recovery failed: ${replaced.exceptionOrNull()}", replaced.isSuccess)
+        val terminal = checkNotNull(repository.getRestoreOperation(uid))
+        assertEquals(ReplacePlanner.RestorePhase.COMPLETED, terminal.phase)
+        val original = checkNotNull(expenseRef("shared-row").get(Source.SERVER).await().getLong("updatedAt"))
+        val expense = Expense(id = "shared-row", amount = 5.0, dateMillis = 1_700_000_000_000, categoryId = categoryId, note = "Shared account")
+        assertTrue(repository.deleteRecordExpense(expense, uid).isSuccess)
+        val deleted = expenseRef(expense.id).get(Source.SERVER).await()
+        assertEquals(true, deleted.getBoolean("deleted"))
+        assertEquals("${terminal.operationId}:COMPLETED", deleted.getString("deleteFence.generation"))
+        assertEquals(original, deleted.getLong("deleteFence.revision"))
+        assertEquals(original, deleted.getLong("updatedAt"))
+
+        runWebContender("web-holds")
+        val web = checkNotNull(repository.getRestoreOperation(uid))
+        assertEquals("web", web.initiatorPlatform)
+        assertEquals(ReplacePlanner.RestorePhase.PREPARING, web.phase)
+        assertTrue(web.operationId != terminal.operationId)
+        val refused = repository.executeReplace(backup, uid)
+        assertTrue(refused.exceptionOrNull()?.message.orEmpty().contains("CONCURRENT_OPERATION_LEASE_ACTIVE"))
+        assertEquals(web, repository.getRestoreOperation(uid))
+    }
+
+    @Test
+    fun rel13_captureAndMergeResumeWithServerCursors() = runRecoveryTest {
+        val replace = backupOf(backupExpense("replacement", "Replacement"))
+        val originalIds = (0..300).map { "original-$it" }
+        val seed = db.batch()
+        for (id in originalIds) seed.set(expenseRef(id), mapOf(
+            "amount" to 11.0, "dateMillis" to 1_700_000_000_000L, "categoryId" to categoryId,
+            "note" to "Original", "transactionType" to "expense", "updatedAt" to 1000L,
+        ))
+        seed.commit().await()
+        var captureReads = 0
+        val first = repository.executeReplace(replace, uid, ReplacePlanner.ReplaceFaultHooks(
+            onExpenseRead = { captureReads += it },
+            afterCapturePage = {
+                val checkpointed = checkNotNull(repository.getRestoreOperation(uid))
+                val expiresAt = checkNotNull(checkpointed.progress?.leaseExpiresAt)
+                assertTrue(expiresAt - checkpointed.updatedAt > 180_000L)
+                error("TEST_CAPTURE_INTERRUPTED")
+            },
+        ))
+        assertEquals("TEST_CAPTURE_INTERRUPTED", first.exceptionOrNull()?.message)
+        val paused = checkNotNull(repository.getRestoreOperation(uid))
+        assertEquals(300, paused.captureCheckpoint?.expenseRows)
+        assertEquals(300, captureReads)
+        val blocked = runCatching { expenseRef(originalIds.first()).update("note", "Keep original").await() }
+        assertEquals(com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED,
+            (blocked.exceptionOrNull() as? com.google.firebase.firestore.FirebaseFirestoreException)?.code)
+        val resumed = repository.resumeReplace(paused, replace, uid, ReplacePlanner.ReplaceFaultHooks(
+            beforeCapturePage = { stage, afterId -> if (stage == "expenses") assertEquals(paused.captureCheckpoint?.afterId, afterId) },
+            onExpenseRead = { captureReads += it }, failAfterSnapshot = true,
+        ))
+        assertEquals("FAULT_INJECTED_AFTER_SNAPSHOT", resumed.exceptionOrNull()?.message)
+        assertEquals(301, captureReads)
+        val sealed = checkNotNull(repository.getRestoreOperation(uid))
+        assertEquals(301, sealed.snapshotMeta?.totalExpenses)
+        assertTrue("rollback: $sealed", repository.rollbackReplace(sealed, uid).isSuccess)
+
+        val merge = backupOf(*(0..400).map { backupExpense("merged-$it", "Merge") }.toTypedArray())
+        var batches = 0
+        val failedMerge = repository.restoreBackup(merge, uid) {
+            if (++batches > 1) error("TEST_MERGE_INTERRUPTED")
+        }
+        assertEquals("TEST_MERGE_INTERRUPTED", failedMerge.exceptionOrNull()?.message)
+        val resumedMerge = repository.restoreBackup(merge.copy(expenses = merge.expenses.reversed()), uid) { ids ->
+            check(ids.size == 1) { "Committed Merge prefix was read again" }
+        }
+        assertTrue("Merge failed: ${resumedMerge.exceptionOrNull()}", resumedMerge.isSuccess)
+    }
+
+    @Test
+    fun rel14_queuedAndroidCreatesAndEditsCannotCrossWebRecovery() = runRecoveryTest {
+        val original = expense("Before recovery").copy(id = "shared-offline-row", dateMillis = 1_700_000_000_000L)
+        val backup = backupOf(backupExpense(original.id, original.note))
+        assertTrue(repository.executeReplace(backup, uid).isSuccess)
+        val tracked = expenseRef(original.id)
+        val journal = db.collection("users").document(uid).collection("meta").document("restoreOperation")
+        val trackedListener = tracked.addSnapshotListener { _, _ -> }
+        val journalListener = journal.addSnapshotListener { _, _ -> }
+        try {
+            val before = tracked.get(Source.SERVER).await()
+            journal.get(Source.SERVER).await()
+            val stored = original.copy(amount = checkNotNull(before.getDouble("amount")))
+            db.disableNetwork().await()
+            val queuedId: String
+            try {
+                queuedId = repository.insertExpense(expense("Queued Android create"), null).getOrThrow()
+                repository.updateExpense(stored.copy(note = "Queued Android edit"), stored).getOrThrow()
+                assertTrue(expenseRef(queuedId).get(Source.CACHE).await().metadata.hasPendingWrites())
+                assertTrue(tracked.get(Source.CACHE).await().metadata.hasPendingWrites())
+                runWebContender("web-replaces", original.id)
+            } finally {
+                db.enableNetwork().await()
+            }
+            db.waitForPendingWrites().await()
+            assertTrue(!expenseRef(queuedId).get(Source.SERVER).await().exists())
+            val after = tracked.get(Source.SERVER).await()
+            assertEquals(original.note, after.getString("note"))
+            assertEquals(before.getLong("updatedAt"), after.getLong("updatedAt"))
+
+            repository.updateExpense(stored.copy(note = "New Android edit"), stored).getOrThrow()
+            val created = repository.insertExpense(expense("New Android create"), null).getOrThrow()
+            assertEquals("New Android edit", tracked.get(Source.SERVER).await().getString("note"))
+            assertEquals("New Android create", expenseRef(created).get(Source.SERVER).await().getString("note"))
+        } finally {
+            trackedListener.remove()
+            journalListener.remove()
+        }
     }
 
     // ---- rel11: recurring receipt identity + quarantine ---------------------------------
@@ -1156,7 +1342,10 @@ class FirestoreEmulatorRecoveryTest {
             assertTrue("a proven receipt raises no issue", recurringRepo.getRecurringIssues(uid).isEmpty())
 
             // (2) valid receipt + missing expense: ledger history preserved, no resurrection.
-            recUser.collection("expenses").document(canonicalA).delete().await()
+            val removedA = recUser.collection("expenses").document(canonicalA)
+            val revisionA = removedA.get(Source.SERVER).await().get("updatedAt")
+            removedA.update(mapOf("deleted" to true, "deleteFence" to mapOf("generation" to "", "revision" to revisionA))).await()
+            removedA.delete().await()
             recRewind(tplA)
             recurringRepo.reconcile(uid, now)
             recurringRepo.reconcile(uid, now)
@@ -1221,7 +1410,10 @@ class FirestoreEmulatorRecoveryTest {
 
             // (3b) clean up so later steps start from a known state: remove the wrong-key row we
             // planted so template C becomes an ordinary pending occurrence again.
-            recUser.collection("expenses").document(expenseDocumentId(keyC)).delete().await()
+            val removedC = recUser.collection("expenses").document(expenseDocumentId(keyC))
+            val expenseRevisionC = removedC.get(Source.SERVER).await().get("updatedAt")
+            removedC.update(mapOf("deleted" to true, "deleteFence" to mapOf("generation" to "", "revision" to expenseRevisionC))).await()
+            removedC.delete().await()
 
             // (4) invalid receipt: quarantined, no write, cursor unchanged.
             val tplD = "44444444-4444-4444-8444-444444444444"

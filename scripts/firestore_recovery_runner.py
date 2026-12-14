@@ -35,6 +35,9 @@ TESTS = (
     "rel6_replaceAndRollbackOverFutureRevision_keepJournalAndSnapshot",
     "rel11_recurringReceiptIdentityAndQuarantine",
     "rel11b_concurrentMaterializationIsIdempotent",
+    "rel12_androidAndWebCannotClaimEachOthersLiveRecovery",
+    "rel13_captureAndMergeResumeWithServerCursors",
+    "rel14_queuedAndroidCreatesAndEditsCannotCrossWebRecovery",
 )
 REPORT = f"TEST-{TEST_CLASS}.xml"
 

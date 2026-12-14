@@ -50,8 +50,26 @@ object ReplacePlanner {
         val chunkCount: Int,
         val totalExpenses: Int,
         val totalCategories: Int,
-        val receiptChunkCount: Int = 0,
-        val totalReceipts: Int = 0,
+        val receiptChunkCount: Int? = null,
+        val totalReceipts: Int? = null,
+    )
+
+    data class CaptureCheckpoint(
+        val stage: String = "expenses",
+        val afterId: String? = null,
+        val expenseChunks: Int = 0,
+        val expenseRows: Int = 0,
+        val receiptChunks: Int = 0,
+        val receiptRows: Int = 0,
+        val tail: Int = 0,
+        val nextHeader: Int = 0,
+    )
+
+    data class ExpenseCheckpoint(
+        val direction: String,
+        val stage: String,
+        val afterId: String? = null,
+        val nextBatch: Int? = null,
     )
 
     data class RestoreOperationDoc(
@@ -68,7 +86,18 @@ object ReplacePlanner {
         val error: String? = null,
         val failedFromPhase: RestorePhase? = null,
         val initiatorPlatform: String = "android",
+        val expenseCheckpoint: ExpenseCheckpoint? = null,
+        val captureCheckpoint: CaptureCheckpoint? = null,
+        val dismissed: Boolean = false,
     )
+
+    internal const val CAPTURING_SNAPSHOT = "capturing_snapshot"
+    internal const val RECOVERY_QUOTA_ERROR = "RESOURCE_EXHAUSTED"
+
+    internal fun canCancelSnapshotCapture(op: RestoreOperationDoc): Boolean =
+        op.snapshotMeta == null && op.progress?.step == CAPTURING_SNAPSHOT &&
+            (op.phase == RestorePhase.PREPARING ||
+                (op.phase == RestorePhase.FAILED_RECOVERABLE && op.failedFromPhase == RestorePhase.PREPARING))
 
     data class ReplaceFaultHooks(
         val failAfterSnapshot: Boolean = false,
@@ -78,6 +107,13 @@ object ReplacePlanner {
         val failBeforePreferences: Boolean = false,
         val failDuringVerification: Boolean = false,
         val failDuringRollback: Boolean = false,
+        val beforeIo: (suspend (kind: String, checkpoint: String) -> Unit)? = null,
+        val beforeExpenseRead: (suspend (documents: Int) -> Unit)? = null,
+        val onExpenseRead: ((documents: Int) -> Unit)? = null,
+        val beforeCapturePage: (suspend (stage: String, afterId: String?) -> Unit)? = null,
+        val afterCapturePage: (suspend (CaptureCheckpoint) -> Unit)? = null,
+        val beforeExpenseCommit: (suspend (writes: Int, deletes: Int) -> Unit)? = null,
+        val afterExpenseCommit: (suspend (ExpenseCheckpoint) -> Unit)? = null,
     )
 
     data class ReplaceResult(

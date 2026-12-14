@@ -21,6 +21,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.Source
+import com.google.firebase.firestore.Transaction
 import com.google.firebase.firestore.WriteBatch
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -31,11 +32,12 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.tasks.await
 
 /**
- * Records per safety-snapshot document, matching web's restoreLimits.ts. 300 keeps a
- * worst-case chunk (2,000-character notes plus every bounded legacy field) under
- * Firestore's 1 MiB document limit.
+ * Maximum records per safety-snapshot document, matching web's restoreLimits.ts.
+ * SnapshotChunks also limits each document by its estimated UTF-8 size.
  */
 internal const val SNAPSHOT_CHUNK_SIZE = 300
+
+private const val CAPTURE_LEASE_DURATION_MS = 240_000L
 
 /**
  * Most expense or receipt chunks one snapshot may have. firestore.rules accepts only
@@ -74,7 +76,7 @@ internal interface BackupRestoreHost {
     fun legacyExpenseFields(m: Map<String, Any?>): Map<String, Any>
     fun roundAmount(amount: Double): Double
     suspend fun getCategoryBudgets(u: String): List<com.aus.ausgegeben.data.entity.CategoryBudget>
-    suspend fun getRecurringBackupSection(u: String): RecurringBackupSection
+    suspend fun getRecurringTemplatesForCapture(u: String): List<RecurringTemplate>
     suspend fun applyBudgetCollection(
         u: String,
         budgets: List<com.aus.ausgegeben.data.entity.CategoryBudget>,
@@ -105,6 +107,7 @@ internal class BackupRestoreRepository(
     suspend fun restoreBackup(
         backup: BackupFormat.ParsedBackup,
         expectedUid: String,
+        beforeMergeExpenseRead: ((List<String>) -> Unit)? = null,
     ): Result<RestoreUtils.RestoreResult> = runSuspendCatching {
         val u = uid() ?: throw IllegalStateException("Not signed in")
         if (u != expectedUid) {
@@ -123,73 +126,77 @@ internal class BackupRestoreRepository(
             storedPreferencesRevision,
         ) ?: throw IllegalStateException("PREFERENCES_REVISION_UNWRITABLE")
 
-        // Pre-flight check: query categories from server to detect conflicting transactionType or busy state
-        val existingCatsSnap = catCol(u).get(Source.SERVER).await()
-        val existingCatsById = existingCatsSnap.documents.associateBy { it.id }
-
-        for (c in backup.categories) {
-            val existing = existingCatsById[c.id] ?: continue
-            val existingType = existing.getString("transactionType")
-            if (existingType != null && existingType != c.transactionType) {
-                throw IllegalStateException("CATEGORY_TYPE_CONFLICT: ${c.id}")
-            }
-            // The merge leaves these markers in place, and the rules refuse new expenses for
-            // a category being deleted and budgets for one being migrated, so the restore
-            // failed only after the categories and earlier batches were written (web parity).
-            if (existing.getString("deletionState") == "deleting" ||
-                existing.getString("migrationState") == "migrating"
+        val progressRef = restoreOpDoc(u).parent.document(FirestorePaths.MERGE_PROGRESS_DOC)
+        val fingerprint = ReplacePlanner.computeBackupFingerprint(backup)
+        val (operationId, nextBatch, generation) = firestore.runTransaction { tx ->
+            val recovery = tx.get(restoreOpDoc(u))
+            val current = tx.get(progressRef)
+            val generation = expenseRecoveryGeneration(recovery)
+            if (current.getString("fingerprint") == fingerprint && current.getString("generation") == generation &&
+                current.getString("platform") == "android"
             ) {
-                throw IllegalStateException("CATEGORY_BUSY: ${c.id}")
+                Triple(checkNotNull(current.getString("operationId")), checkNotNull(current.getLong("nextBatch")).toInt(), generation)
+            } else {
+                val id = UUID.randomUUID().toString()
+                tx.set(progressRef, mapOf("operationId" to id, "nextBatch" to 0, "fingerprint" to fingerprint,
+                    "generation" to generation, "platform" to "android"))
+                Triple(id, 0, generation)
             }
-        }
-
-        // 1. Categories, chunked by the rules' per-batch document-access budget: a
-        // non-expense category makes the update rule read categoryBudgets (AUD-001).
-        val categoryChunks = RestoreBatches.chunkByBudgetCheck(backup.categories, 400) {
+        }.await()
+        val categoryBatches = RestoreBatches.chunkByBudgetCheck(backup.categories.sortedBy { it.id }, 400) {
             it.transactionType != "expense"
         }
-        for (chunk in categoryChunks) {
-            val batch = firestore.batch()
-            for (c in chunk) {
-                val ref = catDoc(u, c.id)
-                val existingUpdatedAt = existingCatsById[c.id]?.getLong("updatedAt")
-                val payload = buildMap<String, Any> {
-                    put("name", c.name.trim().take(80))
-                    put("iconName", c.iconName.take(63))
-                    put("colorInt", c.colorInt.toLong())
-                    put("transactionType", c.transactionType)
-                    put("sortOrder", c.sortOrder)
-                    put("updatedAt", BackupFormat.restoredCategoryRevision(c.updatedAt, existingRevision = existingUpdatedAt))
-                    put("id", c.id)
-                }
-                batch.set(ref, payload, SetOptions.merge())
+        val expenseBatches = RestoreBatches.chunkByCategory(backup.expenses.sortedBy { it.id }, 400) { it.categoryId }
+        val totalBatches = categoryBatches.size + expenseBatches.size
+        check(nextBatch in 0..totalBatches) { "MERGE_CHECKPOINT_INVALID" }
+        val pendingCategories = categoryBatches.drop(nextBatch).flatten()
+        val existing = pendingCategories.map { it.id }.chunked(REVISION_QUERY_LIMIT).flatMap { ids ->
+            catCol(u).whereIn(FieldPath.documentId(), ids).get(Source.SERVER).await().documents
+        }.associateBy { it.id }
+        for (category in pendingCategories) {
+            val stored = existing[category.id] ?: continue
+            val type = stored.getString("transactionType")
+            check(type == null || type == category.transactionType) { "CATEGORY_TYPE_CONFLICT: ${category.id}" }
+            check(stored.getString("deletionState") != "deleting" && stored.getString("migrationState") != "migrating") {
+                "CATEGORY_BUSY: ${category.id}"
             }
+        }
+        for (index in nextBatch until categoryBatches.size) {
+            val batch = firestore.batch()
+            for (category in categoryBatches[index]) {
+                val revision = existing[category.id]?.getLong("updatedAt")
+                batch.set(catDoc(u, category.id), mapOf(
+                    "name" to category.name.trim().take(80), "iconName" to category.iconName.take(63),
+                    "colorInt" to category.colorInt.toLong(), "transactionType" to category.transactionType,
+                    "sortOrder" to category.sortOrder, "id" to category.id,
+                    "updatedAt" to BackupFormat.restoredCategoryRevision(category.updatedAt, existingRevision = revision),
+                ), SetOptions.merge())
+            }
+            batch.update(progressRef, mapOf("operationId" to operationId, "nextBatch" to index + 1))
             batch.commit().await()
         }
-
-        // 2. Expenses in chunks the rules' per-batch read limit accepts. A restore is a new
-        // write, so it re-stamps updatedAt — but the rules also refuse a revision older than
-        // the stored row, and that row may sit ahead of this device's clock (AUD-006).
-        val expenseChunks = RestoreBatches.chunkByCategory(backup.expenses, 400) { it.categoryId }
-        for (chunk in expenseChunks) {
-            commitRestoredExpenses(
-                u,
-                chunk.map { e ->
-                    RestoredExpenseWrite(
-                        e.id,
-                        buildMap<String, Any> {
-                            put("amount", (e.amount * 100.0).roundToLong() / 100.0)
-                            put("dateMillis", e.dateMillis)
-                            put("categoryId", e.categoryId)
-                            // 2000 is the rules' and every other writer's cap; 200 cut notes.
-                            put("note", e.note.take(2000))
-                            put("transactionType", e.transactionType)
-                            put("id", e.id)
-                            put("deleted", FieldValue.delete())
-                        },
-                    )
-                },
-            )
+        for (index in maxOf(0, nextBatch - categoryBatches.size) until expenseBatches.size) {
+            val proposed = expenseBatches[index].map { row ->
+                RestoredExpenseWrite(row.id, mapOf(
+                    "amount" to ((row.amount * 100.0).roundToLong() / 100.0),
+                    "dateMillis" to row.dateMillis,
+                    "categoryId" to row.categoryId,
+                    "note" to row.note.take(2000),
+                    "transactionType" to row.transactionType,
+                    "id" to row.id,
+                    "deleted" to FieldValue.delete(),
+                    "deleteFence" to FieldValue.delete(),
+                ))
+            }
+            val ids = proposed.map { it.id }
+            beforeMergeExpenseRead?.invoke(ids)
+            val current = readStoredExpenseDocs(u, ids)
+            val writeFence = expenseWriteFence(generation)
+            val remaining = proposed.filterNot { matchesRestoredExpense(current[it.id]?.data, it.payload, overwrite = false) }
+                .map { it.copy(payload = it.payload + ("writeFence" to writeFence)) }
+            commitRestoredExpenses(u, remaining) { batch ->
+                batch.update(progressRef, mapOf("operationId" to operationId, "nextBatch" to categoryBatches.size + index + 1))
+            }
         }
 
         // 3. Preferences — `newTimestamp` was computed and validated in the pre-flight above.
@@ -227,21 +234,29 @@ internal class BackupRestoreRepository(
             updatedAt = newTimestamp,
         )
 
-        settingsPrefsDoc(u).set(
-            buildMap<String, Any?> {
-                put("currency", cur)
-                put("locale", loc)
-                put("themeMode", theme)
-                put("onboardingComplete", true)
-                put("dailyReminder", syncedPrefs.dailyReminder)
-                put("reminderHour", syncedPrefs.reminderHour)
-                put("reminderMinute", syncedPrefs.reminderMinute)
-                put("analyticsPeriod", syncedPrefs.analyticsPeriod)
-                put("monthlyBudget", budget)
-                put("updatedAt", newTimestamp)
-            },
-            SetOptions.merge()
-        ).await()
+        firestore.runTransaction { tx ->
+            val currentProgress = tx.get(progressRef)
+            check(currentProgress.getString("operationId") == operationId && currentProgress.getLong("nextBatch") == totalBatches.toLong()) {
+                "MERGE_CHECKPOINT_CHANGED"
+            }
+            tx.set(
+                settingsPrefsDoc(u),
+                buildMap<String, Any?> {
+                    put("currency", cur)
+                    put("locale", loc)
+                    put("themeMode", theme)
+                    put("onboardingComplete", true)
+                    put("dailyReminder", syncedPrefs.dailyReminder)
+                    put("reminderHour", syncedPrefs.reminderHour)
+                    put("reminderMinute", syncedPrefs.reminderMinute)
+                    put("analyticsPeriod", syncedPrefs.analyticsPeriod)
+                    put("monthlyBudget", budget)
+                    put("updatedAt", newTimestamp)
+                },
+                SetOptions.merge(),
+            )
+            tx.delete(progressRef)
+        }.await()
 
         preferenceManager.applySyncedPreferences(syncedPrefs)
 
@@ -360,6 +375,116 @@ internal class BackupRestoreRepository(
     /** One restored expense: its document id and the allowlisted payload minus `updatedAt`. */
     private data class RestoredExpenseWrite(val id: String, val payload: Map<String, Any>)
 
+    private fun matchesRestoredExpense(
+        stored: Map<String, Any>?,
+        fields: Map<String, Any>,
+        overwrite: Boolean,
+    ): Boolean {
+        return stored != null && fields.all { (key, value) ->
+            val current = stored[key]
+            if (!overwrite && (key == "deleted" || key == "deleteFence")) {
+                true
+            } else if (value is Number && current is Number &&
+                (key == "amount" || key == "dateMillis" || key == "categoryCloudId")
+            ) {
+                if (value is Double || current is Double) current.toDouble() == value.toDouble()
+                else current.toLong() == value.toLong()
+            } else {
+                current == value
+            }
+        } && if (overwrite) {
+            stored.keys.all { it == "updatedAt" || it == "writeFence" || fields.containsKey(it) }
+        } else {
+            !stored.containsKey("deleted") && !stored.containsKey("deleteFence")
+        }
+    }
+
+    private suspend fun reconcileRestoreExpenses(
+        uid: String,
+        direction: String,
+        target: List<RestoredExpenseWrite>,
+        initialCheckpoint: ReplacePlanner.ExpenseCheckpoint?,
+        fenceUpdate: (String, Int?) -> Map<String, Any>,
+        faults: ReplacePlanner.ReplaceFaultHooks?,
+        capturedIds: List<String>? = null,
+    ): ReplacePlanner.ExpenseCheckpoint {
+        val merge = direction == "replace"
+        val step = "$direction-expenses"
+        val journal = restoreOpDoc(uid)
+        val ids = target.mapTo(hashSetOf()) { it.id }
+        var checkpoint = initialCheckpoint
+        var deleteBatches = 0
+        var pageIndex = 0
+        val pageSize = 400
+        while (checkpoint == null || checkpoint.stage == "scan") {
+            val page = if (capturedIds != null) {
+                val start = pageIndex * pageSize
+                capturedIds.subList(start, minOf(start + pageSize, capturedIds.size)).map { it to true }
+            } else {
+                faults?.beforeIo?.invoke("read", "$direction-expense-page")
+                faults?.beforeExpenseRead?.invoke(pageSize)
+                val ordered = expCol(uid).orderBy(FieldPath.documentId())
+                val paged = checkpoint?.afterId?.let { ordered.startAfter(it) } ?: ordered
+                val docs = paged.limit(pageSize.toLong()).get(Source.SERVER).await().documents
+                faults?.onExpenseRead?.invoke(docs.size)
+                docs.map { it.id to (!merge || expenseFromDoc(it) != null) }
+            }
+            val extra = page.filter { (id, readable) -> readable && id !in ids }.map { it.first }
+            val next = if (page.size == pageSize) {
+                ReplacePlanner.ExpenseCheckpoint(direction, "scan", afterId = page.last().first)
+            } else {
+                if (target.isEmpty()) ReplacePlanner.ExpenseCheckpoint(direction, "done")
+                else ReplacePlanner.ExpenseCheckpoint(direction, "upsert", nextBatch = 0)
+            }
+            if (extra.isNotEmpty()) faults?.beforeIo?.invoke("delete", step)
+            faults?.beforeExpenseCommit?.invoke(1, extra.size)
+            val batch = firestore.batch()
+            for (id in extra) batch.delete(expDoc(uid, id))
+            val progressStep = if (merge) "expenses_delete" else "rollback_delete_expenses"
+            batch.update(journal, fenceUpdate(progressStep, null) + ("expenseCheckpoint" to expenseCheckpointPayload(next)))
+            batch.commit().await()
+            faults?.afterExpenseCommit?.invoke(next)
+            checkpoint = next
+            pageIndex++
+            if (extra.isNotEmpty() && ++deleteBatches == faults?.failAfterExpenseDeleteBatch) {
+                error("FAULT_INJECTED_AFTER_EXPENSE_DELETE_BATCH")
+            }
+        }
+        if (checkpoint.stage == "done") return checkpoint
+        val chunks = RestoreBatches.chunkByCategory(target.sortedBy { it.id }, pageSize) {
+            it.payload.getValue("categoryId") as String
+        }
+        val start = checkNotNull(checkpoint.nextBatch)
+        check(start in 0..chunks.size) { "RESTORE_EXPENSE_CHECKPOINT_INVALID" }
+        var upsertBatches = 0
+        for (index in start until chunks.size) {
+            val chunk = chunks[index]
+            val remaining = if (capturedIds == null) {
+                faults?.beforeIo?.invoke("read", "$direction-expense-targets")
+                faults?.beforeExpenseRead?.invoke(chunk.size)
+                val stored = readStoredExpenseDocs(uid, chunk.map { it.id })
+                faults?.onExpenseRead?.invoke(stored.size)
+                chunk.filterNot { matchesRestoredExpense(stored[it.id]?.data, it.payload, overwrite = !merge) }
+            } else chunk
+            val writes = if (merge) remaining.map {
+                it.copy(payload = it.payload + mapOf("deleted" to FieldValue.delete(), "deleteFence" to FieldValue.delete()))
+            } else remaining
+            val next = if (index + 1 == chunks.size) ReplacePlanner.ExpenseCheckpoint(direction, "done")
+                else ReplacePlanner.ExpenseCheckpoint(direction, "upsert", nextBatch = index + 1)
+            if (writes.isNotEmpty()) faults?.beforeIo?.invoke("write", step)
+            faults?.beforeExpenseCommit?.invoke(writes.size + 1, 0)
+            val progressStep = if (merge) "expenses_upsert" else "rollback_expenses"
+            commitRestoredExpenses(uid, writes, merge) { batch ->
+                batch.update(journal, fenceUpdate(progressStep, index) + ("expenseCheckpoint" to expenseCheckpointPayload(next)))
+            }
+            faults?.afterExpenseCommit?.invoke(next)
+            if (writes.isNotEmpty() && ++upsertBatches == faults?.failAfterExpenseUpsertBatch) {
+                error("FAULT_INJECTED_AFTER_EXPENSE_UPSERT_BATCH")
+            }
+        }
+        return ReplacePlanner.ExpenseCheckpoint(direction, "done")
+    }
+
     /**
      * Stored expense revisions, read from the server rather than the cache: the retry exists
      * because the stored value is unknown, and a stale cached copy would answer wrongly.
@@ -387,9 +512,6 @@ internal class BackupRestoreRepository(
 
     suspend fun planReplace(backup: BackupFormat.ParsedBackup): Result<ReplacePlanner.ReplacePlan> = runSuspendCatching {
         val u = uid() ?: throw IllegalStateException("Not signed in")
-        val expSnap = expCol(u).get().await()
-        val currentExpenses = expSnap.documents.mapNotNull { expenseFromDoc(it) }
-
         val catSnap = catCol(u).get().await()
         val currentCategories = catSnap.documents.mapNotNull { categoryFromDoc(it) }
 
@@ -410,7 +532,7 @@ internal class BackupRestoreRepository(
         } else null
 
         ReplacePlanner.planReplace(
-            currentExpenses = currentExpenses,
+            currentExpenses = emptyList(),
             currentCategories = currentCategories,
             currentPreferences = currentPrefs,
             backup = backup,
@@ -419,7 +541,10 @@ internal class BackupRestoreRepository(
 
     suspend fun getRestoreOperation(expectedUid: String? = null): ReplacePlanner.RestoreOperationDoc? {
         val u = expectedUid ?: uid() ?: return null
-        val snap = restoreOpDoc(u).get().await()
+        return parseRestoreOperation(restoreOpDoc(u).get().await(), u)
+    }
+
+    private fun parseRestoreOperation(snap: DocumentSnapshot, u: String): ReplacePlanner.RestoreOperationDoc? {
         if (!snap.exists()) return null
         val phaseStr = snap.getString("phase") ?: return null
         val phase = try {
@@ -458,8 +583,8 @@ internal class BackupRestoreRepository(
                 chunkCount = (snapMetaMap["chunkCount"] as? Number)?.toInt() ?: 1,
                 totalExpenses = (snapMetaMap["totalExpenses"] as? Number)?.toInt() ?: 0,
                 totalCategories = (snapMetaMap["totalCategories"] as? Number)?.toInt() ?: 0,
-                receiptChunkCount = (snapMetaMap["receiptChunkCount"] as? Number)?.toInt() ?: 0,
-                totalReceipts = (snapMetaMap["totalReceipts"] as? Number)?.toInt() ?: 0,
+                receiptChunkCount = (snapMetaMap["receiptChunkCount"] as? Number)?.toInt(),
+                totalReceipts = (snapMetaMap["totalReceipts"] as? Number)?.toInt(),
             )
         } else null
 
@@ -479,11 +604,52 @@ internal class BackupRestoreRepository(
                 try { ReplacePlanner.RestorePhase.valueOf(it) } catch (_: Exception) { null }
             },
             initiatorPlatform = snap.getString("initiatorPlatform") ?: "android",
+            dismissed = snap.getBoolean("dismissed") == true,
+            captureCheckpoint = snap.getString("captureCheckpoint.stage")?.let { stage ->
+                fun count(field: String) = checkNotNull(snap.getLong("captureCheckpoint.$field")).toInt()
+                ReplacePlanner.CaptureCheckpoint(stage, snap.getString("captureCheckpoint.afterId"),
+                    count("expenseChunks"), count("expenseRows"), count("receiptChunks"), count("receiptRows"),
+                    count("tail"), count("nextHeader"))
+            },
+            expenseCheckpoint = snap.getString("expenseCheckpoint.direction")?.let { direction ->
+                ReplacePlanner.ExpenseCheckpoint(
+                    direction,
+                    checkNotNull(snap.getString("expenseCheckpoint.stage")),
+                    snap.getString("expenseCheckpoint.afterId"),
+                    snap.getLong("expenseCheckpoint.nextBatch")?.toInt(),
+                )
+            },
         )
     }
 
     private suspend fun setRestoreOperation(u: String, op: ReplacePlanner.RestoreOperationDoc) {
         restoreOpDoc(u).set(restoreOperationPayload(op)).await()
+    }
+
+    private suspend fun recordRestoreFailure(u: String, failure: ReplacePlanner.RestoreOperationDoc) {
+        val journal = restoreOpDoc(u)
+        firestore.runTransaction { tx ->
+            val current = parseRestoreOperation(tx.get(journal), u) ?: return@runTransaction
+            if (current.operationId != failure.operationId ||
+                current.phase == ReplacePlanner.RestorePhase.COMPLETED ||
+                current.phase == ReplacePlanner.RestorePhase.ROLLED_BACK ||
+                current.progress?.leaseHolder != failure.progress?.leaseHolder ||
+                current.progress?.fencingToken != failure.progress?.fencingToken
+            ) return@runTransaction
+            tx.set(journal, restoreOperationPayload(failure.copy(
+                updatedAt = maxOf(failure.updatedAt, current.updatedAt + 1),
+                expenseCheckpoint = current.expenseCheckpoint,
+                snapshotMeta = current.snapshotMeta ?: failure.snapshotMeta,
+                captureCheckpoint = current.captureCheckpoint.takeUnless { failure.phase == ReplacePlanner.RestorePhase.ROLLED_BACK },
+            )))
+        }.await()
+    }
+
+    private fun expenseCheckpointPayload(checkpoint: ReplacePlanner.ExpenseCheckpoint): Map<String, Any> = buildMap {
+        put("direction", checkpoint.direction)
+        put("stage", checkpoint.stage)
+        checkpoint.afterId?.let { put("afterId", it) }
+        checkpoint.nextBatch?.let { put("nextBatch", it) }
     }
 
     private fun restoreOperationPayload(op: ReplacePlanner.RestoreOperationDoc): Map<String, Any?> =
@@ -496,6 +662,9 @@ internal class BackupRestoreRepository(
             put("createdAt", op.createdAt)
             put("updatedAt", op.updatedAt)
             put("initiatorPlatform", op.initiatorPlatform)
+            if (op.dismissed) put("dismissed", true)
+            op.expenseCheckpoint?.let { put("expenseCheckpoint", expenseCheckpointPayload(it)) }
+            op.captureCheckpoint?.let { put("captureCheckpoint", capturePayload(it)) }
             op.error?.let { put("error", it.take(500)) }
             op.failedFromPhase?.let { put("failedFromPhase", it.name) }
             op.plannedCounts?.let { counts ->
@@ -528,13 +697,13 @@ internal class BackupRestoreRepository(
             op.snapshotMeta?.let { meta ->
                 put(
                     "snapshotMeta",
-                    mapOf(
-                        "chunkCount" to meta.chunkCount,
-                        "totalExpenses" to meta.totalExpenses,
-                        "totalCategories" to meta.totalCategories,
-                        "receiptChunkCount" to meta.receiptChunkCount,
-                        "totalReceipts" to meta.totalReceipts,
-                    ),
+                    buildMap {
+                        put("chunkCount", meta.chunkCount)
+                        put("totalExpenses", meta.totalExpenses)
+                        put("totalCategories", meta.totalCategories)
+                        meta.receiptChunkCount?.let { put("receiptChunkCount", it) }
+                        meta.totalReceipts?.let { put("totalReceipts", it) }
+                    },
                 )
             }
         }
@@ -590,7 +759,8 @@ internal class BackupRestoreRepository(
             transaction.set(
                 operationRef,
                 restoreOperationPayload(terminal.copy(
-                    updatedAt = now,
+                    expenseCheckpoint = parseRestoreOperation(current, uid)?.expenseCheckpoint,
+                    updatedAt = maxOf(now, (current.getLong("updatedAt") ?: 0L) + 1L, terminal.updatedAt),
                     progress = terminal.progress?.copy(leaseExpiresAt = now + 60_000L),
                 )),
             )
@@ -599,28 +769,31 @@ internal class BackupRestoreRepository(
     }
 
     private suspend fun deleteSafetySnapshot(u: String) {
-        val col = snapshotCol(u)
-        val snap = col.get().await()
-        if (snap.isEmpty) return
-        for (chunk in snap.documents.chunked(400)) {
+        // Snapshot payloads can be hundreds of KiB per document.
+        val pageSize = 20L
+        val page = snapshotCol(u).limit(pageSize)
+        while (true) {
+            val snapshot = page.get(Source.SERVER).await()
+            if (snapshot.isEmpty) return
             val batch = firestore.batch()
-            chunk.forEach { batch.delete(it.reference) }
+            snapshot.documents.forEach { batch.delete(it.reference) }
             batch.commit().await()
+            if (snapshot.size() < pageSize) return
         }
     }
-
-    private data class LeaseAcquisitionResult(
-        val fencingToken: Long,
-        val operationId: String,
-        val existingOp: ReplacePlanner.RestoreOperationDoc?,
-    )
 
     private suspend fun acquireRecoveryLease(
         expectedUid: String,
         holderId: String,
         isResume: Boolean,
-    ): LeaseAcquisitionResult {
+        targetPhase: ReplacePlanner.RestorePhase,
+        fingerprint: String,
+        expectedOperationId: String? = null,
+        legacyFingerprint: String? = null,
+    ): ReplacePlanner.RestoreOperationDoc {
         val opRef = restoreOpDoc(expectedUid)
+        // Honor SDK offline mode before starting a transaction.
+        opRef.get(Source.SERVER).await()
         return firestore.runTransaction { tx ->
             val snap = tx.get(opRef)
             val now = System.currentTimeMillis()
@@ -629,66 +802,7 @@ internal class BackupRestoreRepository(
             var operationId = "replace_${now}_${UUID.randomUUID().toString().take(6)}"
 
             if (snap.exists()) {
-                val phaseStr = snap.getString("phase")
-                val phase = try {
-                    phaseStr?.let { ReplacePlanner.RestorePhase.valueOf(it) } ?: ReplacePlanner.RestorePhase.PREPARING
-                } catch (_: Exception) {
-                    ReplacePlanner.RestorePhase.PREPARING
-                }
-                val countsMap = snap.get("plannedCounts") as? Map<*, *>
-                val plannedCounts = if (countsMap != null) {
-                    ReplacePlanner.PlannedCounts(
-                        backupExpenseCount = (countsMap["backupExpenseCount"] as? Number)?.toInt() ?: 0,
-                        backupCategoryCount = (countsMap["backupCategoryCount"] as? Number)?.toInt() ?: 0,
-                        expensesToUpsertCount = (countsMap["expensesToUpsertCount"] as? Number)?.toInt() ?: 0,
-                        expensesToDeleteCount = (countsMap["expensesToDeleteCount"] as? Number)?.toInt() ?: 0,
-                        categoriesToUpsertCount = (countsMap["categoriesToUpsertCount"] as? Number)?.toInt() ?: 0,
-                        categoriesPreservedCount = (countsMap["categoriesPreservedCount"] as? Number)?.toInt() ?: 0,
-                    )
-                } else null
-
-                val progressMap = snap.get("progress") as? Map<*, *>
-                val progress = if (progressMap != null) {
-                    ReplacePlanner.RestoreJournalProgress(
-                        step = progressMap["step"] as? String,
-                        batchIndex = (progressMap["batchIndex"] as? Number)?.toInt(),
-                        totalBatches = (progressMap["totalBatches"] as? Number)?.toInt(),
-                        lastProcessedId = progressMap["lastProcessedId"] as? String,
-                        leaseHolder = progressMap["leaseHolder"] as? String,
-                        leaseExpiresAt = (progressMap["leaseExpiresAt"] as? Number)?.toLong(),
-                        fencingToken = (progressMap["fencingToken"] as? Number)?.toLong(),
-                    )
-                } else null
-
-                val snapMetaMap = snap.get("snapshotMeta") as? Map<*, *>
-                val snapshotMeta = if (snapMetaMap != null) {
-                    ReplacePlanner.SnapshotMeta(
-                        chunkCount = (snapMetaMap["chunkCount"] as? Number)?.toInt() ?: 1,
-                        totalExpenses = (snapMetaMap["totalExpenses"] as? Number)?.toInt() ?: 0,
-                        totalCategories = (snapMetaMap["totalCategories"] as? Number)?.toInt() ?: 0,
-                        receiptChunkCount = (snapMetaMap["receiptChunkCount"] as? Number)?.toInt() ?: 0,
-                        totalReceipts = (snapMetaMap["totalReceipts"] as? Number)?.toInt() ?: 0,
-                    )
-                } else null
-
-                existingOp = ReplacePlanner.RestoreOperationDoc(
-                    operationId = snap.getString("operationId") ?: "",
-                    ownerUid = snap.getString("ownerUid") ?: expectedUid,
-                    mode = snap.getString("mode") ?: "replace",
-                    backupFingerprint = snap.getString("backupFingerprint") ?: "",
-                    phase = phase,
-                    createdAt = snap.getLong("createdAt") ?: 0L,
-                    updatedAt = snap.getLong("updatedAt") ?: 0L,
-                    plannedCounts = plannedCounts,
-                    progress = progress,
-                    snapshotMeta = snapshotMeta,
-                    error = snap.getString("error"),
-                    failedFromPhase = snap.getString("failedFromPhase")?.let {
-                        try { ReplacePlanner.RestorePhase.valueOf(it) } catch (_: Exception) { null }
-                    },
-                    initiatorPlatform = snap.getString("initiatorPlatform") ?: "android",
-                )
-
+                existingOp = checkNotNull(parseRestoreOperation(snap, expectedUid)) { "RESTORE_OPERATION_CHANGED" }
                 val isInFlight = existingOp.phase != ReplacePlanner.RestorePhase.COMPLETED &&
                     existingOp.phase != ReplacePlanner.RestorePhase.ROLLED_BACK
                 val currentHolder = existingOp.progress?.leaseHolder
@@ -709,7 +823,69 @@ internal class BackupRestoreRepository(
                     operationId = existingOp.operationId
                 }
             }
-            LeaseAcquisitionResult(fencingToken, operationId, existingOp)
+            if (isResume) {
+                check(existingOp != null &&
+                    existingOp.phase != ReplacePlanner.RestorePhase.COMPLETED &&
+                    existingOp.phase != ReplacePlanner.RestorePhase.ROLLED_BACK &&
+                    (expectedOperationId == null || existingOp.operationId == expectedOperationId) &&
+                    (existingOp.backupFingerprint == fingerprint || existingOp.backupFingerprint == legacyFingerprint)
+                ) { "RESTORE_OPERATION_CHANGED" }
+                check(existingOp.initiatorPlatform == "android") {
+                    "RESTORE_ORIGIN_PLATFORM_REQUIRED"
+                }
+            }
+            if (targetPhase == ReplacePlanner.RestorePhase.ROLLING_BACK) {
+                check(existingOp?.snapshotMeta != null) { "SNAPSHOT_NOT_FOUND" }
+            }
+            val claimed = ReplacePlanner.RestoreOperationDoc(
+                operationId = operationId,
+                ownerUid = expectedUid,
+                backupFingerprint = fingerprint,
+                phase = targetPhase,
+                createdAt = if (isResume) existingOp!!.createdAt else now,
+                updatedAt = maxOf(now, (existingOp?.updatedAt ?: 0L) + 1L),
+                snapshotMeta = if (isResume) existingOp?.snapshotMeta else null,
+                captureCheckpoint = existingOp?.captureCheckpoint.takeIf { isResume },
+                expenseCheckpoint = existingOp?.expenseCheckpoint?.takeIf {
+                    isResume && existingOp.snapshotMeta != null && existingOp.backupFingerprint == fingerprint &&
+                        it.direction == if (targetPhase == ReplacePlanner.RestorePhase.PREPARING) "replace" else "rollback"
+                },
+                progress = ReplacePlanner.RestoreJournalProgress(
+                    step = ReplacePlanner.CAPTURING_SNAPSHOT.takeIf {
+                        targetPhase == ReplacePlanner.RestorePhase.PREPARING
+                    },
+                    leaseHolder = holderId,
+                    // Capture must hold a continuous fence across the authoritative ledger read.
+                    leaseExpiresAt = now + if (targetPhase == ReplacePlanner.RestorePhase.PREPARING &&
+                        (!isResume || existingOp?.snapshotMeta == null)
+                    ) CAPTURE_LEASE_DURATION_MS else 60_000L,
+                    fencingToken = fencingToken,
+                ),
+            )
+            tx.set(opRef, restoreOperationPayload(claimed))
+            claimed
+        }.await()
+    }
+
+    private suspend fun cancelSnapshotCapture(expectedUid: String, operationId: String) {
+        val opRef = restoreOpDoc(expectedUid)
+        firestore.runTransaction { tx ->
+            val current = tx.get(opRef)
+            val phase = current.getString("phase")
+            check(current.getString("operationId") == operationId && current.get("snapshotMeta") == null &&
+                current.getString("progress.step") == ReplacePlanner.CAPTURING_SNAPSHOT &&
+                (phase == "PREPARING" || (phase == "FAILED_RECOVERABLE" &&
+                    current.getString("failedFromPhase") == "PREPARING"))
+            ) { "RESTORE_OPERATION_CHANGED" }
+            val now = System.currentTimeMillis()
+            check((current.getLong("progress.leaseExpiresAt") ?: 0L) < now) {
+                "CONCURRENT_OPERATION_LEASE_ACTIVE"
+            }
+            tx.update(opRef, mapOf(
+                "phase" to "ROLLED_BACK",
+                "captureCheckpoint" to FieldValue.delete(),
+                "updatedAt" to maxOf(now, (current.getLong("updatedAt") ?: 0L) + 1L),
+            ))
         }.await()
     }
 
@@ -719,143 +895,192 @@ internal class BackupRestoreRepository(
         fencingToken: Long,
     ) {
         val opRef = restoreOpDoc(expectedUid)
-        val snap = opRef.get(Source.SERVER).await()
-        if (!snap.exists()) {
-            throw IllegalStateException("LEASE_LOST: Restore operation document was removed")
-        }
-        val progressMap = snap.get("progress") as? Map<*, *>
-        val currentHolder = progressMap?.get("leaseHolder") as? String
-        val currentToken = (progressMap?.get("fencingToken") as? Number)?.toLong() ?: 0L
-
-        if (currentHolder != holderId) {
-            throw IllegalStateException("LEASE_LOST: Lease was taken over by $currentHolder")
-        }
-        if (currentToken != fencingToken) {
-            throw IllegalStateException("FENCING_TOKEN_MISMATCH: Expected token $fencingToken, got $currentToken")
-        }
-        val now = System.currentTimeMillis()
-        val storedUpdatedAt = snap.getLong("updatedAt") ?: 0L
-        val update = mapOf(
-            // Non-null here: a missing progress map fails the lease-holder check above.
-            "progress" to (progressMap.filterKeys { it != null } + ("leaseExpiresAt" to (now + 60_000L))),
-            "updatedAt" to maxOf(now, storedUpdatedAt + 1L),
-        )
-        opRef.set(update, SetOptions.merge()).await()
+        firestore.runTransaction { tx ->
+            val snap = tx.get(opRef)
+            check(snap.getString("progress.leaseHolder") == holderId) { "LEASE_LOST" }
+            check(snap.getLong("progress.fencingToken") == fencingToken) { "FENCING_TOKEN_MISMATCH" }
+            // Lease heartbeats must not advance the revision used to fence financial batches.
+            tx.update(opRef, "progress.leaseExpiresAt", System.currentTimeMillis() + 60_000L)
+        }.await()
     }
 
-    private suspend fun createSafetySnapshot(
-        u: String,
-        operationId: String,
-        expenses: List<Expense>,
+    private fun capturePayload(cursor: ReplacePlanner.CaptureCheckpoint): Map<String, Any> = buildMap {
+        put("stage", cursor.stage)
+        cursor.afterId?.let { put("afterId", it) }
+        put("expenseChunks", cursor.expenseChunks)
+        put("expenseRows", cursor.expenseRows)
+        put("receiptChunks", cursor.receiptChunks)
+        put("receiptRows", cursor.receiptRows)
+        put("tail", cursor.tail)
+        put("nextHeader", cursor.nextHeader)
+    }
+
+    private suspend fun captureSafetySnapshot(
+        operation: ReplacePlanner.RestoreOperationDoc,
         categories: List<Category>,
+        categoryRevisions: Map<String, Long?>,
         preferences: SyncedPreferences?,
-        expenseLegacyFields: Map<String, Map<String, Any>> = emptyMap(),
+        fence: () -> Map<String, Any>,
+        faults: ReplacePlanner.ReplaceFaultHooks?,
+        capturedIds: MutableList<String>?,
     ): ReplacePlanner.SnapshotMeta {
-        val now = System.currentTimeMillis()
-        val chunkSize = SNAPSHOT_CHUNK_SIZE
-        val chunkCount = if (expenses.isEmpty()) 1 else (expenses.size + chunkSize - 1) / chunkSize
-
-        val currentRecurring = getRecurringBackupSection(u)
-        val receiptsChunkSize = SNAPSHOT_CHUNK_SIZE
-        val receiptChunkCount = if (currentRecurring.receipts.isEmpty()) 0 else (currentRecurring.receipts.size + receiptsChunkSize - 1) / receiptsChunkSize
-        // Refuse before writing anything: the rules reject chunk_100 onward, and failing
-        // here leaves the account untouched rather than with a partial snapshot.
-        check(chunkCount <= MAX_SNAPSHOT_CHUNKS && receiptChunkCount <= MAX_SNAPSHOT_CHUNKS) { "SNAPSHOT_TOO_LARGE" }
-
-        val metaPayload = buildMap<String, Any?> {
-            put("operationId", operationId)
-            put("ownerUid", u)
-            put("createdAt", now)
-            put("chunkCount", chunkCount)
-            put("totalExpenses", expenses.size)
-            put("totalCategories", categories.size)
-            put("receiptChunkCount", receiptChunkCount)
-            put("totalReceipts", currentRecurring.receipts.size)
-            put("categoryBudgets", getCategoryBudgets(u).map { it.payload() + ("categoryId" to it.categoryId) })
-            put("recurringTemplates", currentRecurring.templates.map { it.payload() + ("id" to it.id) })
-            put(
-                "preferences",
-                preferences?.let {
-                    buildMap<String, Any?> {
-                        put("currency", it.currency)
-                        put("locale", it.locale)
-                        put("themeMode", it.themeMode)
-                        put("onboardingComplete", it.onboardingComplete)
-                        put("dailyReminder", it.dailyReminder)
-                        put("reminderHour", it.reminderHour)
-                        put("reminderMinute", it.reminderMinute)
-                        put("analyticsPeriod", it.analyticsPeriod)
-                        put("monthlyBudget", it.monthlyBudget)
-                        put("updatedAt", it.updatedAt)
-                    }
-                } ?: emptyMap<String, Any>(),
-            )
-            put(
-                "categories",
-                categories.map { c ->
-                    mapOf(
-                        "id" to c.id,
-                        "name" to c.name,
-                        "iconName" to c.iconName,
-                        "colorInt" to c.colorInt.toLong(),
-                        "transactionType" to c.transactionType,
-                        "sortOrder" to c.sortOrder.toLong(),
-                        "updatedAt" to now,
-                    )
-                },
-            )
+        val u = operation.ownerUid
+        val operationId = operation.operationId
+        val journal = restoreOpDoc(u)
+        val metaRef = snapshotDoc(u, "meta")
+        val base = mapOf("operationId" to operationId, "ownerUid" to u, "createdAt" to operation.createdAt)
+        suspend fun commit(
+            cursor: ReplacePlanner.CaptureCheckpoint?,
+            seal: ReplacePlanner.SnapshotMeta? = null,
+            write: (Transaction) -> Unit,
+        ) {
+            val patch = fence()
+            firestore.runTransaction { tx ->
+                val current = tx.get(journal)
+                check(current.getString("operationId") == operationId && current.getString("phase") == "PREPARING" &&
+                    current.getString("progress.leaseHolder") == operation.progress?.leaseHolder &&
+                    current.getLong("progress.fencingToken") == operation.progress?.fencingToken) { "LEASE_LOST" }
+                write(tx)
+                val checkpoint = cursor?.let(::capturePayload) ?: FieldValue.delete()
+                val state = if (seal == null) emptyMap() else mapOf(
+                    "phase" to "SNAPSHOT_READY", "snapshotMeta" to checkNotNull(restoreOperationPayload(operation.copy(snapshotMeta = seal))["snapshotMeta"]),
+                )
+                tx.update(journal, patch + ("captureCheckpoint" to checkpoint) + state)
+            }.await()
         }
-        snapshotDoc(u, "meta").set(metaPayload).await()
-
-        for (i in 0 until receiptChunkCount) {
-            val chunkReceipts = currentRecurring.receipts.drop(i * receiptsChunkSize).take(receiptsChunkSize)
-            val chunkPayload = mapOf(
-                "operationId" to operationId,
-                "ownerUid" to u,
-                "createdAt" to now,
-                "chunkIndex" to i,
-                "chunkCount" to receiptChunkCount,
-                "recurringReceipts" to chunkReceipts.map { mapOf("id" to it.id, "templateId" to it.templateId, "scheduledDate" to it.scheduledDate, "expenseId" to it.expenseId, "createdAt" to it.createdAt) },
+        var cursor = operation.captureCheckpoint ?: run {
+            val payload = buildMap<String, Any?> {
+                putAll(base)
+                put("chunkCount", 0)
+                put("receiptChunkCount", 0)
+                put("totalExpenses", 0)
+                put("totalReceipts", 0)
+                put("totalCategories", categories.size)
+                put("categoryBudgets", getCategoryBudgets(u).map { it.payload() + ("categoryId" to it.categoryId) })
+                put("recurringTemplates", getRecurringTemplatesForCapture(u).map { it.payload() + ("id" to it.id) })
+                put(
+                    "preferences",
+                    preferences?.let {
+                        buildMap<String, Any?> {
+                            put("currency", it.currency)
+                            put("locale", it.locale)
+                            put("themeMode", it.themeMode)
+                            put("onboardingComplete", it.onboardingComplete)
+                            put("dailyReminder", it.dailyReminder)
+                            put("reminderHour", it.reminderHour)
+                            put("reminderMinute", it.reminderMinute)
+                            put("analyticsPeriod", it.analyticsPeriod)
+                            put("monthlyBudget", it.monthlyBudget)
+                            put("updatedAt", it.updatedAt)
+                        }
+                    } ?: emptyMap<String, Any>(),
+                )
+                put(
+                    "categories",
+                    categories.map { c ->
+                        mapOf(
+                            "id" to c.id,
+                            "name" to c.name,
+                            "iconName" to c.iconName,
+                            "colorInt" to c.colorInt.toLong(),
+                            "transactionType" to c.transactionType,
+                            "sortOrder" to c.sortOrder.toLong(),
+                            "updatedAt" to (categoryRevisions[c.id] ?: operation.createdAt),
+                        )
+                    },
+                )
+            }
+            checkSnapshotPayload(payload)
+            ReplacePlanner.CaptureCheckpoint().also { initial -> commit(initial) { tx -> tx.set(metaRef, payload) } }
+        }
+        var tail = emptyList<Map<String, Any?>>()
+        if (cursor.tail > 0 && cursor.stage != "finalize") {
+            val expense = cursor.stage == "expenses"
+            val index = if (expense) cursor.expenseChunks - 1 else cursor.receiptChunks - 1
+            val name = if (expense) "chunk_$index" else "receipt_chunk_$index"
+            val pending = snapshotDoc(u, name).get(Source.SERVER).await()
+            @Suppress("UNCHECKED_CAST")
+            val stored = pending.get(if (expense) "expenses" else "recurringReceipts") as? List<Map<String, Any?>>
+            check(pending.getString("operationId") == operationId && stored?.size == cursor.tail) { "SNAPSHOT_CHUNK_MISSING_OR_CHANGED" }
+            tail = checkNotNull(stored)
+        }
+        while (cursor.stage != "finalize") {
+            val expense = cursor.stage == "expenses"
+            val name = if (expense) "chunk_" else "receipt_chunk_"
+            val field = if (expense) "expenses" else "recurringReceipts"
+            val count = if (expense) cursor.expenseChunks else cursor.receiptChunks
+            val source = if (expense) expCol(u) else expCol(u).parent!!.collection(FirestorePaths.OCCURRENCES_COLLECTION)
+            faults?.beforeCapturePage?.invoke(cursor.stage, cursor.afterId)
+            val ordered = source.orderBy(FieldPath.documentId())
+            val query = cursor.afterId?.let { ordered.startAfter(it) } ?: ordered
+            val docs = query.limit(SNAPSHOT_CHUNK_SIZE.toLong()).get(Source.SERVER).await().documents
+            val rows = if (expense) {
+                faults?.onExpenseRead?.invoke(docs.size)
+                docs.mapNotNull { doc ->
+                    val row = expenseFromDoc(doc) ?: return@mapNotNull null
+                    capturedIds?.add(row.id)
+                    if (row.amount <= 0.0 || row.amount >= 1_000_000_000.0 || !row.amount.isFinite() ||
+                        row.dateMillis !in 946684800000L until 4102444800000L || row.categoryId.isBlank() ||
+                        row.categoryId.length >= 64) return@mapNotNull null
+                    mapOf("id" to row.id, "amount" to row.amount, "dateMillis" to row.dateMillis,
+                        "categoryId" to row.categoryId, "note" to row.note, "transactionType" to row.transactionType,
+                        "deleted" to row.deleted, "updatedAt" to operation.createdAt) + legacyExpenseFields(doc.data.orEmpty())
+                }
+            } else docs.map { receipt -> mapOf(
+                "id" to receipt.id, "templateId" to receipt.getString("templateId").orEmpty(),
+                "scheduledDate" to receipt.getString("scheduledDate").orEmpty(),
+                "expenseId" to receipt.getString("expenseId").orEmpty(), "createdAt" to (receipt.getLong("createdAt") ?: 0L),
+            ) }
+            val start = count - if (tail.isEmpty()) 0 else 1
+            val payload = base + mapOf("chunkIndex" to 0, "chunkCount" to 0, field to emptyList<Any>())
+            val done = docs.size < SNAPSHOT_CHUNK_SIZE
+            val packed = when {
+                rows.isNotEmpty() -> packSnapshotChunks(tail + rows, payload)
+                expense && done && count == 0 -> listOf(emptyList())
+                else -> emptyList()
+            }
+            val written = if (packed.isEmpty()) count else start + packed.size
+            check(written <= MAX_SNAPSHOT_CHUNKS) { "SNAPSHOT_TOO_LARGE" }
+            if (packed.isNotEmpty()) tail = packed.last().takeIf { it.size < SNAPSHOT_CHUNK_SIZE }.orEmpty()
+            cursor = cursor.copy(
+                stage = if (!done) cursor.stage else if (expense) "receipts" else "finalize",
+                afterId = docs.lastOrNull()?.id.takeUnless { done }, tail = if (done) 0 else tail.size,
+                expenseChunks = if (expense) written else cursor.expenseChunks,
+                expenseRows = cursor.expenseRows + if (expense) rows.size else 0,
+                receiptChunks = if (expense) cursor.receiptChunks else written,
+                receiptRows = cursor.receiptRows + if (expense) 0 else rows.size,
             )
-            snapshotDoc(u, "receipt_chunk_$i").set(chunkPayload).await()
+            commit(cursor) { tx ->
+                for ((offset, chunk) in packed.withIndex()) {
+                    val index = start + offset
+                    tx.set(snapshotDoc(u, name + index), payload + mapOf("chunkIndex" to index, field to chunk))
+                }
+            }
+            faults?.afterCapturePage?.invoke(cursor)
+            if (done) tail = emptyList()
         }
-
-        for (i in 0 until chunkCount) {
-            val chunkExpenses = expenses.drop(i * chunkSize).take(chunkSize)
-            val chunkPayload = mapOf(
-                "operationId" to operationId,
-                "ownerUid" to u,
-                "createdAt" to now,
-                "chunkIndex" to i,
-                "chunkCount" to chunkCount,
-                "expenses" to chunkExpenses.map { e ->
-                    mapOf(
-                        "id" to e.id,
-                        "amount" to e.amount,
-                        "dateMillis" to e.dateMillis,
-                        "categoryId" to e.categoryId,
-                        "note" to e.note,
-                        "transactionType" to e.transactionType,
-                        "deleted" to e.deleted,
-                        "updatedAt" to now,
-                    ) + expenseLegacyFields[e.id].orEmpty()
-                },
-            )
-            snapshotDoc(u, "chunk_$i").set(chunkPayload).await()
+        val expenseChunks = cursor.expenseChunks
+        val receiptChunks = cursor.receiptChunks
+        val headers = expenseChunks + receiptChunks
+        while (cursor.nextHeader < headers) {
+            val start = cursor.nextHeader
+            val end = minOf(start + 20, headers)
+            cursor = cursor.copy(nextHeader = end)
+            commit(cursor) { tx ->
+                for (index in start until end) {
+                    val expense = index < expenseChunks
+                    val name = if (expense) "chunk_$index" else "receipt_chunk_${index - expenseChunks}"
+                    tx.update(snapshotDoc(u, name), "chunkCount", if (expense) expenseChunks else receiptChunks)
+                }
+            }
+            faults?.afterCapturePage?.invoke(cursor)
         }
-
-        val checkMeta = snapshotDoc(u, "meta").get().await()
-        if (!checkMeta.exists()) {
-            throw IllegalStateException("SNAPSHOT_VERIFICATION_FAILED: meta missing")
-        }
-
-        return ReplacePlanner.SnapshotMeta(
-            chunkCount = chunkCount,
-            totalExpenses = expenses.size,
-            totalCategories = categories.size,
-            receiptChunkCount = receiptChunkCount,
-            totalReceipts = currentRecurring.receipts.size,
-        )
+        val result = ReplacePlanner.SnapshotMeta(expenseChunks, cursor.expenseRows, categories.size, receiptChunks, cursor.receiptRows)
+        commit(null, result) { tx -> tx.update(metaRef, mapOf(
+            "chunkCount" to expenseChunks, "receiptChunkCount" to receiptChunks, "totalExpenses" to result.totalExpenses,
+            "totalReceipts" to cursor.receiptRows, "totalCategories" to result.totalCategories,
+        )) }
+        return result
     }
 
     private data class SnapshotData(
@@ -869,6 +1094,12 @@ internal class BackupRestoreRepository(
         val recurringReceipts: List<OccurrenceReceipt>?,
     )
 
+    private suspend fun readSafetySnapshotMeta(uid: String): Map<String, Any> {
+        val meta = snapshotDoc(uid, "meta").get(Source.SERVER).await()
+        check(meta.exists()) { "SNAPSHOT_NOT_FOUND" }
+        return meta.data.orEmpty()
+    }
+
     /**
      * Reads the safety snapshot back as authoritative state for a rollback (AUD-006).
      *
@@ -879,14 +1110,11 @@ internal class BackupRestoreRepository(
      * against what was actually read, so a truncated or mis-read chunk cannot silently shrink
      * the recovery set.
      */
-    private suspend fun readSafetySnapshot(u: String): SnapshotData {
-        val metaSnap = snapshotDoc(u, "meta").get(Source.SERVER).await()
-        if (!metaSnap.exists()) {
-            throw IllegalStateException("SNAPSHOT_NOT_FOUND")
-        }
-        val meta = metaSnap.data.orEmpty()
+    private suspend fun readSafetySnapshot(u: String, expected: ReplacePlanner.SnapshotMeta?): SnapshotData {
+        val meta = readSafetySnapshotMeta(u)
         val operationId = SafetySnapshot.operationId(meta)
         val chunkCount = SafetySnapshot.chunkCount(meta, "chunkCount")
+        SafetySnapshot.requireCount(expected?.chunkCount, chunkCount, "meta.chunkCount")
 
         val categories = SafetySnapshot.categories(meta)
         SafetySnapshot.requireCount(
@@ -899,7 +1127,9 @@ internal class BackupRestoreRepository(
         for (i in 0 until chunkCount) {
             val chunkSnap = snapshotDoc(u, "chunk_$i").get(Source.SERVER).await()
             check(chunkSnap.exists() && chunkSnap.getString("operationId") == operationId) { "SNAPSHOT_CHUNK_MISSING_OR_CHANGED" }
-            for (row in SafetySnapshot.expenses(chunkSnap.data.orEmpty(), "chunk_$i") { legacyExpenseFields(it) }) {
+            val chunk = chunkSnap.data.orEmpty()
+            SafetySnapshot.checkChunkHeader(chunk, "chunk_$i", i, chunkCount)
+            for (row in SafetySnapshot.expenses(chunk, "chunk_$i") { legacyExpenseFields(it) }) {
                 expenses.add(row.expense)
                 if (row.legacy.isNotEmpty()) expenseLegacyFields[row.expense.id] = row.legacy
             }
@@ -907,11 +1137,14 @@ internal class BackupRestoreRepository(
         SafetySnapshot.requireCount(
             SafetySnapshot.declaredCount(meta, "totalExpenses"), expenses.size, "meta.totalExpenses",
         )
+        SafetySnapshot.requireCount(expected?.totalExpenses, expenses.size, "meta.totalExpenses")
+        SafetySnapshot.requireCount(expected?.totalCategories, categories.size, "meta.totalCategories")
 
         val budgets = SafetySnapshot.budgets(meta)
         val recurringTemplates = SafetySnapshot.templates(meta)
 
         val receiptChunkCount = SafetySnapshot.chunkCount(meta, "receiptChunkCount", default = 0)
+        SafetySnapshot.requireCount(expected?.receiptChunkCount, receiptChunkCount, "meta.receiptChunkCount")
         val recurringReceipts = if (receiptChunkCount > 0) {
             val collected = mutableListOf<OccurrenceReceipt>()
             for (i in 0 until receiptChunkCount) {
@@ -919,9 +1152,9 @@ internal class BackupRestoreRepository(
                 // Fail closed like the expense chunks: rollback replaces the receipts
                 // collection with this list, so a dropped chunk re-materialises occurrences.
                 check(chunkSnap.exists() && chunkSnap.getString("operationId") == operationId) { "SNAPSHOT_CHUNK_MISSING_OR_CHANGED" }
-                collected += SafetySnapshot.receipts(
-                    chunkSnap.data.orEmpty()["recurringReceipts"], "receipt_chunk_$i.recurringReceipts",
-                )
+                val chunk = chunkSnap.data.orEmpty()
+                SafetySnapshot.checkChunkHeader(chunk, "receipt_chunk_$i", i, receiptChunkCount)
+                collected += SafetySnapshot.receipts(chunk["recurringReceipts"], "receipt_chunk_$i.recurringReceipts")
             }
             collected
         } else {
@@ -930,6 +1163,12 @@ internal class BackupRestoreRepository(
         SafetySnapshot.requireCount(
             SafetySnapshot.declaredCount(meta, "totalReceipts"), recurringReceipts.size, "meta.totalReceipts",
         )
+        SafetySnapshot.requireCount(expected?.totalReceipts, recurringReceipts.size, "meta.totalReceipts")
+        SafetySnapshot.checkUniqueIds(expenses.map { it.id }, "expenses")
+        SafetySnapshot.checkUniqueIds(recurringReceipts.map { it.id }, "recurringReceipts")
+        SafetySnapshot.checkUniqueIds(categories.map { it.id }, "meta.categories")
+        SafetySnapshot.checkUniqueIds(budgets?.map { it.categoryId }, "meta.categoryBudgets")
+        SafetySnapshot.checkUniqueIds(recurringTemplates?.map { it.id }, "meta.recurringTemplates")
 
         return SnapshotData(
             categoryBudgets = budgets,
@@ -948,6 +1187,7 @@ internal class BackupRestoreRepository(
         expectedUid: String,
         faultHooks: ReplacePlanner.ReplaceFaultHooks? = null,
         isResume: Boolean = false,
+        expectedOperationId: String? = null,
     ): Result<ReplacePlanner.ReplaceResult> = runSuspendCatching {
         val u = uid() ?: throw IllegalStateException("Not signed in")
         if (u != expectedUid) {
@@ -978,7 +1218,8 @@ internal class BackupRestoreRepository(
                 put("updatedAt", ts)
                 put("progress.fencingToken", fencingToken)
                 put("progress.leaseHolder", currentClientId)
-                put("progress.leaseExpiresAt", System.currentTimeMillis() + 60_000L)
+                val leaseDuration = if (step == ReplacePlanner.CAPTURING_SNAPSHOT) CAPTURE_LEASE_DURATION_MS else 60_000L
+                put("progress.leaseExpiresAt", System.currentTimeMillis() + leaseDuration)
                 put("progress.lastBatchCommittedAt", ts)
                 put("progress.step", step)
                 if (batchIndex != null) put("progress.batchIndex", batchIndex)
@@ -986,103 +1227,66 @@ internal class BackupRestoreRepository(
         }
 
         try {
-            val lease = acquireRecoveryLease(expectedUid, currentClientId, isResume)
-            fencingToken = lease.fencingToken
-            operationId = lease.operationId
-            val existingOp = lease.existingOp
-            lastOpUpdatedAt = existingOp?.updatedAt ?: 0L
-
-            if (!isResume && existingOp != null &&
-                (existingOp.phase == ReplacePlanner.RestorePhase.COMPLETED || existingOp.phase == ReplacePlanner.RestorePhase.ROLLED_BACK)
-            ) {
-                deleteSafetySnapshot(expectedUid)
-            }
-
-            // Load authoritative current state
-            val expSnap = expCol(expectedUid).get(Source.SERVER).await()
-            val currentExpenses = expSnap.documents.mapNotNull { expenseFromDoc(it) }
-            val currentLegacyFields = expSnap.documents
-                .associate { it.id to legacyExpenseFields(it.data.orEmpty()) }
-                .filterValues { it.isNotEmpty() }
-
-            val catSnap = catCol(expectedUid).get(Source.SERVER).await()
-            val currentCategories = catSnap.documents.mapNotNull { categoryFromDoc(it) }
-
-            val prefDoc = settingsPrefsDoc(expectedUid).get(Source.SERVER).await()
-            val currentPrefs = if (prefDoc.exists()) {
-                SyncedPreferences(
-                    currency = prefDoc.getString("currency") ?: "EUR",
-                    locale = prefDoc.getString("locale") ?: "en",
-                    themeMode = prefDoc.getString("themeMode") ?: "system",
-                    onboardingComplete = prefDoc.getBoolean("onboardingComplete") ?: true,
-                    dailyReminder = prefDoc.getBoolean("dailyReminder") ?: true,
-                    reminderHour = (prefDoc.getLong("reminderHour") ?: 19L).toInt(),
-                    reminderMinute = (prefDoc.getLong("reminderMinute") ?: 0L).toInt(),
-                    analyticsPeriod = prefDoc.getString("analyticsPeriod") ?: "this_month",
-                    monthlyBudget = prefDoc.getDouble("monthlyBudget"),
-                    updatedAt = prefDoc.getLong("updatedAt") ?: System.currentTimeMillis(),
-                )
-            } else null
-
-            val plan = ReplacePlanner.planReplace(
-                currentExpenses = currentExpenses,
-                currentCategories = currentCategories,
-                currentPreferences = currentPrefs,
-                backup = backup,
-            )
-
-            if (plan.conflicts.isNotEmpty()) {
-                throw IllegalStateException("REPLACE_PLAN_CONFLICTS: ${plan.conflicts.joinToString("; ")}")
-            }
-
             val fingerprint = ReplacePlanner.computeBackupFingerprint(backup)
-            initialCreatedAt = if (isResume && existingOp != null) existingOp.createdAt else System.currentTimeMillis()
-
-            val initialOp = ReplacePlanner.RestoreOperationDoc(
-                operationId = operationId,
-                ownerUid = expectedUid,
-                mode = "replace",
-                backupFingerprint = fingerprint,
-                phase = ReplacePlanner.RestorePhase.PREPARING,
-                createdAt = initialCreatedAt,
-                updatedAt = nextOpUpdatedAt(),
-                plannedCounts = plan.counts,
-                initiatorPlatform = "android",
-                // setRestoreOperation replaces the whole journal: without this a resume
-                // that died before SNAPSHOT_READY left no snapshotMeta, and the next
-                // resume re-snapshotted the half-replaced account over the original.
-                snapshotMeta = if (isResume) existingOp?.snapshotMeta else null,
-                progress = ReplacePlanner.RestoreJournalProgress(
-                    leaseHolder = currentClientId,
-                    leaseExpiresAt = System.currentTimeMillis() + 60_000L,
-                    fencingToken = fencingToken,
-                ),
+            val claimed = acquireRecoveryLease(
+                expectedUid, currentClientId, isResume, ReplacePlanner.RestorePhase.PREPARING,
+                fingerprint, expectedOperationId,
+                if (isResume) ReplacePlanner.computeLegacyBackupFingerprint(backup) else null,
             )
-            setRestoreOperation(expectedUid, initialOp)
             preparingWritten = true
+            fencingToken = checkNotNull(claimed.progress?.fencingToken)
+            operationId = claimed.operationId
+            lastOpUpdatedAt = claimed.updatedAt
+            initialCreatedAt = claimed.createdAt
+            snapshotMeta = claimed.snapshotMeta
 
-            // Filter inert legacy docs out of the safety snapshot so rollback never fails
-            // rules validation (AUS-A11); they remain in plan.expenseIdsToDelete.
-            val restorableExpenses = currentExpenses.filter { e ->
-                e.amount.isFinite() &&
-                    e.amount > 0.0 &&
-                    e.amount < 1_000_000_000.0 &&
-                    e.dateMillis >= 946684800000L &&
-                    e.dateMillis < 4102444800000L &&
-                    e.categoryId.isNotBlank() &&
-                    e.categoryId.length < 64
+            val capturedIds = mutableListOf<String>().takeIf { snapshotMeta == null && claimed.captureCheckpoint == null }
+            if (snapshotMeta == null) faultHooks?.beforeIo?.invoke("read", "capture-ledger")
+            val currentCategories: List<Category>
+            val currentCategoryUpdatedAtById: Map<String, Long?>
+            val currentPrefs: SyncedPreferences?
+            if (claimed.captureCheckpoint != null) {
+                val meta = readSafetySnapshotMeta(expectedUid)
+                check(SafetySnapshot.operationId(meta) == operationId) { "SNAPSHOT_OPERATION_MISMATCH" }
+                currentCategories = SafetySnapshot.categories(meta)
+                currentPrefs = SafetySnapshot.preferences(meta)
+                currentCategoryUpdatedAtById = (meta["categories"] as? List<*>).orEmpty().mapNotNull { item ->
+                    val row = item as? Map<*, *> ?: return@mapNotNull null
+                    val id = row["id"] as? String ?: return@mapNotNull null
+                    id to (row["updatedAt"] as? Number)?.toLong()
+                }.toMap()
+            } else {
+                val categories = catCol(expectedUid).get(Source.SERVER).await().documents
+                currentCategories = categories.mapNotNull { categoryFromDoc(it) }
+                currentCategoryUpdatedAtById = categories.associate { it.id to it.getLong("updatedAt") }
+                val prefDoc = settingsPrefsDoc(expectedUid).get(Source.SERVER).await()
+                currentPrefs = if (prefDoc.exists()) {
+                    SyncedPreferences(
+                        currency = prefDoc.getString("currency") ?: "EUR",
+                        locale = prefDoc.getString("locale") ?: "en",
+                        themeMode = prefDoc.getString("themeMode") ?: "system",
+                        onboardingComplete = prefDoc.getBoolean("onboardingComplete") ?: true,
+                        dailyReminder = prefDoc.getBoolean("dailyReminder") ?: true,
+                        reminderHour = (prefDoc.getLong("reminderHour") ?: 19L).toInt(),
+                        reminderMinute = (prefDoc.getLong("reminderMinute") ?: 0L).toInt(),
+                        analyticsPeriod = prefDoc.getString("analyticsPeriod") ?: "this_month",
+                        monthlyBudget = prefDoc.getDouble("monthlyBudget"),
+                        updatedAt = prefDoc.getLong("updatedAt") ?: System.currentTimeMillis(),
+                    )
+                } else null
+
             }
-            snapshotMeta = if (isResume && existingOp?.snapshotMeta != null) existingOp.snapshotMeta else null
+            val basePlan = ReplacePlanner.planReplace(emptyList(), currentCategories, currentPrefs, backup)
+            check(basePlan.conflicts.isEmpty()) { "REPLACE_PLAN_CONFLICTS: ${basePlan.conflicts.joinToString("; ")}" }
             if (snapshotMeta == null) {
-                snapshotMeta = createSafetySnapshot(
-                    u = expectedUid,
-                    operationId = operationId,
-                    expenses = restorableExpenses,
-                    categories = currentCategories,
-                    preferences = currentPrefs,
-                    expenseLegacyFields = currentLegacyFields,
-                )
+                faultHooks?.beforeIo?.invoke("write", "capture-snapshot")
+                snapshotMeta = captureSafetySnapshot(claimed, currentCategories, currentCategoryUpdatedAtById, currentPrefs,
+                    { fenceUpdate(ReplacePlanner.CAPTURING_SNAPSHOT) }, faultHooks, capturedIds)
             }
+            val targetIds = backup.expenses.mapTo(hashSetOf()) { it.id }
+            val staleIds = capturedIds.orEmpty().filter { it !in targetIds }
+            val plan = basePlan.copy(expenseIdsToDelete = staleIds, counts = basePlan.counts.copy(expensesToDeleteCount = staleIds.size))
+            val initialOp = claimed.copy(plannedCounts = plan.counts, captureCheckpoint = null)
 
             if (faultHooks?.failAfterSnapshot == true) {
                 throw IllegalStateException("FAULT_INJECTED_AFTER_SNAPSHOT")
@@ -1126,7 +1330,6 @@ internal class BackupRestoreRepository(
             val categoryChunks = RestoreBatches.chunkByBudgetCheck(plan.categoriesToUpsert, 400) {
                 it.transactionType != "expense"
             }
-            val currentCategoryUpdatedAtById = catSnap.documents.associate { it.id to it.getLong("updatedAt") }
             var categoryBatchIndex = 0
             for (chunk in categoryChunks) {
                 val batch = firestore.batch()
@@ -1152,67 +1355,32 @@ internal class BackupRestoreRepository(
                 }
             }
 
-            // 2. Expenses upsert in chunks of 400. The journal/lease update rides in the same
-            // atomic batch, so the AUD-006 revision reconciliation retries both together and a
-            // batch can never commit expenses without its progress.
             verifyAndRenewRecoveryLease(expectedUid, currentClientId, fencingToken)
-            val expenseUpsertChunks = RestoreBatches.chunkByCategory(plan.expensesToUpsert, 400) { it.categoryId }
-            var expenseUpsertBatchIndex = 0
-            for (chunk in expenseUpsertChunks) {
-                val batchIndex = expenseUpsertBatchIndex
-                commitRestoredExpenses(
-                    expectedUid,
-                    chunk.map { e ->
-                        RestoredExpenseWrite(
-                            e.id,
-                            buildMap<String, Any> {
-                                put("amount", (e.amount * 100.0).roundToLong() / 100.0)
-                                put("dateMillis", e.dateMillis)
-                                put("categoryId", e.categoryId)
-                                put("note", e.note.take(2000))
-                                put("transactionType", e.transactionType)
-                                put("id", e.id)
-                                put("deleted", FieldValue.delete())
-                            },
-                        )
-                    },
-                    patchBatch = { batch ->
-                        batch.update(restoreOpDoc(expectedUid), fenceUpdate("expenses_upsert", batchIndex))
-                    },
-                )
-                expenseUpsertBatchIndex++
-                if (faultHooks?.failAfterExpenseUpsertBatch == expenseUpsertBatchIndex) {
-                    throw IllegalStateException("FAULT_INJECTED_AFTER_EXPENSE_UPSERT_BATCH")
-                }
-            }
-
-            // 3. Stale expenses delete in chunks of 400
-            verifyAndRenewRecoveryLease(expectedUid, currentClientId, fencingToken)
-            val expenseDeleteChunks = plan.expenseIdsToDelete.chunked(400)
-            var expenseDeleteBatchIndex = 0
-            for (chunk in expenseDeleteChunks) {
-                val batch = firestore.batch()
-                for (id in chunk) {
-                    batch.delete(expDoc(expectedUid, id))
-                }
-                batch.update(restoreOpDoc(expectedUid), fenceUpdate("expenses_delete", expenseDeleteBatchIndex))
-                batch.commit().await()
-                expenseDeleteBatchIndex++
-                if (faultHooks?.failAfterExpenseDeleteBatch == expenseDeleteBatchIndex) {
-                    throw IllegalStateException("FAULT_INJECTED_AFTER_EXPENSE_DELETE_BATCH")
-                }
-            }
+            val expenseCheckpoint = reconcileRestoreExpenses(
+                expectedUid, "replace",
+                plan.expensesToUpsert.map { e ->
+                    RestoredExpenseWrite(e.id, mapOf(
+                        "amount" to ((e.amount * 100.0).roundToLong() / 100.0),
+                        "dateMillis" to e.dateMillis,
+                        "categoryId" to e.categoryId,
+                        "note" to e.note.take(2000),
+                        "transactionType" to e.transactionType,
+                        "id" to e.id,
+                    ))
+                },
+                claimed.expenseCheckpoint, ::fenceUpdate, faultHooks, capturedIds,
+            )
 
             // 4. Preferences update
             verifyAndRenewRecoveryLease(expectedUid, currentClientId, fencingToken)
-            if (faultHooks?.failBeforePreferences == true) {
-                throw IllegalStateException("FAULT_INJECTED_BEFORE_PREFERENCES")
-            }
             if (backup.schemaVersion >= 2) {
                 applyBudgetCollection(expectedUid, backup.categoryBudgets, true) { fenceUpdate("budgets") }
             }
             if (backup.schemaVersion == 3 && backup.recurring != null) {
                 applyRecurringCollection(expectedUid, backup.recurring, true, fenceUpdate = { fenceUpdate("recurring") })
+            }
+            if (faultHooks?.failBeforePreferences == true) {
+                throw IllegalStateException("FAULT_INJECTED_BEFORE_PREFERENCES")
             }
             // 5. Verification
             currentPhase = ReplacePlanner.RestorePhase.VERIFYING
@@ -1220,6 +1388,7 @@ internal class BackupRestoreRepository(
                 expectedUid,
                 initialOp.copy(
                     phase = ReplacePlanner.RestorePhase.VERIFYING,
+                    expenseCheckpoint = expenseCheckpoint,
                     updatedAt = nextOpUpdatedAt(),
                     snapshotMeta = snapshotMeta,
                     progress = ReplacePlanner.RestoreJournalProgress(
@@ -1293,27 +1462,35 @@ internal class BackupRestoreRepository(
             if (currentPhase != ReplacePlanner.RestorePhase.COMPLETED &&
                 (preparingWritten || currentPhase != ReplacePlanner.RestorePhase.PREPARING || snapshotMeta != null)
             ) {
+                // Size preflight runs before any snapshot or ledger write.
+                val preflightRejected = currentPhase == ReplacePlanner.RestorePhase.PREPARING &&
+                    snapshotMeta == null && (errorMsg == "SNAPSHOT_TOO_LARGE" ||
+                        errorMsg.startsWith("REPLACE_PLAN_CONFLICTS:"))
                 try {
-                    setRestoreOperation(
+                    faultHooks?.beforeIo?.invoke("write", "record-replace-failure")
+                    recordRestoreFailure(
                         expectedUid,
                         ReplacePlanner.RestoreOperationDoc(
                             operationId = operationId,
                             ownerUid = expectedUid,
                             mode = "replace",
                             backupFingerprint = ReplacePlanner.computeBackupFingerprint(backup),
-                            phase = ReplacePlanner.RestorePhase.FAILED_RECOVERABLE,
+                            phase = if (preflightRejected) ReplacePlanner.RestorePhase.ROLLED_BACK
+                                else ReplacePlanner.RestorePhase.FAILED_RECOVERABLE,
                             createdAt = initialCreatedAt,
                             updatedAt = nextOpUpdatedAt(),
                             snapshotMeta = snapshotMeta,
-                            error = errorMsg.take(500),
+                            error = if ((e as? FirebaseFirestoreException)?.code == FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED)
+                                ReplacePlanner.RECOVERY_QUOTA_ERROR else errorMsg.take(500),
                             failedFromPhase = currentPhase,
                             initiatorPlatform = "android",
                             // Release the lease (as web does): every call mints a new
                             // holder id, so a live expiry here made the user's own
                             // immediate resume or rollback fail as a concurrent client.
                             progress = ReplacePlanner.RestoreJournalProgress(
+                                step = ReplacePlanner.CAPTURING_SNAPSHOT.takeIf { currentPhase == ReplacePlanner.RestorePhase.PREPARING },
                                 leaseHolder = currentClientId,
-                                leaseExpiresAt = 0L,
+                                leaseExpiresAt = if (preflightRejected) System.currentTimeMillis() + 60_000L else 0L,
                                 fencingToken = fencingToken,
                             ),
                         ),
@@ -1340,7 +1517,7 @@ internal class BackupRestoreRepository(
         if (currentFp != operation.backupFingerprint && legacyFp != operation.backupFingerprint) {
             return Result.failure(IllegalStateException("FINGERPRINT_MISMATCH: Selected backup does not match the unfinished operation"))
         }
-        return executeReplace(backup, expectedUid, faultHooks, isResume = true)
+        return executeReplace(backup, expectedUid, faultHooks, isResume = true, expectedOperationId = operation.operationId)
     }
 
     suspend fun rollbackReplace(
@@ -1354,19 +1531,11 @@ internal class BackupRestoreRepository(
         }
         requireVerifiedEmail()
 
-        val snapshot = readSafetySnapshot(expectedUid)
-        check(snapshot.operationId == operation.operationId) { "SNAPSHOT_OPERATION_MISMATCH" }
-
         val currentClientId = "android_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
         if (!activeReplaceOperations.add(expectedUid)) {
             throw IllegalStateException("RESTORE_OPERATION_ALREADY_IN_PROGRESS")
         }
-        // Lease acquisition must happen INSIDE the try: if it throws while the uid
-        // is already registered above, the finally below still releases the slot —
-        // otherwise a failed acquire leaks the uid and blocks every later restore
-        // until app restart. acquiredToken stays nullable so the catch can tell
-        // whether a lease was ever acquired (web acquires before registering instead).
-        var acquiredToken: Long? = null
+        var claimed: ReplacePlanner.RestoreOperationDoc? = null
         var rollbackCommitted = false
         var lastOpUpdatedAt = operation.updatedAt
         fun nextOpUpdatedAt(): Long {
@@ -1376,9 +1545,26 @@ internal class BackupRestoreRepository(
         }
 
         try {
-            val lease = acquireRecoveryLease(expectedUid, currentClientId, true)
-            val fencingToken = lease.fencingToken
-            acquiredToken = fencingToken
+            if (ReplacePlanner.canCancelSnapshotCapture(operation)) {
+                cancelSnapshotCapture(expectedUid, operation.operationId)
+                return@runSuspendCatching
+            }
+            check(operation.initiatorPlatform == "android") { "RESTORE_ORIGIN_PLATFORM_REQUIRED" }
+            val snapshot = if (operation.expenseCheckpoint?.let { it.direction == "rollback" && it.stage == "done" } == true) {
+                null
+            } else {
+                faultHooks?.beforeIo?.invoke("read", "rollback-snapshot")
+                readSafetySnapshot(expectedUid, operation.snapshotMeta).also {
+                    check(it.operationId == operation.operationId) { "SNAPSHOT_OPERATION_MISMATCH" }
+                }
+            }
+            val rollback = acquireRecoveryLease(
+                expectedUid, currentClientId, true, ReplacePlanner.RestorePhase.ROLLING_BACK,
+                operation.backupFingerprint, operation.operationId,
+            )
+            claimed = rollback
+            lastOpUpdatedAt = rollback.updatedAt
+            val fencingToken = checkNotNull(rollback.progress?.fencingToken)
             fun fenceUpdate(step: String): Map<String, Any> {
                 val ts = nextOpUpdatedAt()
                 return mapOf(
@@ -1390,148 +1576,124 @@ internal class BackupRestoreRepository(
                     "progress.step" to step,
                 )
             }
-            setRestoreOperation(
-                expectedUid,
-                operation.copy(
-                    phase = ReplacePlanner.RestorePhase.ROLLING_BACK,
-                    updatedAt = nextOpUpdatedAt(),
-                    progress = ReplacePlanner.RestoreJournalProgress(
-                        leaseHolder = currentClientId,
-                        leaseExpiresAt = System.currentTimeMillis() + 60_000L,
-                        fencingToken = fencingToken,
-                    ),
-                ),
-            )
-
             if (faultHooks?.failDuringRollback == true) {
                 throw IllegalStateException("FAULT_INJECTED_DURING_ROLLBACK")
             }
 
-            // 1. Categories — budgeted exactly like the apply step: a rollback that cannot
-            // commit its category batch leaves the account half-replaced (AUD-001).
-            verifyAndRenewRecoveryLease(expectedUid, currentClientId, fencingToken)
-            for (chunk in RestoreBatches.chunkByBudgetCheck(snapshot.categories, 400) {
-                it.transactionType != "expense"
-            }) {
-                val batch = firestore.batch()
-                for (c in chunk) {
-                    val ref = catDoc(expectedUid, c.id)
-                    val payload = buildMap<String, Any> {
-                        put("name", c.name.trim().take(80))
-                        put("iconName", c.iconName.take(63))
-                        put("colorInt", c.colorInt.toLong())
-                        put("transactionType", c.transactionType)
-                        put("sortOrder", c.sortOrder)
-                        put("updatedAt", System.currentTimeMillis())
-                        put("id", c.id)
+            val expensesDone = rollback.expenseCheckpoint?.let { it.direction == "rollback" && it.stage == "done" } == true
+            check(expensesDone || snapshot != null) { "RESTORE_CHECKPOINT_CHANGED" }
+            if (!expensesDone && snapshot != null) {
+                // 1. Categories — budgeted exactly like the apply step: a rollback that cannot
+                // commit its category batch leaves the account half-replaced (AUD-001).
+                verifyAndRenewRecoveryLease(expectedUid, currentClientId, fencingToken)
+                for (chunk in RestoreBatches.chunkByBudgetCheck(snapshot.categories, 400) {
+                    it.transactionType != "expense"
+                }) {
+                    val batch = firestore.batch()
+                    for (c in chunk) {
+                        val ref = catDoc(expectedUid, c.id)
+                        val payload = buildMap<String, Any> {
+                            put("name", c.name.trim().take(80))
+                            put("iconName", c.iconName.take(63))
+                            put("colorInt", c.colorInt.toLong())
+                            put("transactionType", c.transactionType)
+                            put("sortOrder", c.sortOrder)
+                            put("updatedAt", System.currentTimeMillis())
+                            put("id", c.id)
+                        }
+                        // Merge so legacy fields a failed replace never touched (deletionState,
+                        // recurringTemplateCount, migration markers) survive the round trip.
+                        batch.set(ref, payload, SetOptions.merge())
                     }
-                    // Merge so legacy fields a failed replace never touched (deletionState,
-                    // recurringTemplateCount, migration markers) survive the round trip.
-                    batch.set(ref, payload, SetOptions.merge())
+                    batch.update(restoreOpDoc(expectedUid), fenceUpdate("rollback_categories"))
+                    batch.commit().await()
                 }
-                batch.update(restoreOpDoc(expectedUid), fenceUpdate("rollback_categories"))
-                batch.commit().await()
-            }
 
-            // 1a. Restore recurring collections BEFORE deleting extra categories: a
-            // failed replace may have created categories with recurring templates
-            // attached, and the rules refuse to stage or delete a category whose
-            // recurringTemplateCount is non-zero. replace=true first deletes the
-            // extra templates (decrementing those counters), which unblocks 1b.
-            // Snapshot templates reference snapshot categories, restored in step 1.
-            if (snapshot.recurringTemplates != null) {
-                applyRecurringCollection(
-                    expectedUid,
-                    RecurringBackupSection(
-                        templates = snapshot.recurringTemplates,
-                        receipts = snapshot.recurringReceipts ?: emptyList(),
-                    ),
-                    replace = true,
-                    fenceUpdate = { fenceUpdate("rollback_recurring") },
-                    deleteExtraReceipts = true,
-                )
-            }
-
-            // 1b. Delete extra categories introduced by failed replacement
-            verifyAndRenewRecoveryLease(expectedUid, currentClientId, fencingToken)
-            val currentCatSnap = catCol(expectedUid).get(Source.SERVER).await()
-            val snapshotCategoryIds = snapshot.categories.map { it.id }.toSet()
-            val extraCategories = currentCatSnap.documents.filter { it.id !in snapshotCategoryIds }
-            for (extraCat in extraCategories) {
-                // Stage deletionState atomically with the restore fence so the write passes
-                // allowWriteDuringRestore() under the active ROLLING_BACK lease (AUS-A01).
-                val stageBatch = firestore.batch()
-                stageBatch.set(
-                    extraCat.reference,
-                    mapOf("deletionState" to "deleting", "updatedAt" to System.currentTimeMillis()),
-                    SetOptions.merge(),
-                )
-                stageBatch.update(restoreOpDoc(expectedUid), fenceUpdate("rollback_stage_category_deletions"))
-                stageBatch.commit().await()
-                val batch = firestore.batch()
-                batch.delete(budgetCol(expectedUid).document(extraCat.id))
-                batch.delete(extraCat.reference)
-                batch.update(restoreOpDoc(expectedUid), fenceUpdate("rollback_extra_categories"))
-                batch.commit().await()
-            }
-
-            // 2. Expenses upsert without merge (web parity, N-01): full overwrite restores
-            // the exact snapshot state and strips any leftover idempotencyKey that would
-            // otherwise fail validExpenseMutation() on rollback.
-            verifyAndRenewRecoveryLease(expectedUid, currentClientId, fencingToken)
-            val snapshotExpenseIds = snapshot.expenses.map { it.id }.toSet()
-            for (chunk in RestoreBatches.chunkByCategory(snapshot.expenses, 400) { it.categoryId }) {
-                commitRestoredExpenses(
-                    expectedUid,
-                    chunk.map { e ->
-                        RestoredExpenseWrite(
-                            e.id,
-                            buildMap<String, Any> {
-                                put("amount", (e.amount * 100.0).roundToLong() / 100.0)
-                                put("dateMillis", e.dateMillis)
-                                put("categoryId", e.categoryId)
-                                put("note", e.note.take(2000))
-                                put("transactionType", e.transactionType)
-                                put("deleted", e.deleted)
-                                put("id", e.id)
-                                // A row the failed replace deleted comes back from the snapshot
-                                // alone, so its legacy fields must come from there too.
-                                putAll(snapshot.expenseLegacyFields[e.id].orEmpty())
-                            },
-                        )
-                    },
-                    merge = false,
-                    patchBatch = { batch ->
-                        batch.update(restoreOpDoc(expectedUid), fenceUpdate("rollback_expenses"))
-                    },
-                )
-            }
-
-            // 3. Delete expenses not in snapshot
-            verifyAndRenewRecoveryLease(expectedUid, currentClientId, fencingToken)
-            val currentExpSnap = expCol(expectedUid).get(Source.SERVER).await()
-            val extraExpenseIds = currentExpSnap.documents
-                .filter { it.id !in snapshotExpenseIds }
-                .map { it.id }
-
-            for (chunk in extraExpenseIds.chunked(400)) {
-                val batch = firestore.batch()
-                for (id in chunk) {
-                    batch.delete(expDoc(expectedUid, id))
+                // 1a. Restore recurring collections BEFORE deleting extra categories: a
+                // failed replace may have created categories with recurring templates
+                // attached, and the rules refuse to stage or delete a category whose
+                // recurringTemplateCount is non-zero. replace=true first deletes the
+                // extra templates (decrementing those counters), which unblocks 1b.
+                // Snapshot templates reference snapshot categories, restored in step 1.
+                if (snapshot.recurringTemplates != null) {
+                    applyRecurringCollection(
+                        expectedUid,
+                        RecurringBackupSection(
+                            templates = snapshot.recurringTemplates,
+                            receipts = snapshot.recurringReceipts ?: emptyList(),
+                        ),
+                        replace = true,
+                        fenceUpdate = { fenceUpdate("rollback_recurring") },
+                        deleteExtraReceipts = true,
+                    )
                 }
-                batch.update(restoreOpDoc(expectedUid), fenceUpdate("rollback_extra_expenses"))
-                batch.commit().await()
+
+                // 1b. Delete extra categories introduced by failed replacement
+                verifyAndRenewRecoveryLease(expectedUid, currentClientId, fencingToken)
+                val currentCatSnap = catCol(expectedUid).get(Source.SERVER).await()
+                val snapshotCategoryIds = snapshot.categories.map { it.id }.toSet()
+                val extraCategories = currentCatSnap.documents.filter { it.id !in snapshotCategoryIds }
+                for (extraCat in extraCategories) {
+                    // Stage deletionState atomically with the restore fence so the write passes
+                    // allowWriteDuringRestore() under the active ROLLING_BACK lease (AUS-A01).
+                    val stageBatch = firestore.batch()
+                    stageBatch.set(
+                        extraCat.reference,
+                        mapOf("deletionState" to "deleting", "updatedAt" to System.currentTimeMillis()),
+                        SetOptions.merge(),
+                    )
+                    stageBatch.update(restoreOpDoc(expectedUid), fenceUpdate("rollback_stage_category_deletions"))
+                    stageBatch.commit().await()
+                    val batch = firestore.batch()
+                    batch.delete(budgetCol(expectedUid).document(extraCat.id))
+                    batch.delete(extraCat.reference)
+                    batch.update(restoreOpDoc(expectedUid), fenceUpdate("rollback_extra_categories"))
+                    batch.commit().await()
+                }
+
+                // A full overwrite removes fields added by Replace, including a stale idempotency key.
+                verifyAndRenewRecoveryLease(expectedUid, currentClientId, fencingToken)
+                reconcileRestoreExpenses(
+                    expectedUid, "rollback",
+                    snapshot.expenses.map { e ->
+                        RestoredExpenseWrite(e.id, mapOf(
+                            "amount" to ((e.amount * 100.0).roundToLong() / 100.0),
+                            "dateMillis" to e.dateMillis,
+                            "categoryId" to e.categoryId,
+                            "note" to e.note.take(2000),
+                            "transactionType" to e.transactionType,
+                            "deleted" to e.deleted,
+                            "id" to e.id,
+                        ) + snapshot.expenseLegacyFields[e.id].orEmpty())
+                    },
+                    rollback.expenseCheckpoint, { step, _ -> fenceUpdate(step) }, faultHooks,
+                )
+
             }
 
-            snapshot.categoryBudgets?.let {
+            val preferences: SyncedPreferences?
+            val budgets: List<com.aus.ausgegeben.data.entity.CategoryBudget>?
+            if (snapshot == null) {
+                faultHooks?.beforeIo?.invoke("read", "rollback-snapshot-metadata")
+                val meta = readSafetySnapshotMeta(expectedUid)
+                check(SafetySnapshot.operationId(meta) == rollback.operationId) { "SNAPSHOT_OPERATION_MISMATCH" }
+                preferences = SafetySnapshot.preferences(meta)
+                budgets = SafetySnapshot.budgets(meta)
+                SafetySnapshot.checkUniqueIds(budgets?.map { it.categoryId }, "meta.categoryBudgets")
+            } else {
+                preferences = snapshot.preferences
+                budgets = snapshot.categoryBudgets
+            }
+            budgets?.let {
                 applyBudgetCollection(expectedUid, it, true) { fenceUpdate("rollback_budgets") }
             }
 
             // Restore preferences and advance the journal atomically.
             verifyAndRenewRecoveryLease(expectedUid, currentClientId, fencingToken)
+            faultHooks?.beforeIo?.invoke("write", "complete-rollback")
             val restoredPreferences = finishRestore(
                 expectedUid,
-                operation.copy(
+                rollback.copy(
                     phase = ReplacePlanner.RestorePhase.ROLLED_BACK,
                     updatedAt = nextOpUpdatedAt(),
                     // Keep the lease progress on the terminal write: the rules fence
@@ -1542,34 +1704,29 @@ internal class BackupRestoreRepository(
                         fencingToken = fencingToken,
                     ),
                 ),
-                snapshot.preferences,
+                preferences,
             )
             rollbackCommitted = true
             restoredPreferences?.let { preferenceManager.applySyncedPreferences(it) }
 
-            // 6. Delete snapshot
-            deleteSafetySnapshot(expectedUid)
+            // Keep the terminal journal available for cleanup if Firestore rejects it now.
+            try {
+                deleteSafetySnapshot(expectedUid)
+            } catch (_: FirebaseFirestoreException) {}
         } catch (e: Throwable) {
+            val failed = claimed ?: throw e
             if (rollbackCommitted) throw e
             val errorMsg = e.message ?: e.toString()
             try {
-                setRestoreOperation(
+                recordRestoreFailure(
                     expectedUid,
-                    operation.copy(
+                    failed.copy(
                         phase = ReplacePlanner.RestorePhase.FAILED_RECOVERABLE,
-                        updatedAt = System.currentTimeMillis(),
-                        error = "Rollback failed: $errorMsg".take(500),
+                        updatedAt = nextOpUpdatedAt(),
+                        error = if ((e as? FirebaseFirestoreException)?.code == FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED)
+                            ReplacePlanner.RECOVERY_QUOTA_ERROR else "Rollback failed: $errorMsg".take(500),
                         failedFromPhase = ReplacePlanner.RestorePhase.ROLLING_BACK,
-                        // No lease progress without an acquired lease: a null-token
-                        // progress map would fail the rules fence anyway.
-                        // Expiry 0 releases the lease so the user can retry right away.
-                        progress = acquiredToken?.let { token ->
-                            ReplacePlanner.RestoreJournalProgress(
-                                leaseHolder = currentClientId,
-                                leaseExpiresAt = 0L,
-                                fencingToken = token,
-                            )
-                        },
+                        progress = failed.progress?.copy(leaseExpiresAt = 0L),
                     ),
                 )
             } catch (_: Exception) {}
@@ -1585,7 +1742,7 @@ internal class BackupRestoreRepository(
             throw IllegalStateException("AUTH_ACCOUNT_CHANGED")
         }
         requireVerifiedEmail()
-        restoreOpDoc(expectedUid).delete().await()
         deleteSafetySnapshot(expectedUid)
+        restoreOpDoc(expectedUid).update("dismissed", true).await()
     }
 }

@@ -33,6 +33,7 @@ object FirestorePaths {
     const val ACCOUNT_DELETION_DOC = "accountDeletion"
     const val RESTORE_SNAPSHOT_COLLECTION = "restoreSnapshot"
     const val RESTORE_OPERATION_DOC = "restoreOperation"
+    const val MERGE_PROGRESS_DOC = "mergeProgress"
 
     data class UserDocPath(val collection: String, val id: String)
 
@@ -51,6 +52,7 @@ object FirestorePaths {
         UserDocPath(SETTINGS_COLLECTION, PREFERENCES_DOC),
         UserDocPath(META_COLLECTION, DEDUPE_DOC),
         UserDocPath(META_COLLECTION, RESTORE_OPERATION_DOC),
+        UserDocPath(META_COLLECTION, MERGE_PROGRESS_DOC),
     )
 
     /**

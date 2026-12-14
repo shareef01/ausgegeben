@@ -56,7 +56,7 @@ describe('F-01 and F-02 concurrent resurrection protections', () => {
 
     // Device B deletes the expense
     await expenseRepository.deleteExpense(expenseId);
-    expect((await getDoc(expRef)).exists()).toBe(false);
+    expect((await getDoc(expRef)).data()?.deleted).toBe(true);
 
     // Device A attempts to save an edit on the deleted expense
     await expect(
@@ -72,7 +72,7 @@ describe('F-01 and F-02 concurrent resurrection protections', () => {
 
     // Verify document was NOT resurrected
     const afterSnap = await getDoc(expRef);
-    expect(afterSnap.exists()).toBe(false);
+    expect(afterSnap.data()?.deleted).toBe(true);
   });
 
   it('F-02: updating a deleted category rejects and does NOT resurrect the category', async () => {

@@ -1,15 +1,15 @@
 /**
  * The Replace operation document (meta/restoreOperation) and the recovery lease that
- * stops two tabs or devices from running the same Replace at once. Moved out of
- * backupReplace.ts unchanged; backupReplace.ts re-exports these functions.
+ * stops two tabs or devices from running the same Replace at once.
  */
 import {
-  deleteDoc,
   doc,
+  deleteField,
   getDoc,
   getDocFromServer,
   runTransaction,
   setDoc,
+  updateDoc,
   type Firestore,
 } from 'firebase/firestore';
 import { getFirebaseFirestore } from '@/services/firebase';
@@ -41,18 +41,53 @@ export async function setRestoreOperation(userId: string, op: RestoreOperationDo
   await setDoc(ref, op);
 }
 
-/**
- * Deletes the durable restore operation document.
- */
-export async function deleteRestoreOperation(userId: string): Promise<void> {
+/** Keeps the terminal generation in Firestore after the UI is dismissed. */
+export async function dismissRestoreJournal(userId: string): Promise<void> {
   const db = getFirebaseFirestore();
   if (!db) return;
-
-  const ref = doc(db, 'users', userId, META_COLLECTION, RESTORE_OPERATION_DOC);
-  await deleteDoc(ref);
+  await updateDoc(doc(db, 'users', userId, META_COLLECTION, RESTORE_OPERATION_DOC), { dismissed: true });
 }
 
 export const RECOVERY_LEASE_DURATION_MS = 60_000;
+// Capture pages can take longer to materialize on large ledgers.
+const CAPTURE_LEASE_DURATION_MS = 240_000;
+export const CAPTURING_SNAPSHOT = 'capturing_snapshot';
+export const RECOVERY_QUOTA_ERROR = 'RESOURCE_EXHAUSTED';
+
+export function expenseRecoveryGeneration(operation?: { operationId?: unknown; phase?: unknown }): string {
+  return operation ? `${operation.operationId}:${operation.phase}` : '';
+}
+
+export function expenseWriteFence(generation: string) {
+  return { generation, nonce: crypto.randomUUID() };
+}
+
+export type ExpenseRecoveryDirection = 'replace' | 'rollback';
+export interface CaptureCheckpoint {
+  stage: 'expenses' | 'receipts' | 'finalize';
+  afterId?: string;
+  expenseChunks: number;
+  expenseRows: number;
+  receiptChunks: number;
+  receiptRows: number;
+  tail: number;
+  nextHeader: number;
+}
+export type ExpenseCheckpoint = { direction: ExpenseRecoveryDirection } & (
+  | { stage: 'scan'; afterId: string }
+  | { stage: 'upsert'; nextBatch: number }
+  | { stage: 'done' }
+);
+
+export function isRestoreQuotaError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error &&
+    error.code === 'resource-exhausted';
+}
+
+export function canCancelSnapshotCapture(op: RestoreOperationDoc): boolean {
+  return !op.snapshotMeta && op.progress?.step === CAPTURING_SNAPSHOT &&
+    (op.phase === 'PREPARING' || (op.phase === 'FAILED_RECOVERABLE' && op.failedFromPhase === 'PREPARING'));
+}
 
 export interface RestoreFence {
   holderId: string;
@@ -68,7 +103,8 @@ export function restoreFenceUpdatePayload(fence: RestoreFence): Record<string, u
     updatedAt: ts,
     'progress.fencingToken': fence.fencingToken,
     'progress.leaseHolder': fence.holderId,
-    'progress.leaseExpiresAt': Date.now() + RECOVERY_LEASE_DURATION_MS,
+    'progress.leaseExpiresAt': Date.now() + (fence.step === CAPTURING_SNAPSHOT
+      ? CAPTURE_LEASE_DURATION_MS : RECOVERY_LEASE_DURATION_MS),
     'progress.lastBatchCommittedAt': ts,
     'progress.step': fence.step,
     ...(fence.batchIndex !== undefined ? { 'progress.batchIndex': fence.batchIndex } : {}),
@@ -80,8 +116,17 @@ export async function acquireRecoveryLease(
   userId: string,
   holderId: string,
   isResume: boolean,
-): Promise<{ fencingToken: number; operationId: string; existingOp: RestoreOperationDoc | null }> {
+  claim: {
+    phase: 'PREPARING' | 'ROLLING_BACK';
+    platform: 'web';
+    fingerprint: string;
+    legacyFingerprint?: string;
+    operationId?: string;
+  },
+): Promise<RestoreOperationDoc> {
   const ref = doc(db, 'users', userId, META_COLLECTION, RESTORE_OPERATION_DOC);
+  // Honor SDK offline mode before starting a transaction.
+  await getDocFromServer(ref);
   return await runTransaction(db, async (tx) => {
     const snap = await tx.get(ref);
     const now = Date.now();
@@ -92,28 +137,96 @@ export async function acquireRecoveryLease(
     if (snap.exists()) {
       existingOp = snap.data() as RestoreOperationDoc;
       const isInFlight = existingOp.phase !== 'COMPLETED' && existingOp.phase !== 'ROLLED_BACK';
-      const isActivelyProcessing = isInFlight && existingOp.phase !== 'FAILED_RECOVERABLE';
       const currentHolder = existingOp.progress?.leaseHolder;
       const expiresAt = existingOp.progress?.leaseExpiresAt ?? 0;
       fencingToken = (existingOp.progress?.fencingToken ?? 0) + 1;
 
       if (!isResume && isInFlight) {
-        if (isActivelyProcessing && currentHolder && currentHolder !== holderId && expiresAt > now) {
+        if (currentHolder && currentHolder !== holderId && expiresAt > now) {
           throw new Error('CONCURRENT_OPERATION_LEASE_ACTIVE: Another browser tab or device is actively processing this restore operation');
         }
         throw new Error(`UNRESOLVED_RESTORE_OPERATION: ${existingOp.phase}`);
       }
 
-      if (isActivelyProcessing) {
+      if (isInFlight) {
         if (currentHolder && currentHolder !== holderId && expiresAt > now) {
           throw new Error('CONCURRENT_OPERATION_LEASE_ACTIVE: Another browser tab or device is actively processing this restore operation');
         }
         operationId = existingOp.operationId;
-      } else {
-        operationId = existingOp.operationId;
       }
     }
-    return { fencingToken, operationId, existingOp };
+    if (isResume && (!existingOp || ['COMPLETED', 'ROLLED_BACK'].includes(existingOp.phase) ||
+      (claim.operationId !== undefined && claim.operationId !== existingOp.operationId) ||
+      (existingOp.backupFingerprint !== claim.fingerprint &&
+        existingOp.backupFingerprint !== claim.legacyFingerprint))) {
+      throw new Error('RESTORE_OPERATION_CHANGED');
+    }
+    if (isResume && claim.phase === 'ROLLING_BACK' && !existingOp?.snapshotMeta) {
+      throw new Error('SNAPSHOT_NOT_FOUND');
+    }
+    if (isResume && existingOp?.initiatorPlatform && existingOp.initiatorPlatform !== claim.platform) {
+      throw new Error('RESTORE_ORIGIN_PLATFORM_REQUIRED');
+    }
+    const operation: RestoreOperationDoc = {
+      operationId,
+      ownerUid: userId,
+      mode: 'replace',
+      backupFingerprint: claim.fingerprint,
+      phase: claim.phase,
+      initiatorPlatform: claim.platform,
+      createdAt: isResume && existingOp ? existingOp.createdAt : now,
+      updatedAt: Math.max(now, (existingOp?.updatedAt ?? 0) + 1),
+      ...(isResume && existingOp?.snapshotMeta ? { snapshotMeta: existingOp.snapshotMeta } : {}),
+      ...(isResume && existingOp?.captureCheckpoint ? { captureCheckpoint: existingOp.captureCheckpoint } : {}),
+      ...(isResume && existingOp?.snapshotMeta && existingOp.backupFingerprint === claim.fingerprint &&
+        existingOp.expenseCheckpoint?.direction ===
+        (claim.phase === 'PREPARING' ? 'replace' : 'rollback')
+        ? { expenseCheckpoint: existingOp.expenseCheckpoint } : {}),
+      progress: {
+        leaseHolder: holderId,
+        leaseExpiresAt: now + (claim.phase === 'PREPARING' && (!isResume || !existingOp?.snapshotMeta)
+          ? CAPTURE_LEASE_DURATION_MS : RECOVERY_LEASE_DURATION_MS),
+        fencingToken,
+        ...(claim.phase === 'PREPARING' ? { step: CAPTURING_SNAPSHOT } : {}),
+      },
+    };
+    tx.set(ref, operation);
+    return operation;
+  });
+}
+
+/** Re-read the journal before publishing a failure in case a batch committed without an acknowledgement. */
+export async function recordRestoreFailure(db: Firestore, failure: RestoreOperationDoc): Promise<void> {
+  const ref = doc(db, 'users', failure.ownerUid, META_COLLECTION, RESTORE_OPERATION_DOC);
+  await runTransaction(db, async tx => {
+    const current = (await tx.get(ref)).data() as RestoreOperationDoc | undefined;
+    if (!current || current.operationId !== failure.operationId ||
+        current.phase === 'COMPLETED' || current.phase === 'ROLLED_BACK' ||
+        current.progress?.leaseHolder !== failure.progress?.leaseHolder ||
+        current.progress?.fencingToken !== failure.progress?.fencingToken) return;
+    tx.set(ref, {
+      ...failure,
+      updatedAt: Math.max(failure.updatedAt, current.updatedAt + 1),
+      ...(current.snapshotMeta ? { snapshotMeta: current.snapshotMeta } : {}),
+      ...(current.captureCheckpoint && failure.phase !== 'ROLLED_BACK' ? { captureCheckpoint: current.captureCheckpoint } : {}),
+      ...(current.expenseCheckpoint ? { expenseCheckpoint: current.expenseCheckpoint } : {}),
+    });
+  });
+}
+
+export async function cancelSnapshotCapture(db: Firestore, operation: RestoreOperationDoc): Promise<void> {
+  const ref = doc(db, 'users', operation.ownerUid, META_COLLECTION, RESTORE_OPERATION_DOC);
+  await runTransaction(db, async tx => {
+    const current = (await tx.get(ref)).data() as RestoreOperationDoc | undefined;
+    if (current?.operationId !== operation.operationId || !canCancelSnapshotCapture(current)) {
+      throw new Error('RESTORE_OPERATION_CHANGED');
+    }
+    if ((current.progress?.leaseExpiresAt ?? 0) >= Date.now()) {
+      throw new Error('CONCURRENT_OPERATION_LEASE_ACTIVE');
+    }
+    tx.update(ref, {
+      phase: 'ROLLED_BACK', updatedAt: Math.max(Date.now(), current.updatedAt + 1), captureCheckpoint: deleteField(),
+    });
   });
 }
 
@@ -124,24 +237,15 @@ export async function verifyAndRenewRecoveryLease(
   fencingToken: number,
 ): Promise<void> {
   const ref = doc(db, 'users', userId, META_COLLECTION, RESTORE_OPERATION_DOC);
-  const snap = await getDocFromServer(ref);
-  if (!snap.exists()) {
-    throw new Error('LEASE_LOST: Restore operation document was removed');
-  }
-  const data = snap.data() as RestoreOperationDoc;
-  if (data.progress?.leaseHolder !== holderId) {
-    throw new Error(`LEASE_LOST: Lease was taken over by ${data.progress?.leaseHolder}`);
-  }
-  if (data.progress?.fencingToken !== fencingToken) {
-    throw new Error(`FENCING_TOKEN_MISMATCH: Expected token ${fencingToken}, got ${data.progress?.fencingToken}`);
-  }
-  // Extend lease expiration (advancing updatedAt strictly past stored value)
-  const now = Date.now();
-  await setDoc(ref, {
-    progress: {
-      ...data.progress,
-      leaseExpiresAt: now + RECOVERY_LEASE_DURATION_MS,
-    },
-    updatedAt: Math.max(now, (data.updatedAt ?? 0) + 1),
-  }, { merge: true });
+  await runTransaction(db, async tx => {
+    const data = (await tx.get(ref)).data() as RestoreOperationDoc | undefined;
+    if (data?.progress?.leaseHolder !== holderId) {
+      throw new Error('LEASE_LOST');
+    }
+    if (data.progress.fencingToken !== fencingToken) {
+      throw new Error('FENCING_TOKEN_MISMATCH');
+    }
+    // Lease heartbeats must not advance the revision used to fence financial batches.
+    tx.update(ref, { 'progress.leaseExpiresAt': Date.now() + RECOVERY_LEASE_DURATION_MS });
+  });
 }

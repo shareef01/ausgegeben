@@ -225,9 +225,9 @@ are marked "upcoming" and left out of "spent so far". The
   restore fence.
 - **Free to run.** The Spark plan means no billing, so the design keeps reads, writes and
   index fan-out inside the free quota (bounded snapshots, index exemptions on large fields).
-- **Cost of that choice.** No server-side jobs (recurring, account deletion and restore are
-  client-driven), App Check is not enforced (Play Integrity cannot attest a sideloaded
-  GitHub APK), and quota is shared across all accounts.
+- **Cost of that choice.** Recurring transactions, account deletion and restore are
+  client-driven, and quota is shared across all accounts. App Check enforcement is off
+  pending attestation verification for GitHub APK installs. See the [App Check rollout guide](FIREBASE_SETUP.md).
 
 ---
 
@@ -307,6 +307,7 @@ Firebase Hosting.
 - [Design system](docs/DESIGN_SYSTEM.md) and [feature parity](docs/FEATURE_PARITY.md)
 - [Accessibility notes](docs/ACCESSIBILITY.md)
 - [December 2026 release audit](docs/audits/2026-12-release-audit.md)
+- [12 December production engineering audit](docs/audits/2026-12-12-production-engineering.md)
 - [Firebase setup](FIREBASE_SETUP.md) · [Android Studio](ANDROID_STUDIO.md)
 
 ---

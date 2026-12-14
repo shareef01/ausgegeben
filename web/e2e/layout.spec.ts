@@ -32,10 +32,11 @@ async function expectNoHorizontalOverflow(page: import('@playwright/test').Page,
 
 test('mobile dock: labels are visible and nothing overflows at 320-430px', async ({ page }) => {
   await createVerifiedUser('layout-a@example.com', password);
+  await page.setViewportSize({ width: MOBILE_WIDTHS[0], height: 720 });
+  await signIn(page, 'layout-a@example.com', password);
 
   for (const width of MOBILE_WIDTHS) {
     await page.setViewportSize({ width, height: 720 });
-    await signIn(page, 'layout-a@example.com', password);
 
     const dock = page.locator('.mobile-dock');
     await expect(dock).toBeVisible();
@@ -69,12 +70,6 @@ test('mobile dock: labels are visible and nothing overflows at 320-430px', async
     ).toBeLessThanOrEqual(fabBox.x + 1);
     expect(fabBox.x + fabBox.width).toBeLessThanOrEqual(width + 1);
 
-    // Sign out so the next width starts from the auth screen.
-    await page.evaluate(async () => {
-      const path = '/src/services/authService.ts';
-      const mod = await import(/* @vite-ignore */ path);
-      await mod.authService.signOut();
-    });
   }
 });
 

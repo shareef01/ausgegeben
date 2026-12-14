@@ -27,6 +27,7 @@ import com.aus.ausgegeben.util.ReplacePlanner
 import com.aus.ausgegeben.util.RestoreUtils
 import com.aus.ausgegeben.util.rememberAppHaptics
 import com.aus.ausgegeben.util.runSuspendCatching
+import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,14 +37,19 @@ import kotlinx.coroutines.withContext
 private fun mapReplaceErrorMessage(context: Context, error: Throwable?): String {
     val msg = error?.message.orEmpty()
     return when {
+        isFirestoreAtCapacity(error) -> context.getString(R.string.settings_firestore_at_capacity)
+        msg == "SNAPSHOT_TOO_LARGE" -> context.getString(R.string.settings_snapshot_too_large)
         msg.contains("AUTH_ACCOUNT_CHANGED") -> context.getString(R.string.settings_restore_auth_changed)
         msg.contains("EMAIL_NOT_VERIFIED") -> context.getString(R.string.auth_verify_required)
         msg.contains("CONFLICT") -> context.getString(R.string.settings_restore_conflict)
         msg.startsWith("CATEGORY_BUSY") -> context.getString(R.string.settings_restore_category_busy)
         msg.contains("FINGERPRINT_MISMATCH") -> context.getString(R.string.settings_replace_fingerprint_mismatch)
-        else -> context.getString(R.string.settings_restore_failed)
+        else -> context.getString(R.string.settings_replace_incomplete)
     }
 }
+
+private fun isFirestoreAtCapacity(error: Throwable?) =
+    (error as? FirebaseFirestoreException)?.code == FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED
 
 /**
  * Backup export, restore (merge) and Replace on the Settings screen. Moved out of
@@ -85,7 +91,7 @@ internal class SettingsBackupState {
      */
     suspend fun refreshUnresolvedOp(uid: String?) {
         runSuspendCatching { repository.getRestoreOperation(uid) }
-            .onSuccess { unresolvedOp = it }
+            .onSuccess { unresolvedOp = it?.takeUnless { operation -> operation.dismissed } }
             .onFailure { e ->
                 Log.w("SettingsBackup", "unfinished-restore check failed", e)
                 if (uid != unresolvedOpUid) unresolvedOp = null
@@ -292,7 +298,10 @@ internal fun LazyListScope.unfinishedReplacementBannerItem(state: SettingsBackup
                                 val res = repository.rollbackReplace(op, uid)
                                 if (res.isSuccess) {
                                     haptics.success()
-                                    onShowMessage(context.getString(R.string.settings_replace_rollback_success))
+                                    onShowMessage(context.getString(
+                                        if (ReplacePlanner.canCancelSnapshotCapture(op)) R.string.settings_replace_cancel_success
+                                        else R.string.settings_replace_rollback_success,
+                                    ))
                                 } else {
                                     haptics.light()
                                     onShowMessage(
@@ -411,6 +420,8 @@ internal fun SettingsBackupDialogs(state: SettingsBackupState) {
                                     }.onFailure { ex ->
                                         haptics.light()
                                         val msg = when {
+                                            isFirestoreAtCapacity(ex) ->
+                                                context.getString(R.string.settings_firestore_at_capacity)
                                             ex.message?.contains("CONFLICT") == true ->
                                                 context.getString(R.string.settings_restore_conflict)
                                             ex.message?.startsWith("CATEGORY_BUSY") == true ->
@@ -481,7 +492,6 @@ internal fun SettingsBackupDialogs(state: SettingsBackupState) {
                                 R.string.settings_replace_backup_preflight,
                                 plan.counts.backupExpenseCount,
                                 plan.counts.backupCategoryCount,
-                                plan.counts.expensesToDeleteCount,
                                 plan.counts.categoriesToUpsertCount,
                                 plan.counts.categoriesPreservedCount,
                             ),

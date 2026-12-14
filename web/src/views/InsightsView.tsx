@@ -70,6 +70,9 @@ export function InsightsView({
               />
             </div>
 
+            {uiState.dataTruncated ? (
+              <p className="data-truncated-notice" role="status">{t('dataTruncatedNotice')}</p>
+            ) : null}
             {!loading && hasData ? (
               <InsightsStatGrid
                 income={uiState.totalIncome}
@@ -109,11 +112,6 @@ export function InsightsView({
                     {t('actionRetry')}
                   </button>
                 </div>
-              ) : null}
-              {uiState.dataTruncated ? (
-                <p className="data-truncated-notice" role="status">
-                  {t('dataTruncatedNotice')}
-                </p>
               ) : null}
               {!hasData ? (
             <>

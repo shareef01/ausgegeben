@@ -24,6 +24,7 @@ export const TEST_UID = 'enforced-test-user';
 
 let testEnv: RulesTestEnvironment | null = null;
 let db: Firestore | null = null;
+let compatDb: ReturnType<ReturnType<RulesTestEnvironment['authenticatedContext']>['firestore']> | null = null;
 
 export function enforcedFirestore(): Firestore {
   if (!db) throw new Error('enforced harness not started');
@@ -47,9 +48,8 @@ export async function startEnforcedHarness(): Promise<void> {
   // @firebase/rules-unit-testing bundles its own copy of the Firestore types, so the
   // instance is structurally identical but nominally a different type. The cast is the
   // seam between the two declaration sets, not a claim about the runtime object.
-  db = testEnv
-    .authenticatedContext(TEST_UID, { email_verified: true })
-    .firestore() as unknown as Firestore;
+  compatDb = testEnv.authenticatedContext(TEST_UID, { email_verified: true }).firestore();
+  db = compatDb as unknown as Firestore;
   useAuthStore.setState({
     user: {
       uid: TEST_UID,
@@ -64,9 +64,16 @@ export async function stopEnforcedHarness(): Promise<void> {
   await testEnv?.cleanup();
   testEnv = null;
   db = null;
+  compatDb = null;
   useAuthStore.setState({ user: null });
 }
 
 export async function resetEnforcedHarness(): Promise<void> {
   await testEnv?.clearFirestore();
+}
+
+export async function recreateEnforcedFirestore(): Promise<void> {
+  await compatDb?.terminate();
+  compatDb = rulesEnv().authenticatedContext(TEST_UID, { email_verified: true }).firestore();
+  db = compatDb as unknown as Firestore;
 }

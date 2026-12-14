@@ -49,6 +49,21 @@ describe('SDK-backed recurring integrity',()=>{
  it('ordinary month totals include generated recurring expenses',async()=>{await a.save(TEST_UID,template(),null,now);await a.reconcile(TEST_UID,now);expect(await expenseRepository.sumMonthExpenses(Date.parse('2024-03-01T00:00:00Z'),Date.parse('2024-04-01T00:00:00Z'))).toBe(15);});
  it('generated records remain independently editable',async()=>{await a.save(TEST_UID,template(),null,now);await a.materialize(TEST_UID,template().id,now);const original=(await expenses()).docs[0];await expenseRepository.updateExpense({...original.data(),id:original.id,amount:17,note:'Edited instance'} as import('@/models/types').Expense);expect((await getDoc(original.ref)).data()?.amount).toBe(17);expect((await latest()).amount).toBe(15);await b.reconcile(TEST_UID,now);expect((await getDoc(original.ref)).data()?.note).toBe('Edited instance');});
  it('offline reconciliation creates nothing until authoritative connection returns',async()=>{await a.save(TEST_UID,template(),null,now);const db=emulatorFirestore();await disableNetwork(db);try{await expect(a.reconcile(TEST_UID,now)).rejects.toThrow();}finally{await enableNetwork(db);}expect((await expenses()).size).toBe(0);expect(await a.reconcile(TEST_UID,now)).toBe(3);});
+ it('gates direct materialization while the SDK is offline and retains the due occurrence', async () => {
+  const due = { ...template(), endDate: '2024-01-31' };
+  await a.save(TEST_UID, due, null, now);
+  const db = emulatorFirestore();
+  await disableNetwork(db);
+  try {
+   await expect(a.materialize(TEST_UID, due.id, now)).rejects.toMatchObject({ code: 'unavailable' });
+  } finally {
+   await enableNetwork(db);
+  }
+  expect((await expenses()).size).toBe(0);
+  expect((await latest()).nextDate).toBe(due.nextDate);
+  await a.materialize(TEST_UID, due.id, now);
+  expect((await expenses()).size).toBe(1);
+ });
  it('account switch rejects old-owner work and removes listener',async()=>{await a.save(TEST_UID,template(),null,now);let calls=0;const stop=a.observe(TEST_UID,()=>calls++);stop();useAuthStore.setState({user:{uid:'other',email:null,displayName:null,emailVerified:true}});await expect(a.reconcile(TEST_UID,now)).rejects.toThrow('AUTH_ACCOUNT_CHANGED');expect(calls).toBe(0);expect((await expenses()).size).toBe(0);});
  it('account deletion removes templates, receipts and generated history',async()=>{await a.save(TEST_UID,template(),null,now);await a.reconcile(TEST_UID,now);await expenseRepository.deleteAllUserData();expect((await a.getAll(TEST_UID)).length).toBe(0);expect((await getDocs(collection(emulatorFirestore(),'users',TEST_UID,'recurringOccurrences'))).size).toBe(0);expect((await expenses()).size).toBe(0);});
  it('category deletion blocks both active and paused templates',async()=>{await a.save(TEST_UID,template(),null,now);await expect(expenseRepository.deleteCategory(categoryId)).rejects.toThrow('CATEGORY_HAS_RECURRING');const t=await latest();await a.save(TEST_UID,{...t,enabled:false},t.updatedAt,now);await expect(expenseRepository.deleteCategory(categoryId)).rejects.toThrow('CATEGORY_HAS_RECURRING');});

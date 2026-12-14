@@ -129,26 +129,27 @@ describe('restore batches: non-expense categories spend access budget', () => {
     await assertFails(write(19));
   });
 
-  it('the restore-journal lease update in the same batch costs no extra document access', async () => {
+  it('accepts 17 income categories with an active lease update and refuses 18', async () => {
     const opPath = `users/${UID}/meta/restoreOperation`;
+    const expiresAt = Date.now() + 60_000;
     await testEnv.withSecurityRulesDisabled(async (ctx) => {
       await setDoc(doc(ctx.firestore(), opPath), {
         operationId: 'op-1',
         ownerUid: UID,
         mode: 'replace',
         backupFingerprint: 'fingerprint',
-        phase: 'COMPLETED',
+        phase: 'APPLYING',
         createdAt: 1,
         updatedAt: 1,
+        progress: { leaseHolder: 'holder', fencingToken: 3, leaseExpiresAt: expiresAt },
       });
     });
     const db = testEnv.authenticatedContext(UID, { email_verified: true }).firestore();
     const opRef = doc(db, opPath);
     const withJournal = (batch: ReturnType<typeof writeBatch>) =>
-      batch.update(opRef, { updatedAt: Date.now(), progress: { leaseHolder: 'holder', fencingToken: 3 } });
+      batch.update(opRef, { updatedAt: Date.now(), 'progress.leaseExpiresAt': expiresAt });
 
-    // With meta/restoreOperation present, activeRestoreLease() checks exists() + get()
-    // (2 shared accesses) alongside meta/accountDeletion (1) = 3 shared accesses -> 17 pass, 18 fail.
+    // Measure the effective limit with a live writer and an atomic journal patch.
     await assertSucceeds(writeIncomeCategories(db, 17, withJournal));
     await assertFails(writeIncomeCategories(db, 18, withJournal));
   });

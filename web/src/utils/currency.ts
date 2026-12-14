@@ -6,6 +6,10 @@ export function colorIntToHex(colorInt: number): string {
   return `#${rgb.toString(16).padStart(6, '0')}`;
 }
 
+// Record rows format the same locale and currency repeatedly. Cache only the app's
+// supported currencies so callers supplying other currency codes retain Intl's behavior.
+const amountFormatters = new Map<string, Intl.NumberFormat>();
+
 /** Format money using the app language locale (not currency→locale heuristics). */
 export function formatAmount(
   amount: number,
@@ -14,10 +18,16 @@ export function formatAmount(
   locale?: Locale,
 ): string {
   const tag = localeTag(locale ?? getLocale());
-  if (!showSymbol) {
-    return new Intl.NumberFormat(tag, { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(amount);
+  const cacheable = !showSymbol || SUPPORTED_CURRENCIES.some((code) => code === currency);
+  const key = showSymbol ? `${tag}:${currency}` : tag;
+  let formatter = cacheable ? amountFormatters.get(key) : undefined;
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(tag, showSymbol
+      ? { style: 'currency', currency }
+      : { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    if (cacheable) amountFormatters.set(key, formatter);
   }
-  return new Intl.NumberFormat(tag, { style: 'currency', currency }).format(amount);
+  return formatter.format(amount);
 }
 
 /** Compact currency for tight UI (donut centers). Uses compact notation above 10k. */

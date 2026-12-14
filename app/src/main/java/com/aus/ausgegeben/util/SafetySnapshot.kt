@@ -148,6 +148,15 @@ object SafetySnapshot {
 
     fun operationId(meta: Map<String, Any?>, path: String = "meta"): String = text(meta, "operationId", path, max = 64)
 
+    fun checkChunkHeader(chunk: Map<String, Any?>, path: String, index: Int, count: Int) {
+        requireCount(declaredCount(chunk, "chunkIndex", path), index, "$path.chunkIndex")
+        requireCount(declaredCount(chunk, "chunkCount", path), count, "$path.chunkCount")
+    }
+
+    fun checkUniqueIds(ids: List<String>?, path: String) {
+        if (ids != null && ids.toSet().size != ids.size) fail(path, "duplicate document IDs")
+    }
+
     /** Declared chunk count, bounded so a corrupt value cannot drive an unbounded read loop. */
     fun chunkCount(meta: Map<String, Any?>, key: String, path: String = "meta", default: Int = 1): Int {
         if (meta[key] == null) return default
@@ -286,8 +295,9 @@ object SafetySnapshot {
     fun requireCount(declared: Any?, actual: Int, path: String) {
         if (declared == null) return
         if (declared !is Number) fail(path, "declared count is not a number")
-        val expected = declared.toDouble().toLong()
-        if (expected != actual.toLong()) fail(path, "snapshot declares $expected rows but $actual were read")
+        if (declared.toDouble() != actual.toDouble()) {
+            fail(path, "snapshot declares $declared rows but $actual were read")
+        }
     }
 
     /** Optional declared total, for callers that only want to forward it to [requireCount]. */

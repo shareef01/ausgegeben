@@ -5,6 +5,7 @@ import * as journal from './expenseSubmissionJournal';
 import { LocalCleanupError, LOCAL_CLEANUP_PENDING_KEY, resetLocalCleanupForTests } from './localCleanup';
 import { expenseRepository } from '@/repositories/expenseRepository';
 import { useAuthStore } from './authStore';
+import { deleteUser } from 'firebase/auth';
 
 vi.mock('firebase/auth', () => ({
   signInWithEmailAndPassword: vi.fn().mockResolvedValue({ user: { uid: 'u1' } }),
@@ -43,6 +44,21 @@ describe('authService persistence integration', () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     resetLocalCleanupForTests();
+  });
+
+  it('keeps Auth intact if the deletion drain fails, then deletes Auth after a successful retry', async () => {
+    const user = { uid: 'u1', email: 'a@example.com', getIdToken: vi.fn().mockResolvedValue('token') };
+    vi.spyOn(firebaseServices, 'getFirebaseAuth').mockReturnValue({ currentUser: user } as any);
+    vi.spyOn(expenseRepository, 'markAccountDeletionPending').mockResolvedValue(undefined);
+    const drain = vi.spyOn(expenseRepository, 'deleteAllUserData')
+      .mockRejectedValueOnce(new Error('Synthetic Firestore interruption'))
+      .mockResolvedValueOnce(undefined);
+
+    await expect(authService.deleteAccount('password123')).rejects.toThrow('Synthetic Firestore interruption');
+    expect(deleteUser).not.toHaveBeenCalled();
+    await authService.deleteAccount('password123');
+    expect(drain).toHaveBeenCalledTimes(2);
+    expect(deleteUser).toHaveBeenCalledExactlyOnceWith(user);
   });
 
   it('signs in with default session persistence when rememberMe is false', async () => {

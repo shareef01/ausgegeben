@@ -125,7 +125,16 @@ class RecurringRepository @Inject constructor(private val client: FirestoreClien
             if(state == "absent" && existing.exists() && existing.getString("idempotencyKey")!=key)
                 throw RecurringIssueException(RecurringIssue("RECURRING_IDENTITY_CONFLICT", id, date, Recurrence.receiptId(id,date), "", expenseId))
             if(!receiptSnap.exists()) {
-                if(!existing.exists()) tx.set(expense,mapOf("amount" to template.amount,"categoryId" to template.categoryId,"note" to template.note.trim().take(2000),"transactionType" to template.transactionType,"dateMillis" to Recurrence.millis(date,template.timeZone),"updatedAt" to now,"idempotencyKey" to key))
+                if (!existing.exists()) {
+                    val recovery = tx.get(restoreOpDoc(u))
+                    tx.set(expense, mapOf(
+                        "amount" to template.amount, "categoryId" to template.categoryId,
+                        "note" to template.note.trim().take(2000), "transactionType" to template.transactionType,
+                        "dateMillis" to Recurrence.millis(date, template.timeZone), "updatedAt" to now,
+                        "idempotencyKey" to key,
+                        "writeFence" to expenseWriteFence(expenseRecoveryGeneration(recovery)),
+                    ))
+                }
                 tx.set(receipt,mapOf("templateId" to id,"scheduledDate" to date,"expenseId" to expenseId,"createdAt" to now))
             }
             val index=template.nextIndex+1; val next=template.copy(nextIndex=index,nextDate=Recurrence.date(template,index),updatedAt=maxOf(now,template.updatedAt+1))
@@ -234,10 +243,11 @@ class RecurringRepository @Inject constructor(private val client: FirestoreClien
         u: String,
         receipts: List<OccurrenceReceipt>,
         fenceUpdate: (() -> Map<String, Any>)? = null,
+        sealedReceipts: List<OccurrenceReceipt>? = null,
     ) {
         owned(u)
         if (receipts.isEmpty()) return
-        val current = getReceipts(u)
+        val current = sealedReceipts ?: getReceipts(u)
         val existing = current.map { it.id }.toSet()
         val toWrite = receipts.filter { it.id !in existing }
         // Backstop for every restore path: a written receipt can never be corrected, so refuse
@@ -265,9 +275,10 @@ class RecurringRepository @Inject constructor(private val client: FirestoreClien
         u: String,
         keepIds: Set<String>,
         fenceUpdate: () -> Map<String, Any>,
+        sealedReceipts: List<OccurrenceReceipt>? = null,
     ) {
         owned(u)
-        val current = getReceipts(u)
+        val current = sealedReceipts ?: getReceipts(u)
         val toDelete = current.filter { it.id !in keepIds }
         for (chunk in toDelete.chunked(400)) {
             val batch = db.batch()
