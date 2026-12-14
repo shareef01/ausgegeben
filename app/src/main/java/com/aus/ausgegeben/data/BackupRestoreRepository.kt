@@ -1112,6 +1112,27 @@ internal class BackupRestoreRepository(
      */
     private suspend fun readSafetySnapshot(u: String, expected: ReplacePlanner.SnapshotMeta?): SnapshotData {
         val meta = readSafetySnapshotMeta(u)
+        if (com.aus.ausgegeben.util.SafetySnapshotV2.snapshotFormatVersion(meta) == 2) {
+            val v2 = com.aus.ausgegeben.util.SafetySnapshotV2.readSnapshotV2(
+                meta = meta,
+                loadChunk = { docId ->
+                    val snap = snapshotDoc(u, docId).get(Source.SERVER).await()
+                    if (snap.exists()) snap.data.orEmpty() else null
+                },
+                legacyOf = { legacyExpenseFields(it) },
+                expected = expected,
+            )
+            return SnapshotData(
+                categoryBudgets = v2.categoryBudgets,
+                recurringTemplates = v2.recurringTemplates,
+                recurringReceipts = v2.recurringReceipts,
+                operationId = v2.operationId,
+                expenses = v2.expenses,
+                expenseLegacyFields = v2.expenseLegacyFields,
+                categories = v2.categories,
+                preferences = v2.preferences,
+            )
+        }
         val operationId = SafetySnapshot.operationId(meta)
         val chunkCount = SafetySnapshot.chunkCount(meta, "chunkCount")
         SafetySnapshot.requireCount(expected?.chunkCount, chunkCount, "meta.chunkCount")
