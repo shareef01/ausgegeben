@@ -50,6 +50,7 @@ export interface HistoryMeta {
   backfillAfterId: string | null;
   backfillComplete: boolean;
   watermarkUpdatedAt: number;
+  hasLegacyRowsWithoutUpdatedAt?: boolean;
 }
 
 export interface HistoryPersistence {
@@ -299,7 +300,40 @@ function attachDeltaListeners(session: HistorySession): void {
   if (session.disposed) return;
   const expCol = collection(session.db, 'users', session.uid, EXPENSES_COLLECTION);
 
-  if (session.deltaWatermark !== session.meta.watermarkUpdatedAt || !session.unsubDelta) {
+  if (session.meta.hasLegacyRowsWithoutUpdatedAt) {
+    if (!session.unsubDelta) {
+      const legacyQuery = query(expCol, orderBy('dateMillis', 'desc'));
+      session.unsubDelta = onSnapshot(
+        legacyQuery,
+        { includeMetadataChanges: true },
+        snap => {
+          if (session.disposed) return;
+          session.deltaFromCache = snap.metadata.fromCache;
+          session.hasError = false;
+          session.rows.clear();
+          const upserts: Expense[] = [];
+          for (const d of snap.docs) {
+            const data = d.data();
+            if (data.deleted === true) continue;
+            const expense: Expense = {
+              ...(data as Expense),
+              id: d.id,
+              ...(d.metadata.hasPendingWrites ? { hasPendingWrites: true } : {}),
+            };
+            session.rows.set(d.id, expense);
+            if (!d.metadata.hasPendingWrites) upserts.push(expense);
+          }
+          emit(session);
+        },
+        () => {
+          if (session.disposed) return;
+          session.hasError = true;
+          session.deltaFromCache = true;
+          emit(session);
+        },
+      );
+    }
+  } else if (session.deltaWatermark !== session.meta.watermarkUpdatedAt || !session.unsubDelta) {
     session.unsubDelta?.();
     session.deltaWatermark = session.meta.watermarkUpdatedAt;
     const deltaQuery = query(
@@ -317,6 +351,11 @@ function attachDeltaListeners(session: HistorySession): void {
         const upserts: Expense[] = [];
         const deletes: string[] = [];
         let maxUpdated = session.meta.watermarkUpdatedAt;
+        for (const change of snap.docChanges()) {
+          if (change.type === 'removed') {
+            if (session.rows.delete(change.doc.id)) deletes.push(change.doc.id);
+          }
+        }
         for (const d of snap.docs) {
           const data = d.data();
           const updatedAt = typeof data.updatedAt === 'number' ? data.updatedAt : 0;
@@ -466,9 +505,12 @@ async function runBackfill(session: HistorySession): Promise<void> {
       const upserts: Expense[] = [];
       const deletes: string[] = [];
       let maxUpdated = session.meta.watermarkUpdatedAt;
+      let hasLegacy = session.meta.hasLegacyRowsWithoutUpdatedAt === true;
       for (const d of snap.docs) {
         const data = d.data();
-        const updatedAt = typeof data.updatedAt === 'number' ? data.updatedAt : 0;
+        const hasUpdatedAt = typeof data.updatedAt === 'number';
+        if (!hasUpdatedAt && data.deleted !== true) hasLegacy = true;
+        const updatedAt = hasUpdatedAt ? data.updatedAt : 0;
         if (updatedAt > maxUpdated) maxUpdated = updatedAt;
         if (data.deleted === true) {
           session.rows.delete(d.id);
@@ -489,6 +531,7 @@ async function runBackfill(session: HistorySession): Promise<void> {
         backfillAfterId: nextAfterId,
         backfillComplete: complete,
         watermarkUpdatedAt: maxUpdated,
+        hasLegacyRowsWithoutUpdatedAt: hasLegacy,
       };
       session.hasError = false;
       await persistence.savePage(session.uid, session.meta, upserts, deletes);
@@ -569,7 +612,11 @@ export const allTimeHistoryStore = {
     }
 
     return () => {
-      session?.subscribers.delete(cb);
+      if (!session) return;
+      session.subscribers.delete(cb);
+      if (session.subscribers.size === 0) {
+        detachListeners(session);
+      }
     };
   },
 
