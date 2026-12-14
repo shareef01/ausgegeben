@@ -280,29 +280,32 @@ export async function computeLegacyBackupFingerprint(backup: AusgegebenBackup): 
  * Computes a deterministic canonical SHA-256 fingerprint covering all fields of a backup.
  */
 export async function computeBackupFingerprint(backup: AusgegebenBackup): Promise<string> {
+  const codeUnitCompare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
   const canonicalExpenses = [...backup.expenses]
     .map((e) => `${e.id},${toMinorUnits(e.amount)},${e.dateMillis},${e.categoryId},${e.note},${e.transactionType}`)
-    .sort()
+    .sort(codeUnitCompare)
     .join(';');
   const canonicalCategories = [...backup.categories]
     .map((c) => `${c.id},${c.name},${c.iconName},${c.colorInt},${c.transactionType},${c.sortOrder}`)
-    .sort()
+    .sort(codeUnitCompare)
     .join(';');
   const monthlyBudgetVal = backup.preferences.monthlyBudget !== undefined && backup.preferences.monthlyBudget !== null
     ? String(toMinorUnits(backup.preferences.monthlyBudget))
     : 'null';
-  const canonicalPrefs = `${backup.preferences.currency},${monthlyBudgetVal},${backup.preferences.locale ?? ''},${backup.preferences.themeMode ?? ''},${backup.preferences.dailyReminder ?? false},${backup.preferences.reminderHour ?? 0},${backup.preferences.reminderMinute ?? 0},${backup.preferences.analyticsPeriod ?? ''}`;
+  const localeVal = backup.preferences.locale || 'en';
+  const themeModeVal = backup.preferences.themeMode || 'system';
+  const canonicalPrefs = `${backup.preferences.currency},${monthlyBudgetVal},${localeVal},${themeModeVal},${backup.preferences.dailyReminder ?? false},${backup.preferences.reminderHour ?? 0},${backup.preferences.reminderMinute ?? 0},${backup.preferences.analyticsPeriod ?? ''}`;
   const budgetPart = backup.schemaVersion >= 2 ? ':' + [...(backup.categoryBudgets ?? [])]
-    .sort((a, b) => a.categoryId.localeCompare(b.categoryId))
+    .sort((a, b) => codeUnitCompare(a.categoryId, b.categoryId))
     .map((b) => `${b.categoryId},${toMinorUnits(b.monthlyLimit)},${b.warningThresholdPercent}`)
     .join(';') : '';
   const recurringPart = backup.schemaVersion >= 3 && backup.recurring ? (() => {
     const templates = [...(backup.recurring.templates ?? [])]
-      .sort((a, b) => a.id.localeCompare(b.id))
+      .sort((a, b) => codeUnitCompare(a.id, b.id))
       .map((t) => `${t.id},${toMinorUnits(t.amount)},${t.categoryId},${t.note},${t.transactionType},${t.frequency},${t.interval},${t.startDate},${t.endDate ?? ''},${t.timeZone},${t.enabled},${t.nextIndex},${t.nextDate ?? ''},${t.createdAt},${t.updatedAt}`)
       .join(';');
     const receipts = [...(backup.recurring.receipts ?? [])]
-      .sort((a, b) => a.id.localeCompare(b.id))
+      .sort((a, b) => codeUnitCompare(a.id, b.id))
       .map((r) => `${r.id},${r.templateId},${r.scheduledDate},${r.expenseId},${r.createdAt}`)
       .join(';');
     return `:templates:${templates}:receipts:${receipts}`;

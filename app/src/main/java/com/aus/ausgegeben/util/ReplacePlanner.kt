@@ -193,7 +193,9 @@ object ReplacePlanner {
             .sorted()
             .joinToString(";")
         val budgetVal = backup.preferences.monthlyBudget?.let { CurrencyUtils.toMinorUnits(it).toString() } ?: "null"
-        val canonicalPrefs = "${backup.preferences.currency},$budgetVal,${backup.preferences.locale},${backup.preferences.themeMode},${backup.preferences.dailyReminder},${backup.preferences.reminderHour},${backup.preferences.reminderMinute},${backup.preferences.analyticsPeriod}"
+        val localeVal = backup.preferences.locale.ifEmpty { "en" }
+        val themeModeVal = backup.preferences.themeMode.ifEmpty { "system" }
+        val canonicalPrefs = "${backup.preferences.currency},$budgetVal,$localeVal,$themeModeVal,${backup.preferences.dailyReminder ?: false},${backup.preferences.reminderHour ?: 0},${backup.preferences.reminderMinute ?: 0},${backup.preferences.analyticsPeriod ?: ""}"
         val budgetPart = if (backup.schemaVersion >= 2) ":" + backup.categoryBudgets.sortedBy { it.categoryId }.joinToString(";") {
             "${it.categoryId},${CurrencyUtils.toMinorUnits(it.monthlyLimit)},${it.warningThresholdPercent}"
         } else ""
