@@ -1,0 +1,654 @@
+import {
+  collection,
+  doc,
+  documentId,
+  getDoc,
+  getDocFromServer,
+  getDocsFromServer,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  startAfter,
+  where,
+  type Firestore,
+  type Unsubscribe,
+} from 'firebase/firestore';
+import type { Expense } from '@/models/types';
+import { getFirebaseFirestore } from '@/services/firebase';
+import { useAuthStore } from '@/services/authStore';
+import {
+  EXPENSES_COLLECTION,
+  META_COLLECTION,
+  RESTORE_OPERATION_DOC,
+} from '@/repositories/firestorePaths';
+import { expenseRecoveryGeneration } from '@/services/restoreOperation';
+
+/**
+ * Bounded, resumable All-Time expense history store (PE-11).
+ *
+ * Replaces unbounded `onSnapshot(expenses)` listeners for All-Time views with:
+ * 1. A per-UID persistent local corpus (IndexedDB in browsers, memory fallback when unavailable).
+ * 2. A bounded, resumable `orderBy(documentId())` backfill (500 rows/page) checkpointed after
+ *    every page so interruptions or Spark quota windows never restart from row 0.
+ * 3. Live delta listeners for creates/edits (`updatedAt >= watermark`) and soft-deletes
+ *    (`deleted == true`), plus automatic invalidation when `meta/restoreOperation` advances to
+ *    a new terminal recovery generation (`COMPLETED` / `ROLLED_BACK`).
+ * 4. Warm session retention across `This Month` <-> `All Time` period switches so toggling
+ *    periods incurs zero Firestore reads.
+ */
+
+export const ALL_TIME_BACKFILL_PAGE_SIZE = 500;
+const DB_NAME = 'ausgegeben-all-time-history-v1';
+const DB_VERSION = 1;
+const META_STORE = 'meta';
+const EXPENSE_STORE = 'expenses';
+
+export interface HistoryMeta {
+  uid: string;
+  recoveryGeneration: string;
+  backfillAfterId: string | null;
+  backfillComplete: boolean;
+  watermarkUpdatedAt: number;
+  hasLegacyRowsWithoutUpdatedAt?: boolean;
+}
+
+export interface HistoryPersistence {
+  load(uid: string): Promise<{ meta: HistoryMeta | null; expenses: Expense[] }>;
+  savePage(
+    uid: string,
+    meta: HistoryMeta,
+    upserts: readonly Expense[],
+    deleteIds: readonly string[],
+  ): Promise<void>;
+  clear(uid: string): Promise<boolean>;
+}
+
+export interface AllTimeHistoryFaultHooks {
+  pageSize?: number;
+  beforeBackfillPage?: (afterId: string | null, pageIndex: number) => Promise<void> | void;
+  onBackfillPage?: (count: number) => void;
+}
+
+type Subscriber = (items: Expense[], error: boolean, incomplete: boolean) => void;
+
+interface ExpenseRecord {
+  key: string;
+  uid: string;
+  expense: Expense;
+}
+
+function stripRuntimeFields(expense: Expense): Expense {
+  const { hasPendingWrites, ...persisted } = expense;
+  void hasPendingWrites;
+  return persisted;
+}
+
+function sortExpensesDesc(items: Iterable<Expense>): Expense[] {
+  return Array.from(items).sort((a, b) => {
+    if (b.dateMillis !== a.dateMillis) return b.dateMillis - a.dateMillis;
+    return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
+  });
+}
+
+function openHistoryDb(): Promise<IDBDatabase> {
+  if (typeof indexedDB === 'undefined') {
+    return Promise.reject(new Error('IndexedDB unavailable'));
+  }
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME, DB_VERSION);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(META_STORE)) {
+        db.createObjectStore(META_STORE, { keyPath: 'uid' });
+      }
+      if (!db.objectStoreNames.contains(EXPENSE_STORE)) {
+        const store = db.createObjectStore(EXPENSE_STORE, { keyPath: 'key' });
+        store.createIndex('byUid', 'uid', { unique: false });
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error ?? new Error('Could not open history store'));
+    request.onblocked = () => reject(new Error('History store open blocked'));
+  });
+}
+
+function txDone(tx: IDBTransaction): Promise<void> {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error ?? new Error('History transaction failed'));
+    tx.onabort = () => reject(tx.error ?? new Error('History transaction aborted'));
+  });
+}
+
+function reqResult<T>(req: IDBRequest<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error ?? new Error('History request failed'));
+  });
+}
+
+export function createIndexedDbHistoryPersistence(): HistoryPersistence {
+  let dbPromise: Promise<IDBDatabase> | null = null;
+  const getDb = () => {
+    if (!dbPromise) {
+      dbPromise = openHistoryDb();
+      dbPromise.catch(() => { dbPromise = null; });
+    }
+    return dbPromise;
+  };
+
+  return {
+    async load(uid) {
+      try {
+        const db = await getDb();
+        const tx = db.transaction([META_STORE, EXPENSE_STORE], 'readonly');
+        const meta = (await reqResult(tx.objectStore(META_STORE).get(uid))) as HistoryMeta | undefined;
+        const records = (await reqResult(
+          tx.objectStore(EXPENSE_STORE).index('byUid').getAll(uid),
+        )) as ExpenseRecord[];
+        await txDone(tx);
+        return {
+          meta: meta ?? null,
+          expenses: records.map(r => r.expense),
+        };
+      } catch {
+        return { meta: null, expenses: [] };
+      }
+    },
+
+    async savePage(uid, meta, upserts, deleteIds) {
+      try {
+        const db = await getDb();
+        const tx = db.transaction([META_STORE, EXPENSE_STORE], 'readwrite');
+        tx.objectStore(META_STORE).put(meta);
+        const store = tx.objectStore(EXPENSE_STORE);
+        for (const expense of upserts) {
+          store.put({ key: `${uid}:${expense.id}`, uid, expense: stripRuntimeFields(expense) } satisfies ExpenseRecord);
+        }
+        for (const id of deleteIds) {
+          store.delete(`${uid}:${id}`);
+        }
+        await txDone(tx);
+      } catch {
+        // Non-fatal: in-memory corpus remains authoritative for this session.
+      }
+    },
+
+    async clear(uid) {
+      if (typeof indexedDB === 'undefined') return true;
+      try {
+        const db = await getDb();
+        const tx = db.transaction([META_STORE, EXPENSE_STORE], 'readwrite');
+        tx.objectStore(META_STORE).delete(uid);
+        const index = tx.objectStore(EXPENSE_STORE).index('byUid');
+        const keys = await reqResult(index.getAllKeys(uid));
+        const store = tx.objectStore(EXPENSE_STORE);
+        for (const key of keys) {
+          store.delete(key);
+        }
+        await txDone(tx);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  };
+}
+
+export function createMemoryHistoryPersistence(): HistoryPersistence {
+  const metas = new Map<string, HistoryMeta>();
+  const rowsByUid = new Map<string, Map<string, Expense>>();
+  return {
+    async load(uid) {
+      const meta = metas.get(uid) ?? null;
+      const rows = rowsByUid.get(uid);
+      return {
+        meta: meta ? { ...meta } : null,
+        expenses: rows ? Array.from(rows.values()).map(e => ({ ...e })) : [],
+      };
+    },
+    async savePage(uid, meta, upserts, deleteIds) {
+      metas.set(uid, { ...meta });
+      let rows = rowsByUid.get(uid);
+      if (!rows) {
+        rows = new Map();
+        rowsByUid.set(uid, rows);
+      }
+      for (const e of upserts) rows.set(e.id, stripRuntimeFields({ ...e }));
+      for (const id of deleteIds) rows.delete(id);
+    },
+    async clear(uid) {
+      metas.delete(uid);
+      rowsByUid.delete(uid);
+      return true;
+    },
+  };
+}
+
+let persistence: HistoryPersistence = createIndexedDbHistoryPersistence();
+
+export function setHistoryPersistenceForTests(custom?: HistoryPersistence): void {
+  persistence = custom ?? createIndexedDbHistoryPersistence();
+}
+
+interface HistorySession {
+  uid: string;
+  db: Firestore;
+  rows: Map<string, Expense>;
+  meta: HistoryMeta;
+  subscribers: Set<Subscriber>;
+  hydratedFromStore: boolean;
+  backfillRunning: boolean;
+  hasError: boolean;
+  deltaFromCache: boolean;
+  disposed: boolean;
+  unsubDelta: Unsubscribe | null;
+  unsubDeleted: Unsubscribe | null;
+  unsubRecovery: Unsubscribe | null;
+  deltaWatermark: number | null;
+  faultHooks?: AllTimeHistoryFaultHooks;
+}
+
+const sessions = new Map<string, HistorySession>();
+
+function emit(session: HistorySession): void {
+  if (session.disposed || session.subscribers.size === 0) return;
+  const sorted = sortExpensesDesc(session.rows.values());
+  const incomplete = !session.meta.backfillComplete || session.deltaFromCache;
+  for (const cb of session.subscribers) {
+    cb(sorted, session.hasError, incomplete);
+  }
+}
+
+function detachListeners(session: HistorySession): void {
+  session.unsubDelta?.();
+  session.unsubDeleted?.();
+  session.unsubRecovery?.();
+  session.unsubDelta = null;
+  session.unsubDeleted = null;
+  session.unsubRecovery = null;
+  session.deltaWatermark = null;
+}
+
+function disposeSession(uid: string): void {
+  const session = sessions.get(uid);
+  if (!session) return;
+  session.disposed = true;
+  detachListeners(session);
+  session.subscribers.clear();
+  session.rows.clear();
+  sessions.delete(uid);
+}
+
+async function readCurrentGeneration(db: Firestore, uid: string): Promise<string> {
+  const ref = doc(db, 'users', uid, META_COLLECTION, RESTORE_OPERATION_DOC);
+  try {
+    const snap = await getDocFromServer(ref);
+    return expenseRecoveryGeneration(snap.exists() ? snap.data() : undefined);
+  } catch {
+    try {
+      const snap = await getDoc(ref);
+      return expenseRecoveryGeneration(snap.exists() ? snap.data() : undefined);
+    } catch {
+      return '';
+    }
+  }
+}
+
+function attachDeltaListeners(session: HistorySession): void {
+  if (session.disposed) return;
+  const expCol = collection(session.db, 'users', session.uid, EXPENSES_COLLECTION);
+
+  if (session.meta.hasLegacyRowsWithoutUpdatedAt) {
+    if (!session.unsubDelta) {
+      const legacyQuery = query(expCol, orderBy('dateMillis', 'desc'));
+      session.unsubDelta = onSnapshot(
+        legacyQuery,
+        { includeMetadataChanges: true },
+        snap => {
+          if (session.disposed) return;
+          session.deltaFromCache = snap.metadata.fromCache;
+          session.hasError = false;
+          session.rows.clear();
+          const upserts: Expense[] = [];
+          for (const d of snap.docs) {
+            const data = d.data();
+            if (data.deleted === true) continue;
+            const expense: Expense = {
+              ...(data as Expense),
+              id: d.id,
+              ...(d.metadata.hasPendingWrites ? { hasPendingWrites: true } : {}),
+            };
+            session.rows.set(d.id, expense);
+            if (!d.metadata.hasPendingWrites) upserts.push(expense);
+          }
+          emit(session);
+        },
+        () => {
+          if (session.disposed) return;
+          session.hasError = true;
+          session.deltaFromCache = true;
+          emit(session);
+        },
+      );
+    }
+  } else if (session.deltaWatermark !== session.meta.watermarkUpdatedAt || !session.unsubDelta) {
+    session.unsubDelta?.();
+    session.deltaWatermark = session.meta.watermarkUpdatedAt;
+    const deltaQuery = query(
+      expCol,
+      where('updatedAt', '>=', session.meta.watermarkUpdatedAt),
+      orderBy('updatedAt', 'asc'),
+    );
+    session.unsubDelta = onSnapshot(
+      deltaQuery,
+      { includeMetadataChanges: true },
+      snap => {
+        if (session.disposed) return;
+        session.deltaFromCache = snap.metadata.fromCache;
+        session.hasError = false;
+        const upserts: Expense[] = [];
+        const deletes: string[] = [];
+        let maxUpdated = session.meta.watermarkUpdatedAt;
+        for (const change of snap.docChanges()) {
+          if (change.type === 'removed') {
+            if (session.rows.delete(change.doc.id)) deletes.push(change.doc.id);
+          }
+        }
+        for (const d of snap.docs) {
+          const data = d.data();
+          const updatedAt = typeof data.updatedAt === 'number' ? data.updatedAt : 0;
+          if (!d.metadata.hasPendingWrites && updatedAt > maxUpdated) {
+            maxUpdated = updatedAt;
+          }
+          if (data.deleted === true) {
+            if (session.rows.delete(d.id)) deletes.push(d.id);
+          } else {
+            const expense: Expense = {
+              ...(data as Expense),
+              id: d.id,
+              ...(d.metadata.hasPendingWrites ? { hasPendingWrites: true } : {}),
+            };
+            session.rows.set(d.id, expense);
+            if (!d.metadata.hasPendingWrites) upserts.push(expense);
+          }
+        }
+        if (maxUpdated > session.meta.watermarkUpdatedAt) {
+          session.meta = { ...session.meta, watermarkUpdatedAt: maxUpdated };
+        }
+        if (upserts.length > 0 || deletes.length > 0) {
+          void persistence.savePage(session.uid, session.meta, upserts, deletes);
+        }
+        emit(session);
+      },
+      () => {
+        if (session.disposed) return;
+        session.hasError = true;
+        session.deltaFromCache = true;
+        emit(session);
+      },
+    );
+  }
+
+  if (!session.unsubDeleted) {
+    const deletedQuery = query(expCol, where('deleted', '==', true));
+    session.unsubDeleted = onSnapshot(
+      deletedQuery,
+      { includeMetadataChanges: true },
+      snap => {
+        if (session.disposed) return;
+        const removed: string[] = [];
+        for (const d of snap.docs) {
+          if (session.rows.delete(d.id)) removed.push(d.id);
+        }
+        if (removed.length > 0) {
+          void persistence.savePage(session.uid, session.meta, [], removed);
+          emit(session);
+        }
+      },
+      () => {
+        // Non-fatal: delta listener tracks overall error state.
+      },
+    );
+  }
+
+  if (!session.unsubRecovery) {
+    const restoreRef = doc(session.db, 'users', session.uid, META_COLLECTION, RESTORE_OPERATION_DOC);
+    session.unsubRecovery = onSnapshot(
+      restoreRef,
+      snap => {
+        if (session.disposed) return;
+        const data = snap.exists() ? snap.data() : undefined;
+        const phase = data?.phase;
+        if (phase !== 'COMPLETED' && phase !== 'ROLLED_BACK') return;
+        const nextGen = expenseRecoveryGeneration(data);
+        if (nextGen !== session.meta.recoveryGeneration) {
+          void invalidateAndRescan(session, nextGen);
+        }
+      },
+      () => {
+        // Ignore recovery listener errors while offline.
+      },
+    );
+  }
+}
+
+async function invalidateAndRescan(session: HistorySession, nextGeneration: string): Promise<void> {
+  if (session.disposed) return;
+  session.rows.clear();
+  session.meta = {
+    uid: session.uid,
+    recoveryGeneration: nextGeneration,
+    backfillAfterId: null,
+    backfillComplete: false,
+    watermarkUpdatedAt: 0,
+  };
+  await persistence.clear(session.uid);
+  await persistence.savePage(session.uid, session.meta, [], []);
+  emit(session);
+  if (session.subscribers.size > 0) {
+    void runBackfill(session);
+  }
+}
+
+async function runBackfill(session: HistorySession): Promise<void> {
+  if (session.disposed || session.backfillRunning) return;
+  session.backfillRunning = true;
+  try {
+    if (!session.hydratedFromStore) {
+      const loaded = await persistence.load(session.uid);
+      if (session.disposed) return;
+      if (loaded.meta) {
+        session.meta = loaded.meta;
+        for (const expense of loaded.expenses) {
+          session.rows.set(expense.id, expense);
+        }
+      }
+      session.hydratedFromStore = true;
+      emit(session);
+    }
+
+    const currentGen = await readCurrentGeneration(session.db, session.uid);
+    if (session.disposed) return;
+    if (currentGen !== session.meta.recoveryGeneration) {
+      session.rows.clear();
+      session.meta = {
+        uid: session.uid,
+        recoveryGeneration: currentGen,
+        backfillAfterId: null,
+        backfillComplete: false,
+        watermarkUpdatedAt: 0,
+      };
+      await persistence.clear(session.uid);
+      await persistence.savePage(session.uid, session.meta, [], []);
+      emit(session);
+    }
+
+    const expCol = collection(session.db, 'users', session.uid, EXPENSES_COLLECTION);
+    const pageSize = session.faultHooks?.pageSize ?? ALL_TIME_BACKFILL_PAGE_SIZE;
+    let pageIndex = 0;
+
+    while (!session.meta.backfillComplete && !session.disposed) {
+      if (useAuthStore.getState().user?.uid !== session.uid) return;
+      await session.faultHooks?.beforeBackfillPage?.(session.meta.backfillAfterId, pageIndex);
+      const pageQuery = query(
+        expCol,
+        orderBy(documentId()),
+        ...(session.meta.backfillAfterId ? [startAfter(session.meta.backfillAfterId)] : []),
+        limit(pageSize),
+      );
+      const snap = await getDocsFromServer(pageQuery);
+      if (session.disposed) return;
+      session.faultHooks?.onBackfillPage?.(snap.docs.length);
+
+      const upserts: Expense[] = [];
+      const deletes: string[] = [];
+      let maxUpdated = session.meta.watermarkUpdatedAt;
+      let hasLegacy = session.meta.hasLegacyRowsWithoutUpdatedAt === true;
+      for (const d of snap.docs) {
+        const data = d.data();
+        const hasUpdatedAt = typeof data.updatedAt === 'number';
+        if (!hasUpdatedAt && data.deleted !== true) hasLegacy = true;
+        const updatedAt = hasUpdatedAt ? data.updatedAt : 0;
+        if (updatedAt > maxUpdated) maxUpdated = updatedAt;
+        if (data.deleted === true) {
+          session.rows.delete(d.id);
+          deletes.push(d.id);
+        } else {
+          const expense: Expense = { ...(data as Expense), id: d.id };
+          session.rows.set(d.id, expense);
+          upserts.push(expense);
+        }
+      }
+
+      const complete = snap.docs.length < pageSize;
+      const nextAfterId = complete
+        ? session.meta.backfillAfterId
+        : snap.docs[snap.docs.length - 1].id;
+      session.meta = {
+        ...session.meta,
+        backfillAfterId: nextAfterId,
+        backfillComplete: complete,
+        watermarkUpdatedAt: maxUpdated,
+        hasLegacyRowsWithoutUpdatedAt: hasLegacy,
+      };
+      session.hasError = false;
+      await persistence.savePage(session.uid, session.meta, upserts, deletes);
+      emit(session);
+      pageIndex += 1;
+    }
+
+    if (!session.disposed && session.meta.backfillComplete) {
+      attachDeltaListeners(session);
+    }
+  } catch {
+    if (session.disposed) return;
+    session.hasError = true;
+    emit(session);
+  } finally {
+    session.backfillRunning = false;
+  }
+}
+
+export const allTimeHistoryStore = {
+  /**
+   * Subscribe to the complete All-Time expense corpus for `uid`.
+   * Keeps the hydrated corpus warm across period switches (`This Month` <-> `All Time`).
+   */
+  subscribe(
+    uid: string,
+    cb: Subscriber,
+    faultHooks?: AllTimeHistoryFaultHooks,
+  ): Unsubscribe {
+    const db = getFirebaseFirestore();
+    if (!db || !uid) {
+      cb([], !db, true);
+      return () => {};
+    }
+    // Dispose any stale session belonging to a different account.
+    for (const existingUid of Array.from(sessions.keys())) {
+      if (existingUid !== uid) disposeSession(existingUid);
+    }
+    let session = sessions.get(uid);
+    if (!session || session.db !== db) {
+      if (session) disposeSession(uid);
+      session = {
+        uid,
+        db,
+        rows: new Map(),
+        meta: {
+          uid,
+          recoveryGeneration: '',
+          backfillAfterId: null,
+          backfillComplete: false,
+          watermarkUpdatedAt: 0,
+        },
+        subscribers: new Set(),
+        hydratedFromStore: false,
+        backfillRunning: false,
+        hasError: false,
+        deltaFromCache: false,
+        disposed: false,
+        unsubDelta: null,
+        unsubDeleted: null,
+        unsubRecovery: null,
+        deltaWatermark: null,
+        faultHooks,
+      };
+      sessions.set(uid, session);
+    } else if (faultHooks) {
+      session.faultHooks = faultHooks;
+    }
+
+    session.subscribers.add(cb);
+
+    if (session.hydratedFromStore && session.meta.backfillComplete) {
+      // Zero Firestore reads on warm period switch.
+      cb(sortExpensesDesc(session.rows.values()), session.hasError, session.deltaFromCache);
+      attachDeltaListeners(session);
+    } else {
+      void runBackfill(session);
+    }
+
+    return () => {
+      if (!session) return;
+      session.subscribers.delete(cb);
+      if (session.subscribers.size === 0) {
+        detachListeners(session);
+      }
+    };
+  },
+
+  /** Returns the complete untruncated corpus if already hydrated for `uid`, else null. */
+  getCompleteCorpus(uid: string): Expense[] | null {
+    const session = sessions.get(uid);
+    if (!session || session.disposed || !session.meta.backfillComplete) return null;
+    return sortExpensesDesc(session.rows.values());
+  },
+
+  /** Forces a fresh bounded rescan for `uid` (manual recovery / refresh action). */
+  async refresh(uid: string): Promise<void> {
+    const session = sessions.get(uid);
+    if (!session || session.disposed) return;
+    const gen = await readCurrentGeneration(session.db, uid);
+    await invalidateAndRescan(session, gen);
+  },
+
+  /** Clears all in-memory and persisted All-Time history for `uid`. */
+  async clear(uid: string): Promise<boolean> {
+    disposeSession(uid);
+    return persistence.clear(uid);
+  },
+
+  /** Test-only: detach active in-memory sessions without wiping persistence (simulates reload). */
+  resetInMemoryForTests(): void {
+    for (const uid of Array.from(sessions.keys())) {
+      disposeSession(uid);
+    }
+  },
+};
+
+export async function clearAllTimeHistory(uid: string): Promise<boolean> {
+  return allTimeHistoryStore.clear(uid);
+}

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Category, Expense, RecordListPeriod, RecordUiState, TransactionTypeFilter, TransactionSortOrder } from '@/models/types';
 import { expenseRepository, EmailNotVerifiedError } from '@/repositories/expenseRepository';
+import { allTimeHistoryStore } from '@/services/allTimeHistoryStore';
 import { usePreferencesStore } from '@/services/preferencesStore';
 import { useToastStore } from '@/services/toastStore';
 import { getLocale, useTranslation, type Locale } from '@/i18n';
@@ -305,7 +306,12 @@ export function useRecordViewModel() {
     }
   }, [userId]);
 
-  const reload = useCallback(async () => { setReloadEpoch(v => v + 1); }, []);
+  const reload = useCallback(async () => {
+    if (userId && listPeriod === 'all_time') {
+      await allTimeHistoryStore.refresh(userId);
+    }
+    setReloadEpoch(v => v + 1);
+  }, [userId, listPeriod]);
 
   const summaryExpenses = useMemo(
     () => periodExpenses.filter((e) => !softDeletedIds.has(e.id)),
