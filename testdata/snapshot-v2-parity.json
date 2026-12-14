@@ -1,0 +1,2076 @@
+{
+  "format": "ausgegeben-snapshot-v2-parity",
+  "version": 1,
+  "canonicalVectors": [
+    {
+      "name": "unsorted keys and primitives",
+      "input": {
+        "z": true,
+        "a": null,
+        "m": 12.5,
+        "n": 100,
+        "neg": -1
+      },
+      "canonical": "{\"a\":null,\"m\":12.5,\"n\":100,\"neg\":-1,\"z\":true}",
+      "sha256": "39bb9c821f0a99e559ae93c6b176a8add2247276dd5602ddfc704ff28e6d099e"
+    },
+    {
+      "name": "utf8 cjk emoji and escapes",
+      "input": [
+        {
+          "text": "界 🍎 \"q\" \\ \n\t\u0007"
+        }
+      ],
+      "canonical": "[{\"text\":\"界 🍎 \\\"q\\\" \\\\ \\n\\t\\u0007\"}]",
+      "sha256": "353a266d701e0a3425e421cd34b46b6ebfc705dac90e6719f1cfea43c5d982b3"
+    },
+    {
+      "name": "empty array",
+      "input": [],
+      "canonical": "[]",
+      "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+    }
+  ],
+  "cases": [
+    {
+      "name": "valid multi-chunk v2 snapshot",
+      "expect": "accept",
+      "meta": {
+        "snapshotFormatVersion": 2,
+        "operationId": "op-v2-parity-001",
+        "preferences": {
+          "currency": "EUR",
+          "locale": "de",
+          "themeMode": "system",
+          "onboardingComplete": true,
+          "dailyReminder": false,
+          "reminderHour": 19,
+          "reminderMinute": 0,
+          "analyticsPeriod": "this_month",
+          "monthlyBudget": 2000,
+          "updatedAt": 1700000000000
+        },
+        "sections": {
+          "categories": {
+            "totalRows": 2,
+            "chunks": [
+              {
+                "docId": "cat_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "0fe2f7209827a9184ca37f9b39b7f95f8a019980f73ff0e7d92575bb642d14ec"
+              },
+              {
+                "docId": "cat_chunk_1",
+                "chunkIndex": 1,
+                "rowCount": 1,
+                "sha256": "a556675928fa16a60d97e355eab05f19ae3dcb3c98aecf4e2fdfba12013a005b"
+              }
+            ]
+          },
+          "categoryBudgets": {
+            "totalRows": 1,
+            "chunks": [
+              {
+                "docId": "budget_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "8d1610cca8cb0d712c6500e0512f4b3e217b7b56c91ad4bc1b8742d02e74c725"
+              }
+            ]
+          },
+          "recurringTemplates": {
+            "totalRows": 1,
+            "chunks": [
+              {
+                "docId": "template_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "75765206b29934505e0b539dd52f0445033e83dabf16ca62150a116e89284ecf"
+              }
+            ]
+          },
+          "expenses": {
+            "totalRows": 2,
+            "chunks": [
+              {
+                "docId": "chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "fbe892532614faac92ab9703465587c79a8aa6a1f7560145cc288a35fb357949"
+              },
+              {
+                "docId": "chunk_1",
+                "chunkIndex": 1,
+                "rowCount": 1,
+                "sha256": "918a309a04eb414a345b6610a6821f36a8af20fe7e264f03676e117a6b39bfe3"
+              }
+            ]
+          },
+          "recurringReceipts": {
+            "totalRows": 1,
+            "chunks": [
+              {
+                "docId": "receipt_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "50241166d56074f52e663dfefe9225dedde95b2a168acdc94ef25cff4e184cee"
+              }
+            ]
+          }
+        }
+      },
+      "chunks": {
+        "cat_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 2,
+          "categories": [
+            {
+              "id": "cat-food",
+              "name": "Lebensmittel 🍎",
+              "iconName": "restaurant",
+              "colorInt": -16776961,
+              "transactionType": "expense",
+              "sortOrder": 0
+            }
+          ]
+        },
+        "cat_chunk_1": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 1,
+          "chunkCount": 2,
+          "categories": [
+            {
+              "id": "cat-rent",
+              "name": "家賃",
+              "iconName": "home",
+              "colorInt": -65536,
+              "transactionType": "expense",
+              "sortOrder": 1
+            }
+          ]
+        },
+        "budget_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 1,
+          "categoryBudgets": [
+            {
+              "categoryId": "cat-food",
+              "monthlyLimit": 450.5,
+              "warningThresholdPercent": 80,
+              "updatedAt": 1700000000000
+            }
+          ]
+        },
+        "template_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 1,
+          "recurringTemplates": [
+            {
+              "id": "11111111-1111-4111-8111-111111111111",
+              "amount": 1200,
+              "categoryId": "cat-rent",
+              "note": "Miete\nMonat",
+              "transactionType": "expense",
+              "frequency": "monthly",
+              "interval": 1,
+              "startDate": "2026-01-01",
+              "endDate": null,
+              "timeZone": "Europe/Berlin",
+              "enabled": true,
+              "nextIndex": 1,
+              "nextDate": "2026-02-01",
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000000000
+            }
+          ]
+        },
+        "chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 2,
+          "expenses": [
+            {
+              "id": "exp-1",
+              "amount": 12.5,
+              "dateMillis": 1700000000000,
+              "categoryId": "cat-food",
+              "note": "Kaffee \"bar\" \\ 日本語",
+              "transactionType": "expense",
+              "updatedAt": 1700000000000
+            }
+          ]
+        },
+        "chunk_1": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 1,
+          "chunkCount": 2,
+          "expenses": [
+            {
+              "id": "exp-2",
+              "amount": 0,
+              "dateMillis": 1700000001000,
+              "categoryId": "cat-rent",
+              "note": "",
+              "transactionType": "expense",
+              "updatedAt": 1700000001000
+            }
+          ]
+        },
+        "receipt_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 1,
+          "recurringReceipts": [
+            {
+              "id": "11111111-1111-4111-8111-111111111111_2026-01-01",
+              "templateId": "11111111-1111-4111-8111-111111111111",
+              "scheduledDate": "2026-01-01",
+              "expenseId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "createdAt": 1700000000000
+            }
+          ]
+        }
+      },
+      "counts": {
+        "categories": 2,
+        "categoryBudgets": 1,
+        "recurringTemplates": 1,
+        "expenses": 2,
+        "recurringReceipts": 1
+      }
+    },
+    {
+      "name": "rejects unsupported snapshotFormatVersion",
+      "expect": "reject",
+      "path": "meta.snapshotFormatVersion",
+      "meta": {
+        "snapshotFormatVersion": 3,
+        "operationId": "op-v2-parity-001",
+        "preferences": {
+          "currency": "EUR",
+          "locale": "de",
+          "themeMode": "system",
+          "onboardingComplete": true,
+          "dailyReminder": false,
+          "reminderHour": 19,
+          "reminderMinute": 0,
+          "analyticsPeriod": "this_month",
+          "monthlyBudget": 2000,
+          "updatedAt": 1700000000000
+        },
+        "sections": {
+          "categories": {
+            "totalRows": 2,
+            "chunks": [
+              {
+                "docId": "cat_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "0fe2f7209827a9184ca37f9b39b7f95f8a019980f73ff0e7d92575bb642d14ec"
+              },
+              {
+                "docId": "cat_chunk_1",
+                "chunkIndex": 1,
+                "rowCount": 1,
+                "sha256": "a556675928fa16a60d97e355eab05f19ae3dcb3c98aecf4e2fdfba12013a005b"
+              }
+            ]
+          },
+          "categoryBudgets": {
+            "totalRows": 1,
+            "chunks": [
+              {
+                "docId": "budget_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "8d1610cca8cb0d712c6500e0512f4b3e217b7b56c91ad4bc1b8742d02e74c725"
+              }
+            ]
+          },
+          "recurringTemplates": {
+            "totalRows": 1,
+            "chunks": [
+              {
+                "docId": "template_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "75765206b29934505e0b539dd52f0445033e83dabf16ca62150a116e89284ecf"
+              }
+            ]
+          },
+          "expenses": {
+            "totalRows": 2,
+            "chunks": [
+              {
+                "docId": "chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "fbe892532614faac92ab9703465587c79a8aa6a1f7560145cc288a35fb357949"
+              },
+              {
+                "docId": "chunk_1",
+                "chunkIndex": 1,
+                "rowCount": 1,
+                "sha256": "918a309a04eb414a345b6610a6821f36a8af20fe7e264f03676e117a6b39bfe3"
+              }
+            ]
+          },
+          "recurringReceipts": {
+            "totalRows": 1,
+            "chunks": [
+              {
+                "docId": "receipt_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "50241166d56074f52e663dfefe9225dedde95b2a168acdc94ef25cff4e184cee"
+              }
+            ]
+          }
+        }
+      },
+      "chunks": {
+        "cat_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 2,
+          "categories": [
+            {
+              "id": "cat-food",
+              "name": "Lebensmittel 🍎",
+              "iconName": "restaurant",
+              "colorInt": -16776961,
+              "transactionType": "expense",
+              "sortOrder": 0
+            }
+          ]
+        },
+        "cat_chunk_1": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 1,
+          "chunkCount": 2,
+          "categories": [
+            {
+              "id": "cat-rent",
+              "name": "家賃",
+              "iconName": "home",
+              "colorInt": -65536,
+              "transactionType": "expense",
+              "sortOrder": 1
+            }
+          ]
+        },
+        "budget_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 1,
+          "categoryBudgets": [
+            {
+              "categoryId": "cat-food",
+              "monthlyLimit": 450.5,
+              "warningThresholdPercent": 80,
+              "updatedAt": 1700000000000
+            }
+          ]
+        },
+        "template_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 1,
+          "recurringTemplates": [
+            {
+              "id": "11111111-1111-4111-8111-111111111111",
+              "amount": 1200,
+              "categoryId": "cat-rent",
+              "note": "Miete\nMonat",
+              "transactionType": "expense",
+              "frequency": "monthly",
+              "interval": 1,
+              "startDate": "2026-01-01",
+              "endDate": null,
+              "timeZone": "Europe/Berlin",
+              "enabled": true,
+              "nextIndex": 1,
+              "nextDate": "2026-02-01",
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000000000
+            }
+          ]
+        },
+        "chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 2,
+          "expenses": [
+            {
+              "id": "exp-1",
+              "amount": 12.5,
+              "dateMillis": 1700000000000,
+              "categoryId": "cat-food",
+              "note": "Kaffee \"bar\" \\ 日本語",
+              "transactionType": "expense",
+              "updatedAt": 1700000000000
+            }
+          ]
+        },
+        "chunk_1": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 1,
+          "chunkCount": 2,
+          "expenses": [
+            {
+              "id": "exp-2",
+              "amount": 0,
+              "dateMillis": 1700000001000,
+              "categoryId": "cat-rent",
+              "note": "",
+              "transactionType": "expense",
+              "updatedAt": 1700000001000
+            }
+          ]
+        },
+        "receipt_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 1,
+          "recurringReceipts": [
+            {
+              "id": "11111111-1111-4111-8111-111111111111_2026-01-01",
+              "templateId": "11111111-1111-4111-8111-111111111111",
+              "scheduledDate": "2026-01-01",
+              "expenseId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "createdAt": 1700000000000
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "rejects non-contiguous chunkIndex",
+      "expect": "reject",
+      "path": "meta.sections.expenses.chunks[1].chunkIndex",
+      "meta": {
+        "snapshotFormatVersion": 2,
+        "operationId": "op-v2-parity-001",
+        "preferences": {
+          "currency": "EUR",
+          "locale": "de",
+          "themeMode": "system",
+          "onboardingComplete": true,
+          "dailyReminder": false,
+          "reminderHour": 19,
+          "reminderMinute": 0,
+          "analyticsPeriod": "this_month",
+          "monthlyBudget": 2000,
+          "updatedAt": 1700000000000
+        },
+        "sections": {
+          "categories": {
+            "totalRows": 2,
+            "chunks": [
+              {
+                "docId": "cat_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "0fe2f7209827a9184ca37f9b39b7f95f8a019980f73ff0e7d92575bb642d14ec"
+              },
+              {
+                "docId": "cat_chunk_1",
+                "chunkIndex": 1,
+                "rowCount": 1,
+                "sha256": "a556675928fa16a60d97e355eab05f19ae3dcb3c98aecf4e2fdfba12013a005b"
+              }
+            ]
+          },
+          "categoryBudgets": {
+            "totalRows": 1,
+            "chunks": [
+              {
+                "docId": "budget_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "8d1610cca8cb0d712c6500e0512f4b3e217b7b56c91ad4bc1b8742d02e74c725"
+              }
+            ]
+          },
+          "recurringTemplates": {
+            "totalRows": 1,
+            "chunks": [
+              {
+                "docId": "template_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "75765206b29934505e0b539dd52f0445033e83dabf16ca62150a116e89284ecf"
+              }
+            ]
+          },
+          "expenses": {
+            "totalRows": 2,
+            "chunks": [
+              {
+                "docId": "chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "fbe892532614faac92ab9703465587c79a8aa6a1f7560145cc288a35fb357949"
+              },
+              {
+                "docId": "chunk_1",
+                "chunkIndex": 2,
+                "rowCount": 1,
+                "sha256": "918a309a04eb414a345b6610a6821f36a8af20fe7e264f03676e117a6b39bfe3"
+              }
+            ]
+          },
+          "recurringReceipts": {
+            "totalRows": 1,
+            "chunks": [
+              {
+                "docId": "receipt_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "50241166d56074f52e663dfefe9225dedde95b2a168acdc94ef25cff4e184cee"
+              }
+            ]
+          }
+        }
+      },
+      "chunks": {
+        "cat_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 2,
+          "categories": [
+            {
+              "id": "cat-food",
+              "name": "Lebensmittel 🍎",
+              "iconName": "restaurant",
+              "colorInt": -16776961,
+              "transactionType": "expense",
+              "sortOrder": 0
+            }
+          ]
+        },
+        "cat_chunk_1": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 1,
+          "chunkCount": 2,
+          "categories": [
+            {
+              "id": "cat-rent",
+              "name": "家賃",
+              "iconName": "home",
+              "colorInt": -65536,
+              "transactionType": "expense",
+              "sortOrder": 1
+            }
+          ]
+        },
+        "budget_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 1,
+          "categoryBudgets": [
+            {
+              "categoryId": "cat-food",
+              "monthlyLimit": 450.5,
+              "warningThresholdPercent": 80,
+              "updatedAt": 1700000000000
+            }
+          ]
+        },
+        "template_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 1,
+          "recurringTemplates": [
+            {
+              "id": "11111111-1111-4111-8111-111111111111",
+              "amount": 1200,
+              "categoryId": "cat-rent",
+              "note": "Miete\nMonat",
+              "transactionType": "expense",
+              "frequency": "monthly",
+              "interval": 1,
+              "startDate": "2026-01-01",
+              "endDate": null,
+              "timeZone": "Europe/Berlin",
+              "enabled": true,
+              "nextIndex": 1,
+              "nextDate": "2026-02-01",
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000000000
+            }
+          ]
+        },
+        "chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 2,
+          "expenses": [
+            {
+              "id": "exp-1",
+              "amount": 12.5,
+              "dateMillis": 1700000000000,
+              "categoryId": "cat-food",
+              "note": "Kaffee \"bar\" \\ 日本語",
+              "transactionType": "expense",
+              "updatedAt": 1700000000000
+            }
+          ]
+        },
+        "chunk_1": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 1,
+          "chunkCount": 2,
+          "expenses": [
+            {
+              "id": "exp-2",
+              "amount": 0,
+              "dateMillis": 1700000001000,
+              "categoryId": "cat-rent",
+              "note": "",
+              "transactionType": "expense",
+              "updatedAt": 1700000001000
+            }
+          ]
+        },
+        "receipt_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 1,
+          "recurringReceipts": [
+            {
+              "id": "11111111-1111-4111-8111-111111111111_2026-01-01",
+              "templateId": "11111111-1111-4111-8111-111111111111",
+              "scheduledDate": "2026-01-01",
+              "expenseId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "createdAt": 1700000000000
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "rejects section totalRows mismatch",
+      "expect": "reject",
+      "path": "meta.sections.expenses.totalRows",
+      "meta": {
+        "snapshotFormatVersion": 2,
+        "operationId": "op-v2-parity-001",
+        "preferences": {
+          "currency": "EUR",
+          "locale": "de",
+          "themeMode": "system",
+          "onboardingComplete": true,
+          "dailyReminder": false,
+          "reminderHour": 19,
+          "reminderMinute": 0,
+          "analyticsPeriod": "this_month",
+          "monthlyBudget": 2000,
+          "updatedAt": 1700000000000
+        },
+        "sections": {
+          "categories": {
+            "totalRows": 2,
+            "chunks": [
+              {
+                "docId": "cat_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "0fe2f7209827a9184ca37f9b39b7f95f8a019980f73ff0e7d92575bb642d14ec"
+              },
+              {
+                "docId": "cat_chunk_1",
+                "chunkIndex": 1,
+                "rowCount": 1,
+                "sha256": "a556675928fa16a60d97e355eab05f19ae3dcb3c98aecf4e2fdfba12013a005b"
+              }
+            ]
+          },
+          "categoryBudgets": {
+            "totalRows": 1,
+            "chunks": [
+              {
+                "docId": "budget_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "8d1610cca8cb0d712c6500e0512f4b3e217b7b56c91ad4bc1b8742d02e74c725"
+              }
+            ]
+          },
+          "recurringTemplates": {
+            "totalRows": 1,
+            "chunks": [
+              {
+                "docId": "template_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "75765206b29934505e0b539dd52f0445033e83dabf16ca62150a116e89284ecf"
+              }
+            ]
+          },
+          "expenses": {
+            "totalRows": 3,
+            "chunks": [
+              {
+                "docId": "chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "fbe892532614faac92ab9703465587c79a8aa6a1f7560145cc288a35fb357949"
+              },
+              {
+                "docId": "chunk_1",
+                "chunkIndex": 1,
+                "rowCount": 1,
+                "sha256": "918a309a04eb414a345b6610a6821f36a8af20fe7e264f03676e117a6b39bfe3"
+              }
+            ]
+          },
+          "recurringReceipts": {
+            "totalRows": 1,
+            "chunks": [
+              {
+                "docId": "receipt_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "50241166d56074f52e663dfefe9225dedde95b2a168acdc94ef25cff4e184cee"
+              }
+            ]
+          }
+        }
+      },
+      "chunks": {
+        "cat_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 2,
+          "categories": [
+            {
+              "id": "cat-food",
+              "name": "Lebensmittel 🍎",
+              "iconName": "restaurant",
+              "colorInt": -16776961,
+              "transactionType": "expense",
+              "sortOrder": 0
+            }
+          ]
+        },
+        "cat_chunk_1": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 1,
+          "chunkCount": 2,
+          "categories": [
+            {
+              "id": "cat-rent",
+              "name": "家賃",
+              "iconName": "home",
+              "colorInt": -65536,
+              "transactionType": "expense",
+              "sortOrder": 1
+            }
+          ]
+        },
+        "budget_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 1,
+          "categoryBudgets": [
+            {
+              "categoryId": "cat-food",
+              "monthlyLimit": 450.5,
+              "warningThresholdPercent": 80,
+              "updatedAt": 1700000000000
+            }
+          ]
+        },
+        "template_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 1,
+          "recurringTemplates": [
+            {
+              "id": "11111111-1111-4111-8111-111111111111",
+              "amount": 1200,
+              "categoryId": "cat-rent",
+              "note": "Miete\nMonat",
+              "transactionType": "expense",
+              "frequency": "monthly",
+              "interval": 1,
+              "startDate": "2026-01-01",
+              "endDate": null,
+              "timeZone": "Europe/Berlin",
+              "enabled": true,
+              "nextIndex": 1,
+              "nextDate": "2026-02-01",
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000000000
+            }
+          ]
+        },
+        "chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 2,
+          "expenses": [
+            {
+              "id": "exp-1",
+              "amount": 12.5,
+              "dateMillis": 1700000000000,
+              "categoryId": "cat-food",
+              "note": "Kaffee \"bar\" \\ 日本語",
+              "transactionType": "expense",
+              "updatedAt": 1700000000000
+            }
+          ]
+        },
+        "chunk_1": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 1,
+          "chunkCount": 2,
+          "expenses": [
+            {
+              "id": "exp-2",
+              "amount": 0,
+              "dateMillis": 1700000001000,
+              "categoryId": "cat-rent",
+              "note": "",
+              "transactionType": "expense",
+              "updatedAt": 1700000001000
+            }
+          ]
+        },
+        "receipt_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 1,
+          "recurringReceipts": [
+            {
+              "id": "11111111-1111-4111-8111-111111111111_2026-01-01",
+              "templateId": "11111111-1111-4111-8111-111111111111",
+              "scheduledDate": "2026-01-01",
+              "expenseId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "createdAt": 1700000000000
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "rejects duplicate chunk docId",
+      "expect": "reject",
+      "path": "meta.sections.expenses.chunks[1].docId",
+      "meta": {
+        "snapshotFormatVersion": 2,
+        "operationId": "op-v2-parity-001",
+        "preferences": {
+          "currency": "EUR",
+          "locale": "de",
+          "themeMode": "system",
+          "onboardingComplete": true,
+          "dailyReminder": false,
+          "reminderHour": 19,
+          "reminderMinute": 0,
+          "analyticsPeriod": "this_month",
+          "monthlyBudget": 2000,
+          "updatedAt": 1700000000000
+        },
+        "sections": {
+          "categories": {
+            "totalRows": 2,
+            "chunks": [
+              {
+                "docId": "cat_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "0fe2f7209827a9184ca37f9b39b7f95f8a019980f73ff0e7d92575bb642d14ec"
+              },
+              {
+                "docId": "cat_chunk_1",
+                "chunkIndex": 1,
+                "rowCount": 1,
+                "sha256": "a556675928fa16a60d97e355eab05f19ae3dcb3c98aecf4e2fdfba12013a005b"
+              }
+            ]
+          },
+          "categoryBudgets": {
+            "totalRows": 1,
+            "chunks": [
+              {
+                "docId": "budget_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "8d1610cca8cb0d712c6500e0512f4b3e217b7b56c91ad4bc1b8742d02e74c725"
+              }
+            ]
+          },
+          "recurringTemplates": {
+            "totalRows": 1,
+            "chunks": [
+              {
+                "docId": "template_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "75765206b29934505e0b539dd52f0445033e83dabf16ca62150a116e89284ecf"
+              }
+            ]
+          },
+          "expenses": {
+            "totalRows": 2,
+            "chunks": [
+              {
+                "docId": "chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "fbe892532614faac92ab9703465587c79a8aa6a1f7560145cc288a35fb357949"
+              },
+              {
+                "docId": "chunk_0",
+                "chunkIndex": 1,
+                "rowCount": 1,
+                "sha256": "918a309a04eb414a345b6610a6821f36a8af20fe7e264f03676e117a6b39bfe3"
+              }
+            ]
+          },
+          "recurringReceipts": {
+            "totalRows": 1,
+            "chunks": [
+              {
+                "docId": "receipt_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "50241166d56074f52e663dfefe9225dedde95b2a168acdc94ef25cff4e184cee"
+              }
+            ]
+          }
+        }
+      },
+      "chunks": {
+        "cat_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 2,
+          "categories": [
+            {
+              "id": "cat-food",
+              "name": "Lebensmittel 🍎",
+              "iconName": "restaurant",
+              "colorInt": -16776961,
+              "transactionType": "expense",
+              "sortOrder": 0
+            }
+          ]
+        },
+        "cat_chunk_1": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 1,
+          "chunkCount": 2,
+          "categories": [
+            {
+              "id": "cat-rent",
+              "name": "家賃",
+              "iconName": "home",
+              "colorInt": -65536,
+              "transactionType": "expense",
+              "sortOrder": 1
+            }
+          ]
+        },
+        "budget_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 1,
+          "categoryBudgets": [
+            {
+              "categoryId": "cat-food",
+              "monthlyLimit": 450.5,
+              "warningThresholdPercent": 80,
+              "updatedAt": 1700000000000
+            }
+          ]
+        },
+        "template_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 1,
+          "recurringTemplates": [
+            {
+              "id": "11111111-1111-4111-8111-111111111111",
+              "amount": 1200,
+              "categoryId": "cat-rent",
+              "note": "Miete\nMonat",
+              "transactionType": "expense",
+              "frequency": "monthly",
+              "interval": 1,
+              "startDate": "2026-01-01",
+              "endDate": null,
+              "timeZone": "Europe/Berlin",
+              "enabled": true,
+              "nextIndex": 1,
+              "nextDate": "2026-02-01",
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000000000
+            }
+          ]
+        },
+        "chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 2,
+          "expenses": [
+            {
+              "id": "exp-1",
+              "amount": 12.5,
+              "dateMillis": 1700000000000,
+              "categoryId": "cat-food",
+              "note": "Kaffee \"bar\" \\ 日本語",
+              "transactionType": "expense",
+              "updatedAt": 1700000000000
+            }
+          ]
+        },
+        "chunk_1": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 1,
+          "chunkCount": 2,
+          "expenses": [
+            {
+              "id": "exp-2",
+              "amount": 0,
+              "dateMillis": 1700000001000,
+              "categoryId": "cat-rent",
+              "note": "",
+              "transactionType": "expense",
+              "updatedAt": 1700000001000
+            }
+          ]
+        },
+        "receipt_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 1,
+          "recurringReceipts": [
+            {
+              "id": "11111111-1111-4111-8111-111111111111_2026-01-01",
+              "templateId": "11111111-1111-4111-8111-111111111111",
+              "scheduledDate": "2026-01-01",
+              "expenseId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "createdAt": 1700000000000
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "rejects tampered chunk digest",
+      "expect": "reject",
+      "path": "chunk_0.sha256",
+      "meta": {
+        "snapshotFormatVersion": 2,
+        "operationId": "op-v2-parity-001",
+        "preferences": {
+          "currency": "EUR",
+          "locale": "de",
+          "themeMode": "system",
+          "onboardingComplete": true,
+          "dailyReminder": false,
+          "reminderHour": 19,
+          "reminderMinute": 0,
+          "analyticsPeriod": "this_month",
+          "monthlyBudget": 2000,
+          "updatedAt": 1700000000000
+        },
+        "sections": {
+          "categories": {
+            "totalRows": 2,
+            "chunks": [
+              {
+                "docId": "cat_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "0fe2f7209827a9184ca37f9b39b7f95f8a019980f73ff0e7d92575bb642d14ec"
+              },
+              {
+                "docId": "cat_chunk_1",
+                "chunkIndex": 1,
+                "rowCount": 1,
+                "sha256": "a556675928fa16a60d97e355eab05f19ae3dcb3c98aecf4e2fdfba12013a005b"
+              }
+            ]
+          },
+          "categoryBudgets": {
+            "totalRows": 1,
+            "chunks": [
+              {
+                "docId": "budget_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "8d1610cca8cb0d712c6500e0512f4b3e217b7b56c91ad4bc1b8742d02e74c725"
+              }
+            ]
+          },
+          "recurringTemplates": {
+            "totalRows": 1,
+            "chunks": [
+              {
+                "docId": "template_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "75765206b29934505e0b539dd52f0445033e83dabf16ca62150a116e89284ecf"
+              }
+            ]
+          },
+          "expenses": {
+            "totalRows": 2,
+            "chunks": [
+              {
+                "docId": "chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "fbe892532614faac92ab9703465587c79a8aa6a1f7560145cc288a35fb357949"
+              },
+              {
+                "docId": "chunk_1",
+                "chunkIndex": 1,
+                "rowCount": 1,
+                "sha256": "918a309a04eb414a345b6610a6821f36a8af20fe7e264f03676e117a6b39bfe3"
+              }
+            ]
+          },
+          "recurringReceipts": {
+            "totalRows": 1,
+            "chunks": [
+              {
+                "docId": "receipt_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "50241166d56074f52e663dfefe9225dedde95b2a168acdc94ef25cff4e184cee"
+              }
+            ]
+          }
+        }
+      },
+      "chunks": {
+        "cat_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 2,
+          "categories": [
+            {
+              "id": "cat-food",
+              "name": "Lebensmittel 🍎",
+              "iconName": "restaurant",
+              "colorInt": -16776961,
+              "transactionType": "expense",
+              "sortOrder": 0
+            }
+          ]
+        },
+        "cat_chunk_1": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 1,
+          "chunkCount": 2,
+          "categories": [
+            {
+              "id": "cat-rent",
+              "name": "家賃",
+              "iconName": "home",
+              "colorInt": -65536,
+              "transactionType": "expense",
+              "sortOrder": 1
+            }
+          ]
+        },
+        "budget_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 1,
+          "categoryBudgets": [
+            {
+              "categoryId": "cat-food",
+              "monthlyLimit": 450.5,
+              "warningThresholdPercent": 80,
+              "updatedAt": 1700000000000
+            }
+          ]
+        },
+        "template_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 1,
+          "recurringTemplates": [
+            {
+              "id": "11111111-1111-4111-8111-111111111111",
+              "amount": 1200,
+              "categoryId": "cat-rent",
+              "note": "Miete\nMonat",
+              "transactionType": "expense",
+              "frequency": "monthly",
+              "interval": 1,
+              "startDate": "2026-01-01",
+              "endDate": null,
+              "timeZone": "Europe/Berlin",
+              "enabled": true,
+              "nextIndex": 1,
+              "nextDate": "2026-02-01",
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000000000
+            }
+          ]
+        },
+        "chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 2,
+          "expenses": [
+            {
+              "id": "exp-1",
+              "amount": 13.5,
+              "dateMillis": 1700000000000,
+              "categoryId": "cat-food",
+              "note": "Kaffee \"bar\" \\ 日本語",
+              "transactionType": "expense",
+              "updatedAt": 1700000000000
+            }
+          ]
+        },
+        "chunk_1": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 1,
+          "chunkCount": 2,
+          "expenses": [
+            {
+              "id": "exp-2",
+              "amount": 0,
+              "dateMillis": 1700000001000,
+              "categoryId": "cat-rent",
+              "note": "",
+              "transactionType": "expense",
+              "updatedAt": 1700000001000
+            }
+          ]
+        },
+        "receipt_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 1,
+          "recurringReceipts": [
+            {
+              "id": "11111111-1111-4111-8111-111111111111_2026-01-01",
+              "templateId": "11111111-1111-4111-8111-111111111111",
+              "scheduledDate": "2026-01-01",
+              "expenseId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "createdAt": 1700000000000
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "rejects missing chunk document",
+      "expect": "reject",
+      "path": "chunk_1",
+      "meta": {
+        "snapshotFormatVersion": 2,
+        "operationId": "op-v2-parity-001",
+        "preferences": {
+          "currency": "EUR",
+          "locale": "de",
+          "themeMode": "system",
+          "onboardingComplete": true,
+          "dailyReminder": false,
+          "reminderHour": 19,
+          "reminderMinute": 0,
+          "analyticsPeriod": "this_month",
+          "monthlyBudget": 2000,
+          "updatedAt": 1700000000000
+        },
+        "sections": {
+          "categories": {
+            "totalRows": 2,
+            "chunks": [
+              {
+                "docId": "cat_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "0fe2f7209827a9184ca37f9b39b7f95f8a019980f73ff0e7d92575bb642d14ec"
+              },
+              {
+                "docId": "cat_chunk_1",
+                "chunkIndex": 1,
+                "rowCount": 1,
+                "sha256": "a556675928fa16a60d97e355eab05f19ae3dcb3c98aecf4e2fdfba12013a005b"
+              }
+            ]
+          },
+          "categoryBudgets": {
+            "totalRows": 1,
+            "chunks": [
+              {
+                "docId": "budget_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "8d1610cca8cb0d712c6500e0512f4b3e217b7b56c91ad4bc1b8742d02e74c725"
+              }
+            ]
+          },
+          "recurringTemplates": {
+            "totalRows": 1,
+            "chunks": [
+              {
+                "docId": "template_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "75765206b29934505e0b539dd52f0445033e83dabf16ca62150a116e89284ecf"
+              }
+            ]
+          },
+          "expenses": {
+            "totalRows": 2,
+            "chunks": [
+              {
+                "docId": "chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "fbe892532614faac92ab9703465587c79a8aa6a1f7560145cc288a35fb357949"
+              },
+              {
+                "docId": "chunk_1",
+                "chunkIndex": 1,
+                "rowCount": 1,
+                "sha256": "918a309a04eb414a345b6610a6821f36a8af20fe7e264f03676e117a6b39bfe3"
+              }
+            ]
+          },
+          "recurringReceipts": {
+            "totalRows": 1,
+            "chunks": [
+              {
+                "docId": "receipt_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "50241166d56074f52e663dfefe9225dedde95b2a168acdc94ef25cff4e184cee"
+              }
+            ]
+          }
+        }
+      },
+      "chunks": {
+        "cat_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 2,
+          "categories": [
+            {
+              "id": "cat-food",
+              "name": "Lebensmittel 🍎",
+              "iconName": "restaurant",
+              "colorInt": -16776961,
+              "transactionType": "expense",
+              "sortOrder": 0
+            }
+          ]
+        },
+        "cat_chunk_1": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 1,
+          "chunkCount": 2,
+          "categories": [
+            {
+              "id": "cat-rent",
+              "name": "家賃",
+              "iconName": "home",
+              "colorInt": -65536,
+              "transactionType": "expense",
+              "sortOrder": 1
+            }
+          ]
+        },
+        "budget_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 1,
+          "categoryBudgets": [
+            {
+              "categoryId": "cat-food",
+              "monthlyLimit": 450.5,
+              "warningThresholdPercent": 80,
+              "updatedAt": 1700000000000
+            }
+          ]
+        },
+        "template_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 1,
+          "recurringTemplates": [
+            {
+              "id": "11111111-1111-4111-8111-111111111111",
+              "amount": 1200,
+              "categoryId": "cat-rent",
+              "note": "Miete\nMonat",
+              "transactionType": "expense",
+              "frequency": "monthly",
+              "interval": 1,
+              "startDate": "2026-01-01",
+              "endDate": null,
+              "timeZone": "Europe/Berlin",
+              "enabled": true,
+              "nextIndex": 1,
+              "nextDate": "2026-02-01",
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000000000
+            }
+          ]
+        },
+        "chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 2,
+          "expenses": [
+            {
+              "id": "exp-1",
+              "amount": 12.5,
+              "dateMillis": 1700000000000,
+              "categoryId": "cat-food",
+              "note": "Kaffee \"bar\" \\ 日本語",
+              "transactionType": "expense",
+              "updatedAt": 1700000000000
+            }
+          ]
+        },
+        "receipt_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 1,
+          "recurringReceipts": [
+            {
+              "id": "11111111-1111-4111-8111-111111111111_2026-01-01",
+              "templateId": "11111111-1111-4111-8111-111111111111",
+              "scheduledDate": "2026-01-01",
+              "expenseId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "createdAt": 1700000000000
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "rejects chunk with foreign operationId",
+      "expect": "reject",
+      "path": "chunk_1",
+      "meta": {
+        "snapshotFormatVersion": 2,
+        "operationId": "op-v2-parity-001",
+        "preferences": {
+          "currency": "EUR",
+          "locale": "de",
+          "themeMode": "system",
+          "onboardingComplete": true,
+          "dailyReminder": false,
+          "reminderHour": 19,
+          "reminderMinute": 0,
+          "analyticsPeriod": "this_month",
+          "monthlyBudget": 2000,
+          "updatedAt": 1700000000000
+        },
+        "sections": {
+          "categories": {
+            "totalRows": 2,
+            "chunks": [
+              {
+                "docId": "cat_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "0fe2f7209827a9184ca37f9b39b7f95f8a019980f73ff0e7d92575bb642d14ec"
+              },
+              {
+                "docId": "cat_chunk_1",
+                "chunkIndex": 1,
+                "rowCount": 1,
+                "sha256": "a556675928fa16a60d97e355eab05f19ae3dcb3c98aecf4e2fdfba12013a005b"
+              }
+            ]
+          },
+          "categoryBudgets": {
+            "totalRows": 1,
+            "chunks": [
+              {
+                "docId": "budget_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "8d1610cca8cb0d712c6500e0512f4b3e217b7b56c91ad4bc1b8742d02e74c725"
+              }
+            ]
+          },
+          "recurringTemplates": {
+            "totalRows": 1,
+            "chunks": [
+              {
+                "docId": "template_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "75765206b29934505e0b539dd52f0445033e83dabf16ca62150a116e89284ecf"
+              }
+            ]
+          },
+          "expenses": {
+            "totalRows": 2,
+            "chunks": [
+              {
+                "docId": "chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "fbe892532614faac92ab9703465587c79a8aa6a1f7560145cc288a35fb357949"
+              },
+              {
+                "docId": "chunk_1",
+                "chunkIndex": 1,
+                "rowCount": 1,
+                "sha256": "918a309a04eb414a345b6610a6821f36a8af20fe7e264f03676e117a6b39bfe3"
+              }
+            ]
+          },
+          "recurringReceipts": {
+            "totalRows": 1,
+            "chunks": [
+              {
+                "docId": "receipt_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "50241166d56074f52e663dfefe9225dedde95b2a168acdc94ef25cff4e184cee"
+              }
+            ]
+          }
+        }
+      },
+      "chunks": {
+        "cat_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 2,
+          "categories": [
+            {
+              "id": "cat-food",
+              "name": "Lebensmittel 🍎",
+              "iconName": "restaurant",
+              "colorInt": -16776961,
+              "transactionType": "expense",
+              "sortOrder": 0
+            }
+          ]
+        },
+        "cat_chunk_1": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 1,
+          "chunkCount": 2,
+          "categories": [
+            {
+              "id": "cat-rent",
+              "name": "家賃",
+              "iconName": "home",
+              "colorInt": -65536,
+              "transactionType": "expense",
+              "sortOrder": 1
+            }
+          ]
+        },
+        "budget_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 1,
+          "categoryBudgets": [
+            {
+              "categoryId": "cat-food",
+              "monthlyLimit": 450.5,
+              "warningThresholdPercent": 80,
+              "updatedAt": 1700000000000
+            }
+          ]
+        },
+        "template_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 1,
+          "recurringTemplates": [
+            {
+              "id": "11111111-1111-4111-8111-111111111111",
+              "amount": 1200,
+              "categoryId": "cat-rent",
+              "note": "Miete\nMonat",
+              "transactionType": "expense",
+              "frequency": "monthly",
+              "interval": 1,
+              "startDate": "2026-01-01",
+              "endDate": null,
+              "timeZone": "Europe/Berlin",
+              "enabled": true,
+              "nextIndex": 1,
+              "nextDate": "2026-02-01",
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000000000
+            }
+          ]
+        },
+        "chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 2,
+          "expenses": [
+            {
+              "id": "exp-1",
+              "amount": 12.5,
+              "dateMillis": 1700000000000,
+              "categoryId": "cat-food",
+              "note": "Kaffee \"bar\" \\ 日本語",
+              "transactionType": "expense",
+              "updatedAt": 1700000000000
+            }
+          ]
+        },
+        "chunk_1": {
+          "operationId": "op-other",
+          "chunkIndex": 1,
+          "chunkCount": 2,
+          "expenses": [
+            {
+              "id": "exp-2",
+              "amount": 0,
+              "dateMillis": 1700000001000,
+              "categoryId": "cat-rent",
+              "note": "",
+              "transactionType": "expense",
+              "updatedAt": 1700000001000
+            }
+          ]
+        },
+        "receipt_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 1,
+          "recurringReceipts": [
+            {
+              "id": "11111111-1111-4111-8111-111111111111_2026-01-01",
+              "templateId": "11111111-1111-4111-8111-111111111111",
+              "scheduledDate": "2026-01-01",
+              "expenseId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "createdAt": 1700000000000
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "rejects duplicate expense ID across chunks",
+      "expect": "reject",
+      "path": "expenses",
+      "meta": {
+        "snapshotFormatVersion": 2,
+        "operationId": "op-v2-parity-001",
+        "preferences": {
+          "currency": "EUR",
+          "locale": "de",
+          "themeMode": "system",
+          "onboardingComplete": true,
+          "dailyReminder": false,
+          "reminderHour": 19,
+          "reminderMinute": 0,
+          "analyticsPeriod": "this_month",
+          "monthlyBudget": 2000,
+          "updatedAt": 1700000000000
+        },
+        "sections": {
+          "categories": {
+            "totalRows": 2,
+            "chunks": [
+              {
+                "docId": "cat_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "0fe2f7209827a9184ca37f9b39b7f95f8a019980f73ff0e7d92575bb642d14ec"
+              },
+              {
+                "docId": "cat_chunk_1",
+                "chunkIndex": 1,
+                "rowCount": 1,
+                "sha256": "a556675928fa16a60d97e355eab05f19ae3dcb3c98aecf4e2fdfba12013a005b"
+              }
+            ]
+          },
+          "categoryBudgets": {
+            "totalRows": 1,
+            "chunks": [
+              {
+                "docId": "budget_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "8d1610cca8cb0d712c6500e0512f4b3e217b7b56c91ad4bc1b8742d02e74c725"
+              }
+            ]
+          },
+          "recurringTemplates": {
+            "totalRows": 1,
+            "chunks": [
+              {
+                "docId": "template_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "75765206b29934505e0b539dd52f0445033e83dabf16ca62150a116e89284ecf"
+              }
+            ]
+          },
+          "expenses": {
+            "totalRows": 2,
+            "chunks": [
+              {
+                "docId": "chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "fbe892532614faac92ab9703465587c79a8aa6a1f7560145cc288a35fb357949"
+              },
+              {
+                "docId": "chunk_1",
+                "chunkIndex": 1,
+                "rowCount": 1,
+                "sha256": "6b57d96594e09aaaa39ca18af49f09708d3992accfa82f0ed0bdccb68f47de6f"
+              }
+            ]
+          },
+          "recurringReceipts": {
+            "totalRows": 1,
+            "chunks": [
+              {
+                "docId": "receipt_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "50241166d56074f52e663dfefe9225dedde95b2a168acdc94ef25cff4e184cee"
+              }
+            ]
+          }
+        }
+      },
+      "chunks": {
+        "cat_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 2,
+          "categories": [
+            {
+              "id": "cat-food",
+              "name": "Lebensmittel 🍎",
+              "iconName": "restaurant",
+              "colorInt": -16776961,
+              "transactionType": "expense",
+              "sortOrder": 0
+            }
+          ]
+        },
+        "cat_chunk_1": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 1,
+          "chunkCount": 2,
+          "categories": [
+            {
+              "id": "cat-rent",
+              "name": "家賃",
+              "iconName": "home",
+              "colorInt": -65536,
+              "transactionType": "expense",
+              "sortOrder": 1
+            }
+          ]
+        },
+        "budget_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 1,
+          "categoryBudgets": [
+            {
+              "categoryId": "cat-food",
+              "monthlyLimit": 450.5,
+              "warningThresholdPercent": 80,
+              "updatedAt": 1700000000000
+            }
+          ]
+        },
+        "template_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 1,
+          "recurringTemplates": [
+            {
+              "id": "11111111-1111-4111-8111-111111111111",
+              "amount": 1200,
+              "categoryId": "cat-rent",
+              "note": "Miete\nMonat",
+              "transactionType": "expense",
+              "frequency": "monthly",
+              "interval": 1,
+              "startDate": "2026-01-01",
+              "endDate": null,
+              "timeZone": "Europe/Berlin",
+              "enabled": true,
+              "nextIndex": 1,
+              "nextDate": "2026-02-01",
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000000000
+            }
+          ]
+        },
+        "chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 2,
+          "expenses": [
+            {
+              "id": "exp-1",
+              "amount": 12.5,
+              "dateMillis": 1700000000000,
+              "categoryId": "cat-food",
+              "note": "Kaffee \"bar\" \\ 日本語",
+              "transactionType": "expense",
+              "updatedAt": 1700000000000
+            }
+          ]
+        },
+        "chunk_1": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 1,
+          "chunkCount": 2,
+          "expenses": [
+            {
+              "id": "exp-1",
+              "amount": 0,
+              "dateMillis": 1700000001000,
+              "categoryId": "cat-rent",
+              "note": "",
+              "transactionType": "expense",
+              "updatedAt": 1700000001000
+            }
+          ]
+        },
+        "receipt_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 1,
+          "recurringReceipts": [
+            {
+              "id": "11111111-1111-4111-8111-111111111111_2026-01-01",
+              "templateId": "11111111-1111-4111-8111-111111111111",
+              "scheduledDate": "2026-01-01",
+              "expenseId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "createdAt": 1700000000000
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "rejects budget referencing unknown categoryId",
+      "expect": "reject",
+      "path": "categoryBudgets[0].categoryId",
+      "meta": {
+        "snapshotFormatVersion": 2,
+        "operationId": "op-v2-parity-001",
+        "preferences": {
+          "currency": "EUR",
+          "locale": "de",
+          "themeMode": "system",
+          "onboardingComplete": true,
+          "dailyReminder": false,
+          "reminderHour": 19,
+          "reminderMinute": 0,
+          "analyticsPeriod": "this_month",
+          "monthlyBudget": 2000,
+          "updatedAt": 1700000000000
+        },
+        "sections": {
+          "categories": {
+            "totalRows": 2,
+            "chunks": [
+              {
+                "docId": "cat_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "0fe2f7209827a9184ca37f9b39b7f95f8a019980f73ff0e7d92575bb642d14ec"
+              },
+              {
+                "docId": "cat_chunk_1",
+                "chunkIndex": 1,
+                "rowCount": 1,
+                "sha256": "a556675928fa16a60d97e355eab05f19ae3dcb3c98aecf4e2fdfba12013a005b"
+              }
+            ]
+          },
+          "categoryBudgets": {
+            "totalRows": 1,
+            "chunks": [
+              {
+                "docId": "budget_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "4291c9b1a16668fbee08b00a26946130d897e0408c0b001fb3c8044707e3279e"
+              }
+            ]
+          },
+          "recurringTemplates": {
+            "totalRows": 1,
+            "chunks": [
+              {
+                "docId": "template_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "75765206b29934505e0b539dd52f0445033e83dabf16ca62150a116e89284ecf"
+              }
+            ]
+          },
+          "expenses": {
+            "totalRows": 2,
+            "chunks": [
+              {
+                "docId": "chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "fbe892532614faac92ab9703465587c79a8aa6a1f7560145cc288a35fb357949"
+              },
+              {
+                "docId": "chunk_1",
+                "chunkIndex": 1,
+                "rowCount": 1,
+                "sha256": "918a309a04eb414a345b6610a6821f36a8af20fe7e264f03676e117a6b39bfe3"
+              }
+            ]
+          },
+          "recurringReceipts": {
+            "totalRows": 1,
+            "chunks": [
+              {
+                "docId": "receipt_chunk_0",
+                "chunkIndex": 0,
+                "rowCount": 1,
+                "sha256": "50241166d56074f52e663dfefe9225dedde95b2a168acdc94ef25cff4e184cee"
+              }
+            ]
+          }
+        }
+      },
+      "chunks": {
+        "cat_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 2,
+          "categories": [
+            {
+              "id": "cat-food",
+              "name": "Lebensmittel 🍎",
+              "iconName": "restaurant",
+              "colorInt": -16776961,
+              "transactionType": "expense",
+              "sortOrder": 0
+            }
+          ]
+        },
+        "cat_chunk_1": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 1,
+          "chunkCount": 2,
+          "categories": [
+            {
+              "id": "cat-rent",
+              "name": "家賃",
+              "iconName": "home",
+              "colorInt": -65536,
+              "transactionType": "expense",
+              "sortOrder": 1
+            }
+          ]
+        },
+        "budget_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 1,
+          "categoryBudgets": [
+            {
+              "categoryId": "cat-missing",
+              "monthlyLimit": 50,
+              "warningThresholdPercent": 80,
+              "updatedAt": 1700000000000
+            }
+          ]
+        },
+        "template_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 1,
+          "recurringTemplates": [
+            {
+              "id": "11111111-1111-4111-8111-111111111111",
+              "amount": 1200,
+              "categoryId": "cat-rent",
+              "note": "Miete\nMonat",
+              "transactionType": "expense",
+              "frequency": "monthly",
+              "interval": 1,
+              "startDate": "2026-01-01",
+              "endDate": null,
+              "timeZone": "Europe/Berlin",
+              "enabled": true,
+              "nextIndex": 1,
+              "nextDate": "2026-02-01",
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000000000
+            }
+          ]
+        },
+        "chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 2,
+          "expenses": [
+            {
+              "id": "exp-1",
+              "amount": 12.5,
+              "dateMillis": 1700000000000,
+              "categoryId": "cat-food",
+              "note": "Kaffee \"bar\" \\ 日本語",
+              "transactionType": "expense",
+              "updatedAt": 1700000000000
+            }
+          ]
+        },
+        "chunk_1": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 1,
+          "chunkCount": 2,
+          "expenses": [
+            {
+              "id": "exp-2",
+              "amount": 0,
+              "dateMillis": 1700000001000,
+              "categoryId": "cat-rent",
+              "note": "",
+              "transactionType": "expense",
+              "updatedAt": 1700000001000
+            }
+          ]
+        },
+        "receipt_chunk_0": {
+          "operationId": "op-v2-parity-001",
+          "chunkIndex": 0,
+          "chunkCount": 1,
+          "recurringReceipts": [
+            {
+              "id": "11111111-1111-4111-8111-111111111111_2026-01-01",
+              "templateId": "11111111-1111-4111-8111-111111111111",
+              "scheduledDate": "2026-01-01",
+              "expenseId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "createdAt": 1700000000000
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

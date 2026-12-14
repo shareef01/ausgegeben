@@ -24,6 +24,7 @@ import {
 } from 'firebase/firestore';
 import { getFirebaseFirestore } from '@/services/firebase';
 import * as safety from '@/services/safetySnapshot';
+import { readSnapshotV2, snapshotFormatVersion } from '@/services/safetySnapshotV2';
 import { EXPENSES_COLLECTION, OCCURRENCES_COLLECTION, META_COLLECTION, RESTORE_OPERATION_DOC, RESTORE_SNAPSHOT_COLLECTION } from '@/repositories/firestorePaths';
 import type { Category, Expense, SyncedPreferences } from '@/models/types';
 import type { CategoryBudget } from '@/services/categoryBudgets';
@@ -336,6 +337,16 @@ export async function readSafetySnapshot(userId: string, expected?: SnapshotMeta
 
   // Validate every row and declared count before applying a fresh rollback.
   const metaData = await readSafetySnapshotMeta(userId);
+  if (snapshotFormatVersion(metaData) === 2) {
+    return readSnapshotV2(
+      metaData,
+      async docId => {
+        const snap = await getDocFromServer(doc(db, 'users', userId, RESTORE_SNAPSHOT_COLLECTION, docId));
+        return snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+      },
+      expected,
+    );
+  }
   const snapshotOperationId = safety.operationId(metaData);
   const snapshotChunkCount = safety.chunkCount(metaData, 'chunkCount');
   safety.requireCount(expected?.chunkCount ?? null, snapshotChunkCount, 'meta.chunkCount');
