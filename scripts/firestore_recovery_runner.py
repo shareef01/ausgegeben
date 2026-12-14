@@ -38,6 +38,7 @@ TESTS = (
     "rel12_androidAndWebCannotClaimEachOthersLiveRecovery",
     "rel13_captureAndMergeResumeWithServerCursors",
     "rel14_queuedAndroidCreatesAndEditsCannotCrossWebRecovery",
+    "rel15_mergeResumesBudgetsAndRecurringFromServerCursor",
 )
 REPORT = f"TEST-{TEST_CLASS}.xml"
 

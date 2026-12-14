@@ -1,4 +1,4 @@
-import { collection, doc, getDocFromServer, getDocsFromServer, limit, onSnapshot, query, runTransaction, writeBatch, type Firestore } from 'firebase/firestore';
+import { collection, doc, documentId, getDocFromServer, getDocsFromServer, limit, onSnapshot, query, runTransaction, where, writeBatch, type Firestore, type Transaction, type WriteBatch } from 'firebase/firestore';
 import { getFirebaseFirestore } from '@/services/firebase';
 import { useAuthStore } from '@/services/authStore';
 import { META_COLLECTION, OCCURRENCES_COLLECTION, RECURRING_COLLECTION, RESTORE_OPERATION_DOC } from '@/repositories/firestorePaths';
@@ -392,6 +392,32 @@ return {
       await batch.commit();
     }
   },
+  async restoreReceiptBatch(uid: string, receipts: readonly OccurrenceReceipt[], patchBatch?: (batch: WriteBatch) => void) {
+    owned(uid);
+    const existing = new Set<string>();
+    const occurrences = collection(db(), 'users', uid, OCCURRENCES_COLLECTION);
+    for (let start = 0; start < receipts.length; start += 30) {
+      const ids = receipts.slice(start, start + 30).map(r => r.id);
+      const snap = await getDocsFromServer(query(occurrences, where(documentId(), 'in', ids)));
+      owned(uid);
+      for (const row of snap.docs) existing.add(row.id);
+    }
+    const toWrite = receipts.filter(r => !existing.has(r.id));
+    await assertReceiptIdentities(toWrite);
+    if (!toWrite.length && !patchBatch) return;
+    const maxCreatedAt = Date.now() + 240_000;
+    const batch = writeBatch(db());
+    for (const r of toWrite) {
+      batch.set(doc(occurrences, r.id), {
+        templateId: r.templateId,
+        scheduledDate: r.scheduledDate,
+        expenseId: r.expenseId,
+        createdAt: Math.min(r.createdAt, maxCreatedAt),
+      });
+    }
+    patchBatch?.(batch);
+    await batch.commit();
+  },
   async deleteExtraReceipts(uid: string, keepIds: ReadonlySet<string>, fence: RestoreFence, sealedReceipts?: OccurrenceReceipt[]) {
     owned(uid);
     const current = sealedReceipts ?? await this.getAllReceipts(uid);
@@ -406,7 +432,7 @@ return {
       await batch.commit();
     }
   },
-  async restoreTemplate(uid: string, template: RecurringTemplate | null, templateId: string, fence?: RestoreFence) {
+  async restoreTemplate(uid: string, template: RecurringTemplate | null, templateId: string, fence?: RestoreFence, patchTx?: (tx: Transaction) => void) {
     owned(uid);
     const target = ref(uid, templateId);
     await getDocFromServer(target);
@@ -463,6 +489,7 @@ return {
       if (fence) {
         tx.update(doc(db(), 'users', uid, META_COLLECTION, RESTORE_OPERATION_DOC), restoreFenceUpdatePayload(fence));
       }
+      patchTx?.(tx);
     });
   },
 };

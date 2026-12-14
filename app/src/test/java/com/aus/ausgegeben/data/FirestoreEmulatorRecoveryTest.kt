@@ -1224,13 +1224,13 @@ class FirestoreEmulatorRecoveryTest {
 
         val merge = backupOf(*(0..400).map { backupExpense("merged-$it", "Merge") }.toTypedArray())
         var batches = 0
-        val failedMerge = repository.restoreBackup(merge, uid) {
+        val failedMerge = repository.restoreBackup(merge, uid, beforeMergeExpenseRead = {
             if (++batches > 1) error("TEST_MERGE_INTERRUPTED")
-        }
+        })
         assertEquals("TEST_MERGE_INTERRUPTED", failedMerge.exceptionOrNull()?.message)
-        val resumedMerge = repository.restoreBackup(merge.copy(expenses = merge.expenses.reversed()), uid) { ids ->
+        val resumedMerge = repository.restoreBackup(merge.copy(expenses = merge.expenses.reversed()), uid, beforeMergeExpenseRead = { ids ->
             check(ids.size == 1) { "Committed Merge prefix was read again" }
-        }
+        })
         assertTrue("Merge failed: ${resumedMerge.exceptionOrNull()}", resumedMerge.isSuccess)
     }
 
@@ -1272,6 +1272,83 @@ class FirestoreEmulatorRecoveryTest {
             trackedListener.remove()
             journalListener.remove()
         }
+    }
+
+    @Test
+    fun rel15_mergeResumesBudgetsAndRecurringFromServerCursor() = runRecoveryTest {
+        val now = System.currentTimeMillis() - 10_000L
+        val (catA, catB) = listOf(
+            BackupFormat.ParsedCategory(categoryId, "Cat A", "shopping_bag", -1, "expense", 0, now),
+            BackupFormat.ParsedCategory("merge-cat-b", "Cat B", "shopping_bag", -1, "expense", 1, now),
+        ).sortedBy { it.id }
+        val tplA = recurringTemplate("00000000-0000-4000-8000-000000000001").copy(categoryId = catA.id, updatedAt = now, createdAt = now)
+        val tplB = recurringTemplate("00000000-0000-4000-8000-000000000002").copy(categoryId = catB.id, updatedAt = now, createdAt = now)
+        val recA = com.aus.ausgegeben.util.OccurrenceReceipt(
+            com.aus.ausgegeben.data.entity.Recurrence.receiptId(tplA.id, "2024-01-31"),
+            tplA.id, "2024-01-31",
+            expenseDocumentId(com.aus.ausgegeben.data.entity.Recurrence.key(tplA.id, "2024-01-31")),
+            now,
+        )
+        val backup = BackupFormat.ParsedBackup(
+            schemaVersion = 3,
+            appVersion = "test",
+            exportedAt = "2026-10-01T00:00:00Z",
+            preferences = BackupFormat.BackupPreferences(currency = "EUR", monthlyBudget = null),
+            categories = listOf(catB, catA),
+            expenses = listOf(backupExpense("merge-post-exp", "Post expense")),
+            categoryBudgets = listOf(
+                com.aus.ausgegeben.data.entity.CategoryBudget(catB.id, 200.0, 80, now),
+                com.aus.ausgegeben.data.entity.CategoryBudget(catA.id, 100.0, 75, now),
+            ),
+            recurring = com.aus.ausgegeben.util.RecurringBackupSection(listOf(tplB, tplA), listOf(recA)),
+        )
+
+        val fail1 = repository.restoreBackup(backup, uid, afterMergePostExpenseStep = { step ->
+            if (step == "budget:${catA.id}") error("TEST_BUDGET_INTERRUPTED")
+        })
+        assertEquals("TEST_BUDGET_INTERRUPTED", fail1.exceptionOrNull()?.message)
+        val budgetARev = db.collection("users").document(uid).collection("categoryBudgets")
+            .document(catA.id).get(Source.SERVER).await().getLong("updatedAt")
+        assertNotNull(budgetARev)
+        assertFalse(db.collection("users").document(uid).collection("categoryBudgets")
+            .document(catB.id).get(Source.SERVER).await().exists())
+
+        val step2Steps = mutableListOf<String>()
+        val fail2 = repository.restoreBackup(
+            backup, uid,
+            beforeMergeExpenseRead = { error("Committed expense batch must not be reread") },
+            afterMergePostExpenseStep = { step ->
+                step2Steps += step
+                if (step == "template:${tplA.id}") error("TEST_TEMPLATE_INTERRUPTED")
+            },
+        )
+        assertEquals("TEST_TEMPLATE_INTERRUPTED", fail2.exceptionOrNull()?.message)
+        assertEquals(listOf("budget:${catB.id}", "template:${tplA.id}"), step2Steps)
+        assertEquals(
+            budgetARev,
+            db.collection("users").document(uid).collection("categoryBudgets")
+                .document(catA.id).get(Source.SERVER).await().getLong("updatedAt"),
+        )
+        val tplARev = recUser.collection("recurringTransactions").document(tplA.id)
+            .get(Source.SERVER).await().getLong("updatedAt")
+        assertNotNull(tplARev)
+
+        val step3Steps = mutableListOf<String>()
+        val finish = repository.restoreBackup(
+            backup, uid,
+            beforeMergeExpenseRead = { error("Committed expense batch must not be reread") },
+            afterMergePostExpenseStep = { step3Steps += it },
+        )
+        assertTrue("Resumed merge failed: ${finish.exceptionOrNull()}", finish.isSuccess)
+        assertEquals(listOf("template:${tplB.id}", "receipts:0"), step3Steps)
+        assertEquals(
+            tplARev,
+            recUser.collection("recurringTransactions").document(tplA.id).get(Source.SERVER).await().getLong("updatedAt"),
+        )
+        assertTrue(recUser.collection("recurringTransactions").document(tplB.id).get(Source.SERVER).await().exists())
+        assertTrue(recUser.collection("recurringOccurrences").document(recA.id).get(Source.SERVER).await().exists())
+        assertFalse(db.collection("users").document(uid).collection("meta").document("mergeProgress")
+            .get(Source.SERVER).await().exists())
     }
 
     // ---- rel11: recurring receipt identity + quarantine ---------------------------------

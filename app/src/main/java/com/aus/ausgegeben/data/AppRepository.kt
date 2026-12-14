@@ -111,6 +111,21 @@ class AppRepository @Inject constructor(
                 fenceUpdate: (() -> Map<String, Any>)?,
                 deleteExtraReceipts: Boolean,
             ) = this@AppRepository.applyRecurringCollection(u, section, replace, fenceUpdate, deleteExtraReceipts)
+            override suspend fun restoreCategoryBudget(
+                u: String,
+                budget: com.aus.ausgegeben.data.entity.CategoryBudget,
+                extraWrite: ((com.google.firebase.firestore.Transaction) -> Unit)?,
+            ) = commitCategoryBudget(u, budget.categoryId, budget, null, checkRevision = false, extraWrite = extraWrite)
+            override suspend fun restoreRecurringTemplate(
+                u: String,
+                template: com.aus.ausgegeben.data.entity.RecurringTemplate,
+                extraWrite: ((com.google.firebase.firestore.Transaction) -> Unit)?,
+            ) = recurringRepository.restoreTemplate(u, template, template.id, extraWrite = extraWrite)
+            override suspend fun restoreRecurringReceiptBatch(
+                u: String,
+                receipts: List<com.aus.ausgegeben.util.OccurrenceReceipt>,
+                extraWrite: ((com.google.firebase.firestore.WriteBatch) -> Unit)?,
+            ) = recurringRepository.restoreReceiptBatch(u, receipts, extraWrite)
         },
         preferenceManager,
     )
@@ -825,6 +840,7 @@ class AppRepository @Inject constructor(
         u: String, categoryId: String,
         budget: com.aus.ausgegeben.data.entity.CategoryBudget?, expectedAt: Long?, checkRevision: Boolean,
         fenceUpdate: (() -> Map<String, Any>)? = null,
+        extraWrite: ((com.google.firebase.firestore.Transaction) -> Unit)? = null,
     ) {
         check(uid() == u) { "AUTH_ACCOUNT_CHANGED" }
         require(budget == null || (budget.valid() && budget.categoryId == categoryId)) { "INVALID_BUDGET" }
@@ -838,6 +854,7 @@ class AppRepository @Inject constructor(
             if (budget == null) tx.delete(ref)
             else tx.set(ref, budget.copy(updatedAt = maxOf(System.currentTimeMillis(), (revision ?: 0) + 1)).payload())
             fenceUpdate?.let { tx.update(restoreOpDoc(u), it()) }
+            extraWrite?.invoke(tx)
             Unit
         }.await()
     }
@@ -1067,7 +1084,8 @@ class AppRepository @Inject constructor(
         backup: BackupFormat.ParsedBackup,
         expectedUid: String,
         beforeMergeExpenseRead: ((List<String>) -> Unit)? = null,
-    ): Result<RestoreUtils.RestoreResult> = backupRestore.restoreBackup(backup, expectedUid, beforeMergeExpenseRead)
+        afterMergePostExpenseStep: ((String) -> Unit)? = null,
+    ): Result<RestoreUtils.RestoreResult> = backupRestore.restoreBackup(backup, expectedUid, beforeMergeExpenseRead, afterMergePostExpenseStep)
 
     suspend fun planReplace(backup: BackupFormat.ParsedBackup): Result<ReplacePlanner.ReplacePlan> =
         backupRestore.planReplace(backup)
