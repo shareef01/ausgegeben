@@ -18,6 +18,7 @@ import com.google.firebase.firestore.FirebaseFirestoreSettings
 import com.google.firebase.firestore.MemoryCacheSettings
 import com.google.firebase.firestore.Source
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.tasks.await
@@ -27,6 +28,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -1349,6 +1351,95 @@ class FirestoreEmulatorRecoveryTest {
         assertTrue(recUser.collection("recurringOccurrences").document(recA.id).get(Source.SERVER).await().exists())
         assertFalse(db.collection("users").document(uid).collection("meta").document("mergeProgress")
             .get(Source.SERVER).await().exists())
+    }
+
+    @Test
+    fun rel16_allTimeHistoryResumesBackfillAndTracksDeltasAndReplace() = runRecoveryTest {
+        val store = repository.allTimeHistoryStore
+        store.setPersistenceForTests(AllTimeHistoryStore.MemoryHistoryPersistence())
+        val baseTime = System.currentTimeMillis() - 60_000L
+        for (i in 0 until 7) {
+            seedExpense("pe11-$i", "Row $i", baseTime + i * 1000L)
+        }
+
+        // 1. Interrupt backfill after page 0 (3 rows) commits.
+        var firstPassReads = 0
+        val state1 = kotlinx.coroutines.withTimeout(15_000L) {
+            store.observe(
+                uid,
+                AllTimeHistoryStore.FaultHooks(
+                    pageSize = 3L,
+                    beforeBackfillPage = { _, pageIndex ->
+                        if (pageIndex == 1) error("QUOTA_WINDOW_INTERRUPTED")
+                    },
+                    onBackfillPage = { firstPassReads += it },
+                ),
+            ).first { it.error && it.items.size == 3 }
+        }
+        assertEquals(3, firstPassReads)
+        assertTrue(state1.incomplete)
+
+        // 2. Drop in-memory session (simulating app restart) and resume from persisted cursor.
+        store.resetInMemoryForTests()
+        var resumedReads = 0
+        val state2 = kotlinx.coroutines.withTimeout(15_000L) {
+            store.observe(
+                uid,
+                AllTimeHistoryStore.FaultHooks(
+                    pageSize = 3L,
+                    onBackfillPage = { resumedReads += it },
+                ),
+            ).first { !it.incomplete && it.items.size == 7 }
+        }
+        assertEquals(4, resumedReads)
+        assertEquals(7, state2.items.size)
+
+        // 3. Warm toggle back to All Time: 0 backfill reads.
+        var toggleReads = 0
+        val state3 = kotlinx.coroutines.withTimeout(5_000L) {
+            store.observe(
+                uid,
+                AllTimeHistoryStore.FaultHooks(
+                    pageSize = 3L,
+                    onBackfillPage = { toggleReads += it },
+                ),
+            ).first { !it.incomplete && it.items.size == 7 }
+        }
+        assertEquals(0, toggleReads)
+        assertEquals(7, state3.items.size)
+
+        // 4. Live create, soft-delete, and Replace recovery-generation invalidation.
+        val states = kotlinx.coroutines.flow.MutableStateFlow<AllTimeHistoryStore.SnapshotState?>(null)
+        val collector = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            store.observe(uid).collect { states.value = it }
+        }
+        try {
+            kotlinx.coroutines.withTimeout(10_000L) { states.first { it != null && !it.incomplete && it.items.size == 7 } }
+            val createdId = repository.insertExpense(expense("Live PE-11"), null).getOrThrow()
+            kotlinx.coroutines.withTimeout(10_000L) { states.first { it?.items?.any { e -> e.id == createdId } == true } }
+
+            val createdRow = states.value!!.items.first { it.id == createdId }
+            assertTrue(repository.deleteRecordExpense(createdRow, uid).isSuccess)
+            kotlinx.coroutines.withTimeout(10_000L) { states.first { it?.items?.none { e -> e.id == createdId } == true } }
+
+            val replaceBackup = backupOf(
+                backupExpense("pe11-rep-a", "Replaced A"),
+                backupExpense("pe11-rep-b", "Replaced B"),
+            )
+            assertTrue(repository.executeReplace(replaceBackup, uid).isSuccess)
+            val afterReplace = kotlinx.coroutines.withTimeout(15_000L) {
+                states.first {
+                    it != null && !it.incomplete &&
+                        it.items.map { e -> e.id }.toSet() == setOf("pe11-rep-a", "pe11-rep-b")
+                }
+            }
+            assertEquals(2, afterReplace!!.items.size)
+        } finally {
+            collector.cancel()
+        }
+
+        assertTrue(store.clear(uid))
+        assertNull(store.getCompleteCorpus(uid))
     }
 
     // ---- rel11: recurring receipt identity + quarantine ---------------------------------
