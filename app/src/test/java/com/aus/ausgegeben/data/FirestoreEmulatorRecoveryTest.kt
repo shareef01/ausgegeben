@@ -1190,7 +1190,13 @@ class FirestoreEmulatorRecoveryTest {
         seed.commit().await()
         var captureReads = 0
         val first = repository.executeReplace(replace, uid, ReplacePlanner.ReplaceFaultHooks(
-            onExpenseRead = { captureReads += it }, afterCapturePage = { error("TEST_CAPTURE_INTERRUPTED") },
+            onExpenseRead = { captureReads += it },
+            afterCapturePage = {
+                val checkpointed = checkNotNull(repository.getRestoreOperation(uid))
+                val expiresAt = checkNotNull(checkpointed.progress?.leaseExpiresAt)
+                assertTrue(expiresAt - checkpointed.updatedAt > 180_000L)
+                error("TEST_CAPTURE_INTERRUPTED")
+            },
         ))
         assertEquals("TEST_CAPTURE_INTERRUPTED", first.exceptionOrNull()?.message)
         val paused = checkNotNull(repository.getRestoreOperation(uid))

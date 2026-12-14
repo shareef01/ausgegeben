@@ -84,6 +84,7 @@ it.runIf(phase === 'capture-resume')('seals that same capture using only one rem
   expect(before).toMatchObject({
     phase: 'PREPARING', captureCheckpoint: { stage: 'expenses', afterId: 'old-299', expenseRows: 300 },
   });
+  expect(before.progress!.leaseExpiresAt! - before.progress!.lastBatchCommittedAt!).toBeGreaterThan(180_000);
   await rulesEnv().withSecurityRulesDisabled(async context => {
     await context.firestore().doc(`users/${TEST_UID}/meta/restoreOperation`).update({ 'progress.leaseExpiresAt': 1 });
   });

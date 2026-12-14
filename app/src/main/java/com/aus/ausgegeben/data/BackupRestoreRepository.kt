@@ -37,6 +37,8 @@ import kotlinx.coroutines.tasks.await
  */
 internal const val SNAPSHOT_CHUNK_SIZE = 300
 
+private const val CAPTURE_LEASE_DURATION_MS = 240_000L
+
 /**
  * Most expense or receipt chunks one snapshot may have. firestore.rules accepts only
  * chunk_0..99 and receipt_chunk_0..99, which caps how much one account can park in
@@ -854,7 +856,7 @@ internal class BackupRestoreRepository(
                     // Capture must hold a continuous fence across the authoritative ledger read.
                     leaseExpiresAt = now + if (targetPhase == ReplacePlanner.RestorePhase.PREPARING &&
                         (!isResume || existingOp?.snapshotMeta == null)
-                    ) 240_000L else 60_000L,
+                    ) CAPTURE_LEASE_DURATION_MS else 60_000L,
                     fencingToken = fencingToken,
                 ),
             )
@@ -1214,7 +1216,8 @@ internal class BackupRestoreRepository(
                 put("updatedAt", ts)
                 put("progress.fencingToken", fencingToken)
                 put("progress.leaseHolder", currentClientId)
-                put("progress.leaseExpiresAt", System.currentTimeMillis() + 60_000L)
+                val leaseDuration = if (step == ReplacePlanner.CAPTURING_SNAPSHOT) CAPTURE_LEASE_DURATION_MS else 60_000L
+                put("progress.leaseExpiresAt", System.currentTimeMillis() + leaseDuration)
                 put("progress.lastBatchCommittedAt", ts)
                 put("progress.step", step)
                 if (batchIndex != null) put("progress.batchIndex", batchIndex)

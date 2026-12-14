@@ -49,7 +49,7 @@ export async function dismissRestoreJournal(userId: string): Promise<void> {
 }
 
 export const RECOVERY_LEASE_DURATION_MS = 60_000;
-// Capture performs a single authoritative ledger read while ordinary writes are paused.
+// Capture pages can take longer to materialize on large ledgers.
 const CAPTURE_LEASE_DURATION_MS = 240_000;
 export const CAPTURING_SNAPSHOT = 'capturing_snapshot';
 export const RECOVERY_QUOTA_ERROR = 'RESOURCE_EXHAUSTED';
@@ -95,7 +95,8 @@ export function restoreFenceUpdatePayload(fence: RestoreFence): Record<string, u
     updatedAt: ts,
     'progress.fencingToken': fence.fencingToken,
     'progress.leaseHolder': fence.holderId,
-    'progress.leaseExpiresAt': Date.now() + RECOVERY_LEASE_DURATION_MS,
+    'progress.leaseExpiresAt': Date.now() + (fence.step === CAPTURING_SNAPSHOT
+      ? CAPTURE_LEASE_DURATION_MS : RECOVERY_LEASE_DURATION_MS),
     'progress.lastBatchCommittedAt': ts,
     'progress.step': fence.step,
     ...(fence.batchIndex !== undefined ? { 'progress.batchIndex': fence.batchIndex } : {}),
