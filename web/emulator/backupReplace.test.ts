@@ -19,7 +19,7 @@ import { restoreBackup } from '@/services/backupRestore';
 import { MAX_SNAPSHOT_CHUNKS } from '@/services/restoreLimits';
 import { expenseRepository } from '@/repositories/expenseRepository';
 import { restoreQuotaWindow, quotaExhausted } from './restoreQuotaWindow';
-import { acquireRecoveryLease } from '@/services/restoreOperation';
+import { acquireRecoveryLease, expenseWriteFence } from '@/services/restoreOperation';
 import {
   createSafetySnapshot,
   dismissCompletedOperation,
@@ -467,7 +467,7 @@ describe('backupReplace on real Firestore emulator with rules enforced', () => {
       .toEqual(original.expenses.map(row => row.id).sort());
   });
 
-  it('observes stale queued creates and edits reaching the ledger after a completed recovery', async () => {
+  it('rejects stale queued creates and edits after recovery even when the row revision survived', async () => {
     const db = enforcedFirestore();
     const offline = rulesEnv().authenticatedContext(TEST_UID, { email_verified: true }).firestore();
     const backup = createTestBackup({ numExpenses: 1 });
@@ -478,8 +478,14 @@ describe('backupReplace on real Firestore emulator with rules enforced', () => {
     await setDoc(doc(db, path.join('/'), row.id), { ...row, updatedAt: revision });
     await disableNetwork(offline);
     const queued = Promise.allSettled([
-      setDoc(doc(offline, path.join('/'), 'offline-created'), { ...row, id: 'offline-created', updatedAt: revision }),
-      updateDoc(doc(offline, path.join('/'), row.id), { note: 'Queued before recovery', updatedAt: revision }),
+      setDoc(doc(offline, path.join('/'), 'offline-created'), {
+        ...row, id: 'offline-created', updatedAt: revision, writeFence: expenseWriteFence(''),
+      }),
+      setDoc(doc(offline, path.join('/'), 'legacy-created'), { ...row, id: 'legacy-created', updatedAt: revision }),
+      updateDoc(doc(offline, path.join('/'), row.id), {
+        note: 'Queued before recovery', updatedAt: revision, writeFence: expenseWriteFence(''),
+      }),
+      updateDoc(doc(offline, path.join('/'), row.id), { note: 'Queued by legacy client', updatedAt: revision }),
     ]);
     try {
       await expect(executeReplace(backup, TEST_UID, { failAfterSnapshot: true })).rejects.toThrow('FAULT_INJECTED_AFTER_SNAPSHOT');
@@ -488,9 +494,18 @@ describe('backupReplace on real Firestore emulator with rules enforced', () => {
     } finally {
       await enableNetwork(offline);
     }
-    expect((await queued).map(result => result.status)).toEqual(['fulfilled', 'fulfilled']);
-    expect((await getDoc(doc(db, path.join('/'), 'offline-created'))).exists()).toBe(true);
-    expect((await getDoc(doc(db, path.join('/'), row.id))).data()?.note).toBe('Queued before recovery');
+    expect(await queued).toEqual(Array.from({ length: 4 }, () => ({
+      status: 'rejected', reason: expect.objectContaining({ code: 'permission-denied' }),
+    })));
+    expect((await getDoc(doc(db, path.join('/'), 'offline-created'))).exists()).toBe(false);
+    expect((await getDoc(doc(db, path.join('/'), 'legacy-created'))).exists()).toBe(false);
+    const restored = doc(db, path.join('/'), row.id);
+    expect((await getDoc(restored)).data()?.note).toBe(row.note);
+    await expenseRepository.updateExpense({ ...row, note: 'Current edit' });
+    const created = await expenseRepository.insertExpense({ ...row, note: 'Current create' });
+    expect((await getDoc(doc(db, path.join('/'), created))).data()?.note).toBe('Current create');
+    await expect(updateDoc(restored, { note: 'Legacy patch inheriting current fence' })).rejects.toMatchObject({ code: 'permission-denied' });
+    expect((await getDoc(restored)).data()?.note).toBe('Current edit');
   });
 
   it('rejects a stale offline ledger write after reconnect and permits reauthenticated account deletion', async () => {

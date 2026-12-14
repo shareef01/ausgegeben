@@ -125,7 +125,16 @@ class RecurringRepository @Inject constructor(private val client: FirestoreClien
             if(state == "absent" && existing.exists() && existing.getString("idempotencyKey")!=key)
                 throw RecurringIssueException(RecurringIssue("RECURRING_IDENTITY_CONFLICT", id, date, Recurrence.receiptId(id,date), "", expenseId))
             if(!receiptSnap.exists()) {
-                if(!existing.exists()) tx.set(expense,mapOf("amount" to template.amount,"categoryId" to template.categoryId,"note" to template.note.trim().take(2000),"transactionType" to template.transactionType,"dateMillis" to Recurrence.millis(date,template.timeZone),"updatedAt" to now,"idempotencyKey" to key))
+                if (!existing.exists()) {
+                    val recovery = tx.get(restoreOpDoc(u))
+                    tx.set(expense, mapOf(
+                        "amount" to template.amount, "categoryId" to template.categoryId,
+                        "note" to template.note.trim().take(2000), "transactionType" to template.transactionType,
+                        "dateMillis" to Recurrence.millis(date, template.timeZone), "updatedAt" to now,
+                        "idempotencyKey" to key,
+                        "writeFence" to expenseWriteFence(expenseRecoveryGeneration(recovery)),
+                    ))
+                }
                 tx.set(receipt,mapOf("templateId" to id,"scheduledDate" to date,"expenseId" to expenseId,"createdAt" to now))
             }
             val index=template.nextIndex+1; val next=template.copy(nextIndex=index,nextDate=Recurrence.date(template,index),updatedAt=maxOf(now,template.updatedAt+1))

@@ -910,6 +910,12 @@ class FirestoreEmulatorRecoveryTest {
     )
 
     private suspend fun seedExpense(id: String, note: String, updatedAt: Long, extra: Map<String, Any> = emptyMap()) {
+        val generation = expenseRecoveryGeneration(
+            db.collection("users").document(uid).collection("meta").document("restoreOperation").get(Source.SERVER).await(),
+        )
+        val fence = if (generation.isNotEmpty() && "writeFence" !in extra) {
+            mapOf("writeFence" to expenseWriteFence(generation))
+        } else emptyMap()
         expenseRef(id).set(
             mapOf(
                 "amount" to 99.0,
@@ -918,7 +924,7 @@ class FirestoreEmulatorRecoveryTest {
                 "note" to note,
                 "transactionType" to "expense",
                 "updatedAt" to updatedAt,
-            ) + extra,
+            ) + fence + extra,
         ).await()
     }
 
@@ -1122,7 +1128,7 @@ class FirestoreEmulatorRecoveryTest {
         assertEquals("Original", expenseRef("rel-future").get(Source.SERVER).await().getString("note"))
     }
 
-    private suspend fun runWebContender(stage: String) {
+    private suspend fun runWebContender(stage: String, expenseId: String? = null) {
         val cwd = java.io.File(checkNotNull(System.getProperty("user.dir")))
         val web = java.io.File(if (java.io.File(cwd, "web").isDirectory) cwd else cwd.parentFile, "web")
         val runner = java.io.File(web, "node_modules/vitest/vitest.mjs")
@@ -1136,6 +1142,7 @@ class FirestoreEmulatorRecoveryTest {
             environment()["RECOVERY_CONTENTION_STAGE"] = stage
             environment()["RECOVERY_CONTENTION_UID"] = uid
             environment()["RECOVERY_CONTENTION_TOKEN"] = token
+            if (expenseId != null) environment()["RECOVERY_CONTENTION_EXPENSE_ID"] = expenseId
         }.start()
         try {
             check(process.waitFor(35, java.util.concurrent.TimeUnit.SECONDS) && process.exitValue() == 0) {
@@ -1225,6 +1232,46 @@ class FirestoreEmulatorRecoveryTest {
             check(ids.size == 1) { "Committed Merge prefix was read again" }
         }
         assertTrue("Merge failed: ${resumedMerge.exceptionOrNull()}", resumedMerge.isSuccess)
+    }
+
+    @Test
+    fun rel14_queuedAndroidCreatesAndEditsCannotCrossWebRecovery() = runRecoveryTest {
+        val original = expense("Before recovery").copy(id = "shared-offline-row", dateMillis = 1_700_000_000_000L)
+        val backup = backupOf(backupExpense(original.id, original.note))
+        assertTrue(repository.executeReplace(backup, uid).isSuccess)
+        val tracked = expenseRef(original.id)
+        val journal = db.collection("users").document(uid).collection("meta").document("restoreOperation")
+        val trackedListener = tracked.addSnapshotListener { _, _ -> }
+        val journalListener = journal.addSnapshotListener { _, _ -> }
+        try {
+            val before = tracked.get(Source.SERVER).await()
+            journal.get(Source.SERVER).await()
+            val stored = original.copy(amount = checkNotNull(before.getDouble("amount")))
+            db.disableNetwork().await()
+            val queuedId: String
+            try {
+                queuedId = repository.insertExpense(expense("Queued Android create"), null).getOrThrow()
+                repository.updateExpense(stored.copy(note = "Queued Android edit"), stored).getOrThrow()
+                assertTrue(expenseRef(queuedId).get(Source.CACHE).await().metadata.hasPendingWrites())
+                assertTrue(tracked.get(Source.CACHE).await().metadata.hasPendingWrites())
+                runWebContender("web-replaces", original.id)
+            } finally {
+                db.enableNetwork().await()
+            }
+            db.waitForPendingWrites().await()
+            assertTrue(!expenseRef(queuedId).get(Source.SERVER).await().exists())
+            val after = tracked.get(Source.SERVER).await()
+            assertEquals(original.note, after.getString("note"))
+            assertEquals(before.getLong("updatedAt"), after.getLong("updatedAt"))
+
+            repository.updateExpense(stored.copy(note = "New Android edit"), stored).getOrThrow()
+            val created = repository.insertExpense(expense("New Android create"), null).getOrThrow()
+            assertEquals("New Android edit", tracked.get(Source.SERVER).await().getString("note"))
+            assertEquals("New Android create", expenseRef(created).get(Source.SERVER).await().getString("note"))
+        } finally {
+            trackedListener.remove()
+            journalListener.remove()
+        }
     }
 
     // ---- rel11: recurring receipt identity + quarantine ---------------------------------

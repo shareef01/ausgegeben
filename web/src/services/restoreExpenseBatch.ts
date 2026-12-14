@@ -83,7 +83,7 @@ export function matchesRestoredExpense(stored: Record<string, unknown> | undefin
     (merge && (key === 'deleted' || key === 'deleteFence')) || stored[key] === value)) return false;
   return merge
     ? !Object.hasOwn(stored, 'deleted') && !Object.hasOwn(stored, 'deleteFence')
-    : Object.keys(stored).every(key => key === 'updatedAt' || Object.hasOwn(target.payload, key));
+    : Object.keys(stored).every(key => key === 'updatedAt' || key === 'writeFence' || Object.hasOwn(target.payload, key));
 }
 
 export interface RestoreExpenseFaultHooks {

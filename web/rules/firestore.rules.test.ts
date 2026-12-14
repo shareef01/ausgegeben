@@ -1872,4 +1872,36 @@ describe('durable recovery progress', () => {
     await assertFails(stale.commit());
     expect((await getDoc(expense)).data()?.note).toBe('Committed once');
   });
+
+  it('requires a fresh recovery-generation writeFence for ordinary expense creates and edits after recovery', async () => {
+    const uid = 'write-fence-owner';
+    const db = testEnv.authenticatedContext(uid, recentAuthClaims(true)).firestore();
+    const category = doc(db, categoryPath(uid, validExpense.categoryId));
+    const expense = doc(db, expensePath(uid, 'fenced-1'));
+    const now = Date.now();
+    await testEnv.withSecurityRulesDisabled(async context => {
+      await setDoc(doc(context.firestore(), category.path), validCategory);
+      await setDoc(doc(context.firestore(), `users/${uid}/meta/restoreOperation`), {
+        operationId: 'op-completed', ownerUid: uid, mode: 'replace', backupFingerprint: 'fixture',
+        phase: 'COMPLETED', createdAt: now - 1000, updatedAt: now,
+      });
+    });
+
+    const generation = 'op-completed:COMPLETED';
+    const nonceA = '11111111-1111-4111-8111-111111111111';
+    const nonceB = '22222222-2222-4222-8222-222222222222';
+
+    // Creates after recovery require a valid writeFence matching the current generation.
+    await assertFails(setDoc(expense, validExpense));
+    await assertFails(setDoc(expense, { ...validExpense, writeFence: { generation: '', nonce: nonceA } }));
+    await assertFails(setDoc(expense, { ...validExpense, writeFence: { generation, nonce: 'short' } }));
+    await assertFails(setDoc(expense, { ...validExpense, writeFence: { generation, nonce: nonceA, extra: true } }));
+    await assertSucceeds(setDoc(expense, { ...validExpense, writeFence: { generation, nonce: nonceA } }));
+
+    // Updates after recovery cannot omit writeFence (inheriting the stored fence), reuse the same nonce, or use a stale generation.
+    await assertFails(updateDoc(expense, { note: 'Legacy patch', updatedAt: now + 1 }));
+    await assertFails(updateDoc(expense, { note: 'Reused nonce', updatedAt: now + 1, writeFence: { generation, nonce: nonceA } }));
+    await assertFails(updateDoc(expense, { note: 'Stale generation', updatedAt: now + 1, writeFence: { generation: 'op-old:COMPLETED', nonce: nonceB } }));
+    await assertSucceeds(updateDoc(expense, { note: 'Fresh edit', updatedAt: now + 1, writeFence: { generation, nonce: nonceB } }));
+  });
 });

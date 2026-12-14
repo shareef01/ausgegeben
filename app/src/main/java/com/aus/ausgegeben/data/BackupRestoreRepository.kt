@@ -128,19 +128,19 @@ internal class BackupRestoreRepository(
 
         val progressRef = restoreOpDoc(u).parent.document(FirestorePaths.MERGE_PROGRESS_DOC)
         val fingerprint = ReplacePlanner.computeBackupFingerprint(backup)
-        val (operationId, nextBatch) = firestore.runTransaction { tx ->
+        val (operationId, nextBatch, generation) = firestore.runTransaction { tx ->
             val recovery = tx.get(restoreOpDoc(u))
             val current = tx.get(progressRef)
-            val generation = if (recovery.exists()) "${recovery.getString("operationId")}:${recovery.getString("phase")}" else ""
+            val generation = expenseRecoveryGeneration(recovery)
             if (current.getString("fingerprint") == fingerprint && current.getString("generation") == generation &&
                 current.getString("platform") == "android"
             ) {
-                checkNotNull(current.getString("operationId")) to checkNotNull(current.getLong("nextBatch")).toInt()
+                Triple(checkNotNull(current.getString("operationId")), checkNotNull(current.getLong("nextBatch")).toInt(), generation)
             } else {
                 val id = UUID.randomUUID().toString()
                 tx.set(progressRef, mapOf("operationId" to id, "nextBatch" to 0, "fingerprint" to fingerprint,
                     "generation" to generation, "platform" to "android"))
-                id to 0
+                Triple(id, 0, generation)
             }
         }.await()
         val categoryBatches = RestoreBatches.chunkByBudgetCheck(backup.categories.sortedBy { it.id }, 400) {
@@ -191,7 +191,9 @@ internal class BackupRestoreRepository(
             val ids = proposed.map { it.id }
             beforeMergeExpenseRead?.invoke(ids)
             val current = readStoredExpenseDocs(u, ids)
+            val writeFence = expenseWriteFence(generation)
             val remaining = proposed.filterNot { matchesRestoredExpense(current[it.id]?.data, it.payload, overwrite = false) }
+                .map { it.copy(payload = it.payload + ("writeFence" to writeFence)) }
             commitRestoredExpenses(u, remaining) { batch ->
                 batch.update(progressRef, mapOf("operationId" to operationId, "nextBatch" to categoryBatches.size + index + 1))
             }
@@ -391,7 +393,7 @@ internal class BackupRestoreRepository(
                 current == value
             }
         } && if (overwrite) {
-            stored.keys.all { it == "updatedAt" || fields.containsKey(it) }
+            stored.keys.all { it == "updatedAt" || it == "writeFence" || fields.containsKey(it) }
         } else {
             !stored.containsKey("deleted") && !stored.containsKey("deleteFence")
         }

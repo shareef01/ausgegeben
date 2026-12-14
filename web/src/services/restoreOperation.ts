@@ -54,6 +54,14 @@ const CAPTURE_LEASE_DURATION_MS = 240_000;
 export const CAPTURING_SNAPSHOT = 'capturing_snapshot';
 export const RECOVERY_QUOTA_ERROR = 'RESOURCE_EXHAUSTED';
 
+export function expenseRecoveryGeneration(operation?: { operationId?: unknown; phase?: unknown }): string {
+  return operation ? `${operation.operationId}:${operation.phase}` : '';
+}
+
+export function expenseWriteFence(generation: string) {
+  return { generation, nonce: crypto.randomUUID() };
+}
+
 export type ExpenseRecoveryDirection = 'replace' | 'rollback';
 export interface CaptureCheckpoint {
   stage: 'expenses' | 'receipts' | 'finalize';

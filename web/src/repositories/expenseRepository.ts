@@ -17,6 +17,7 @@ import { fromMinorUnits, toMinorUnits } from '@/utils/money';
 import { KeyedSingleFlight } from '@/utils/keyedSingleFlight';
 import { reconcilePendingExpenseSubmissions } from '@/services/expenseSubmissionJournal';
 import { trackQueuedWrite } from '@/services/queuedWrites';
+import { expenseRecoveryGeneration, expenseWriteFence } from '@/services/restoreOperation';
 import {
   ACCOUNT_DELETION_DOC,
   CATEGORIES_COLLECTION,
@@ -239,14 +240,18 @@ const REASSIGN_CHUNK_SIZE = 450;
  * blocking the ones they will.
  */
 async function reassignExpenses(
+  userId: string,
   docs: QueryDocumentSnapshot[],
   targetCategoryId: string,
 ): Promise<number> {
+  if (docs.length === 0) return 0;
+  const writeFence = expenseWriteFence(expenseRecoveryGeneration(await readExpenseRestore(userId)));
+  const patch = { categoryId: targetCategoryId, idempotencyKey: deleteField(), writeFence };
   let unfixable = 0;
   for (let i = 0; i < docs.length; i += REASSIGN_CHUNK_SIZE) {
     const chunk = docs.slice(i, i + REASSIGN_CHUNK_SIZE);
     const batch = writeBatch(fs()!);
-    chunk.forEach((d) => batch.update(d.ref, { categoryId: targetCategoryId, idempotencyKey: deleteField() }));
+    chunk.forEach((d) => batch.update(d.ref, patch));
     try {
       await batch.commit();
     } catch (error) {
@@ -256,7 +261,7 @@ async function reassignExpenses(
       if (!isPermissionDenied(error)) throw error;
       for (const item of chunk) {
         try {
-          await updateDoc(item.ref, { categoryId: targetCategoryId, idempotencyKey: deleteField() });
+          await updateDoc(item.ref, patch);
         } catch (itemError) {
           if (!isPermissionDenied(itemError)) throw itemError;
           unfixable += 1;
@@ -281,22 +286,24 @@ async function resumeCategoryTypeMigrations(userId: string): Promise<void> {
     }
     try {
       const linked = await expenseDocsForCategory(userId, category.id, true);
+      const patch = {
+        categoryId: category.id, transactionType: target, idempotencyKey: deleteField(),
+        writeFence: expenseWriteFence(expenseRecoveryGeneration(await readExpenseRestore(userId))),
+      };
       let unfixable = 0;
       for (let i = 0; i < linked.length; i += REASSIGN_CHUNK_SIZE) {
         const chunk = linked.slice(i, i + REASSIGN_CHUNK_SIZE);
         const batch = writeBatch(fs()!);
         // Coerce categoryId to canonical string id so legacy numeric-categoryId rows
         // satisfy validExpense() (AUS-A11) instead of wedging the migration forever.
-        chunk.forEach((expense) =>
-          batch.update(expense.ref, { categoryId: category.id, transactionType: target, idempotencyKey: deleteField() }),
-        );
+        chunk.forEach(expense => batch.update(expense.ref, patch));
         try {
           await batch.commit();
         } catch (error) {
           if (!isPermissionDenied(error)) throw error;
           for (const expense of chunk) {
             try {
-              await updateDoc(expense.ref, { categoryId: category.id, transactionType: target, idempotencyKey: deleteField() });
+              await updateDoc(expense.ref, patch);
             } catch (itemError) {
               if (!isPermissionDenied(itemError)) throw itemError;
               unfixable += 1;
@@ -429,7 +436,7 @@ async function deleteCategoryInto(userId: string, id: string, targetId?: string)
     } else {
       if (linked.length > 0) {
         if (targetId === UNCATEGORIZED_ID) await ensureUncategorizedCategory(userId);
-        await reassignExpenses(linked, targetId);
+        await reassignExpenses(userId, linked, targetId);
       }
       linked = await expenseDocsForCategory(userId, id);
       if (linked.length > 0) throw new CategoryInUseError();
@@ -881,9 +888,11 @@ export const expenseRepository = {
     const userId = uid(); if (!userId) throw new Error('Not signed in');
     if (expectedUid != null && userId !== expectedUid) throw new Error('AUTH_ACCOUNT_CHANGED');
     requireVerifiedEmail();
-    if (await this.isRestoreOperationActive()) {
+    const operation = await readExpenseRestore(userId);
+    if (isActiveExpenseRestore(operation)) {
       throw new Error('ACCOUNT_RESTORE_IN_PROGRESS');
     }
+    const writeFence = expenseWriteFence(expenseRecoveryGeneration(operation));
     if (idempotencyKey) {
       // Historical releases used random document ids. Find those first so upgrading a
       // user cannot create a deterministic second copy of an already-recorded expense.
@@ -897,12 +906,12 @@ export const expenseRepository = {
 
       const id = await expenseDocumentId(idempotencyKey);
       const ref = expDoc(userId, id);
-      const payload = expenseWritePayload(
+      const payload = { ...expenseWritePayload(
         { ...expense, id },
         // Historical rules bound the raw compatibility field. Identity itself has no
         // such limit because only the fixed-size hash is used as the document path.
         { updatedAt: now(), idempotencyKey: idempotencyKey.length < 128 ? idempotencyKey : undefined },
-      );
+      ), writeFence };
 
       // Check if document already exists in local cache before attempting transaction/network
       try {
@@ -916,9 +925,11 @@ export const expenseRepository = {
       // A transaction needs the server, so with no network go straight to the queued write.
       try {
         if (isKnownOffline()) throw new Error('client is offline');
+        if (uid() !== userId) throw new Error('AUTH_ACCOUNT_CHANGED');
         const created = await runTransaction(fs()!, async (transaction) => {
           const existing = await transaction.get(ref);
           if (existing.exists()) return false;
+          if (uid() !== userId) throw new Error('AUTH_ACCOUNT_CHANGED');
           transaction.set(ref, payload);
           return true;
         });
@@ -935,6 +946,7 @@ export const expenseRepository = {
           }
           // Known offline: the server acknowledgement cannot arrive, so report the
           // entry as queued at once rather than after the grace period.
+          if (uid() !== userId) throw new Error('AUTH_ACCOUNT_CHANGED');
           await settleOrQueue(setDoc(ref, payload), 0);
           emitDataChanged();
           return id;
@@ -943,12 +955,13 @@ export const expenseRepository = {
       }
     }
     const id = crypto.randomUUID();
+    if (uid() !== userId) throw new Error('AUTH_ACCOUNT_CHANGED');
     await settleOrQueue(setDoc(
       expDoc(userId, id),
-      expenseWritePayload(
+      { ...expenseWritePayload(
         { ...expense, id },
         { updatedAt: now(), idempotencyKey },
-      ),
+      ), writeFence },
     ));
     emitDataChanged();
     return id;
@@ -963,7 +976,8 @@ export const expenseRepository = {
     if (!userId) throw new Error('Not signed in');
     if (!expense.id) throw new Error('EXPENSE_NOT_FOUND');
     requireVerifiedEmail();
-    if (await this.isRestoreOperationActive()) {
+    const operation = await readExpenseRestore(userId);
+    if (isActiveExpenseRestore(operation)) {
       throw new Error('ACCOUNT_RESTORE_IN_PROGRESS');
     }
     const existing = await getDoc(expDoc(userId, expense.id));
@@ -979,6 +993,7 @@ export const expenseRepository = {
     );
     // Nothing changed: no write, so no new revision and the row keeps its key.
     if (Object.keys(patch).length === 0) return;
+    if (uid() !== userId) throw new Error('AUTH_ACCOUNT_CHANGED');
     try {
       await settleOrQueue(updateDoc(
         expDoc(userId, expense.id),
@@ -986,6 +1001,7 @@ export const expenseRepository = {
           ...patch,
           updatedAt: Math.max(now(), existingUpdatedAt),
           idempotencyKey: deleteField(),
+          writeFence: expenseWriteFence(expenseRecoveryGeneration(operation)),
         } as Record<string, any>,
       ));
     } catch (err: any) {
@@ -1011,7 +1027,7 @@ export const expenseRepository = {
     await settleOrQueue(updateDoc(ref, {
       deleted: true,
       deleteFence: {
-        generation: operation ? `${operation.operationId}:${operation.phase}` : '',
+        generation: expenseRecoveryGeneration(operation),
         revision: expense.updatedAt ?? null,
       },
     }));
@@ -1265,7 +1281,7 @@ async function repairOrphanPage(userId: string, cursor: string | null): Promise<
   let unfixable = 0;
   if (orphans.length > 0) {
     await ensureUncategorizedCategory(userId);
-    unfixable = await reassignExpenses(orphans, UNCATEGORIZED_ID);
+    unfixable = await reassignExpenses(userId, orphans, UNCATEGORIZED_ID);
   }
   return {
     unfixable,

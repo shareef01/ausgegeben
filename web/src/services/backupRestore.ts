@@ -10,6 +10,7 @@ import { commitRestoredExpenses, matchesRestoredExpense, readStoredExpenses } fr
 import { usePreferencesStore } from '@/services/preferencesStore';
 import { sanitizeSyncedPreferences } from '@/services/preferencesSync';
 import { beginCriticalOperation } from '@/services/staleBuild';
+import { expenseRecoveryGeneration, expenseWriteFence } from '@/services/restoreOperation';
 import {
   CATEGORIES_COLLECTION,
   META_COLLECTION,
@@ -153,13 +154,13 @@ export async function restoreBackup(
     const progress = await runTransaction(db, async tx => {
       const recovery = (await tx.get(restoreRef)).data();
       const current = (await tx.get(progressRef)).data();
-      const generation = recovery ? `${recovery.operationId}:${recovery.phase}` : '';
+      const generation = expenseRecoveryGeneration(recovery);
       if (current?.fingerprint === fingerprint && current.generation === generation && current.platform === 'web') {
-        return { operationId: current.operationId as string, nextBatch: current.nextBatch as number };
+        return { operationId: current.operationId as string, nextBatch: current.nextBatch as number, generation };
       }
       const next = { operationId: crypto.randomUUID(), nextBatch: 0 };
       tx.set(progressRef, { ...next, fingerprint, generation, platform: 'web' });
-      return next;
+      return { ...next, generation };
     });
     const orderById = <T extends { id: string }>(rows: readonly T[]) =>
       [...rows].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
@@ -221,7 +222,9 @@ export async function restoreBackup(
       const ids = proposed.map(row => row.id);
       await faultHooks?.beforeExpenseRead?.(ids);
       const current = await readStoredExpenses(db, expectedUid, ids);
-      const remaining = proposed.filter(row => !matchesRestoredExpense(current.get(row.id), row, true));
+      const writeFence = expenseWriteFence(progress.generation);
+      const remaining = proposed.filter(row => !matchesRestoredExpense(current.get(row.id), row, true))
+        .map(row => ({ ...row, payload: { ...row.payload, writeFence } }));
       await commitRestoredExpenses(db, expectedUid, remaining, {
         patchBatch: batch => batch.update(progressRef, {
           operationId: progress.operationId, nextBatch: categoryBatches.length + index + 1,

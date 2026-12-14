@@ -57,6 +57,11 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
+internal fun expenseRecoveryGeneration(operation: DocumentSnapshot?): String =
+    if (operation?.exists() == true) "${operation.getString("operationId")}:${operation.getString("phase")}" else ""
+
+internal fun expenseWriteFence(generation: String) = mapOf("generation" to generation, "nonce" to UUID.randomUUID().toString())
+
 @Singleton
 class AppRepository @Inject constructor(
     @ApplicationContext private val appContext: Context,
@@ -914,9 +919,6 @@ class AppRepository @Inject constructor(
         null // A missing offline cache entry is provisional until the Rules check replay.
     }
 
-    private suspend fun isRestoreOperationActive(uid: String): Boolean =
-        isActiveExpenseRestore(readExpenseRestore(uid))
-
     private fun isActiveExpenseRestore(snapshot: DocumentSnapshot?): Boolean {
         val phase = snapshot?.getString("phase") ?: return false
         if (phase == "COMPLETED" || phase == "ROLLED_BACK") return false
@@ -930,9 +932,11 @@ class AppRepository @Inject constructor(
         val u = uid() ?: throw IllegalStateException("Not signed in")
         check(expectedUid == null || u == expectedUid) { "AUTH_ACCOUNT_CHANGED" }
         requireVerifiedEmail()
-        if (isRestoreOperationActive(u)) {
+        val operation = readExpenseRestore(u)
+        if (isActiveExpenseRestore(operation)) {
             throw IllegalStateException("ACCOUNT_RESTORE_IN_PROGRESS")
         }
+        val writeFence = expenseWriteFence(expenseRecoveryGeneration(operation))
         if (idempotencyKey != null) {
             // Historical releases used random ids. Return an existing legacy row before
             // deriving the modern identity so an upgrade does not duplicate history.
@@ -954,7 +958,7 @@ class AppRepository @Inject constructor(
             val ref = expDoc(u, id)
             // The raw legacy-lookup field is rules-bounded; deterministic identity is
             // fixed-size and therefore still supports arbitrarily long caller keys.
-            val payload = expensePayload(e, idempotencyKey.takeIf { it.length < 128 })
+            val payload = expensePayload(e, idempotencyKey.takeIf { it.length < 128 }) + ("writeFence" to writeFence)
 
             // Cache-first lookup to allow offline idempotent insertion
             val cached = try { ref.get(Source.CACHE).await() } catch (_: Exception) { null }
@@ -992,14 +996,16 @@ class AppRepository @Inject constructor(
             amount = roundAmount(expense.amount),
             note = expense.note.trim().take(2000)
         )
-        submitExpenseWrite(u) { expDoc(u, id).set(expensePayload(e, idempotencyKey)) }.awaitOrQueue()
+        val payload = expensePayload(e, idempotencyKey) + ("writeFence" to writeFence)
+        submitExpenseWrite(u) { expDoc(u, id).set(payload) }.awaitOrQueue()
         id
     }
 
     override suspend fun updateExpense(expense: Expense, original: Expense?): Result<Unit> = runSuspendCatching {
         val u = uid() ?: throw IllegalStateException("Not signed in")
         requireVerifiedEmail()
-        if (isRestoreOperationActive(u)) {
+        val operation = readExpenseRestore(u)
+        if (isActiveExpenseRestore(operation)) {
             throw IllegalStateException("ACCOUNT_RESTORE_IN_PROGRESS")
         }
         val snap = expDoc(u, expense.id).get().await()
@@ -1015,6 +1021,7 @@ class AppRepository @Inject constructor(
         val storedUpdatedAt = snap.getLong("updatedAt") ?: 0L
         payload["updatedAt"] = maxOf(System.currentTimeMillis(), storedUpdatedAt)
         payload["idempotencyKey"] = FieldValue.delete()
+        payload["writeFence"] = expenseWriteFence(expenseRecoveryGeneration(operation))
         try {
             submitExpenseWrite(u) { expDoc(u, expense.id).update(payload) }.awaitOrQueue()
         } catch (e: FirebaseFirestoreException) {
@@ -1039,9 +1046,7 @@ class AppRepository @Inject constructor(
         val ref = expDoc(uid, id)
         val snapshot = ref.get().await()
         if (!snapshot.exists() || snapshot.getBoolean("deleted") == true) return@runSuspendCatching
-        val generation = if (operation?.exists() == true) {
-            "${operation.getString("operationId")}:${operation.getString("phase")}"
-        } else ""
+        val generation = expenseRecoveryGeneration(operation)
         submitExpenseWrite(uid) {
             ref.update(mapOf(
                 "deleted" to true,
@@ -1304,6 +1309,7 @@ class AppRepository @Inject constructor(
                 "categoryId" to categoryId,
                 "transactionType" to transactionType,
                 "idempotencyKey" to FieldValue.delete(),
+                "writeFence" to expenseWriteFence(expenseRecoveryGeneration(readExpenseRestore(u))),
             )
             docs.chunked(450).forEach { chunk ->
                 try {
@@ -1393,15 +1399,18 @@ class AppRepository @Inject constructor(
      * Mirrors reassignExpenses() in the web repository.
      */
     private suspend fun reassignExpenses(
+        uid: String,
         docs: List<DocumentSnapshot>,
         toCategoryId: String,
     ): Int {
+        if (docs.isEmpty()) return 0
         var unfixable = 0
         // Omit updatedAt (web parity) so rows with slightly skewed future timestamps
         // preserve their stored updatedAt under monotonicallyIncreasingUpdatedAt().
         val updateMap = mapOf(
             "categoryId" to toCategoryId,
             "idempotencyKey" to FieldValue.delete(),
+            "writeFence" to expenseWriteFence(expenseRecoveryGeneration(readExpenseRestore(uid))),
         )
         docs.chunked(450).forEach { chunk ->
             try {
@@ -1440,7 +1449,7 @@ class AppRepository @Inject constructor(
         u: String,
         fromCategoryId: String,
         toCategoryId: String,
-    ): Int = reassignExpenses(expenseDocsForCategory(u, fromCategoryId), toCategoryId)
+    ): Int = reassignExpenses(u, expenseDocsForCategory(u, fromCategoryId), toCategoryId)
 
     private suspend fun deleteCategoryInto(u: String, fromCategoryId: String, toCategoryId: String?) {
         val source = catDoc(u, fromCategoryId)
@@ -1458,7 +1467,7 @@ class AppRepository @Inject constructor(
             } else {
                 if (linked.isNotEmpty()) {
                     if (toCategoryId == UNCATEGORIZED_ID) ensureUncategorizedCategory(u)
-                    reassignExpenses(linked, toCategoryId)
+                    reassignExpenses(u, linked, toCategoryId)
                 }
                 linked = expenseDocsForCategory(u, fromCategoryId)
                 if (linked.isNotEmpty()) throw CategoryInUseException()
@@ -1519,7 +1528,7 @@ class AppRepository @Inject constructor(
         }
         val unfixable = if (orphans.isNotEmpty()) {
             ensureUncategorizedCategory(u)
-            reassignExpenses(orphans, UNCATEGORIZED_ID)
+            reassignExpenses(u, orphans, UNCATEGORIZED_ID)
         } else 0
         Log.i(TAG, "Repaired ${orphans.size - unfixable} orphaned expense(s), $unfixable unfixable")
         return OrphanRepairPageResult(
