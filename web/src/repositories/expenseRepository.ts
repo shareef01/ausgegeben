@@ -379,7 +379,7 @@ async function readExpenseRestore(uid: string): Promise<DocumentData | undefined
 
 function isActiveExpenseRestore(operation: DocumentData | undefined): boolean {
   if (!operation || operation.phase === 'COMPLETED' || operation.phase === 'ROLLED_BACK') return false;
-  if (operation.snapshotMeta) return true;
+  if (operation.snapshotMeta || operation.captureCheckpoint) return true;
   if (!['PREPARING', 'SNAPSHOT_READY', 'APPLYING', 'VERIFYING', 'ROLLING_BACK'].includes(operation.phase)) return false;
   const expiresAt = operation.progress?.leaseExpiresAt;
   return !(typeof expiresAt === 'number' && expiresAt > 0 && expiresAt < Date.now());

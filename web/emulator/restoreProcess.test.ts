@@ -55,3 +55,45 @@ it.runIf(phase === 'resume')('resumes that same checkpoint in a fresh process an
   const ledger = await getDocs(collection(enforcedFirestore(), 'users', TEST_UID, 'expenses'));
   expect(ledger.size).toBe(401);
 });
+
+it.runIf(phase === 'capture-interrupt')('kills the process after the source page and cursor commit together', async () => {
+  await resetEnforcedHarness();
+  await rulesEnv().withSecurityRulesDisabled(async context => {
+    const fixture = context.firestore();
+    const batch = fixture.batch();
+    batch.set(fixture.doc(`users/${TEST_UID}/categories/food`), { ...backup.categories[0], updatedAt: 1000 });
+    for (const [index, row] of backup.expenses.slice(0, 301).entries()) {
+      const id = `old-${String(index).padStart(3, '0')}`;
+      batch.set(fixture.doc(`users/${TEST_UID}/expenses/${id}`), { ...row, id, updatedAt: 1000 });
+    }
+    await batch.commit();
+  });
+  await executeReplace(backup, TEST_UID, {
+    afterCapturePage(checkpoint) {
+      if (checkpoint.stage === 'expenses' && checkpoint.expenseRows === 300) {
+        process.stdout.write('CAPTURE_CHECKPOINT_COMMITTED\n', () => process.kill(process.pid, 'SIGKILL'));
+        return new Promise<void>(() => {});
+      }
+    },
+  });
+  throw new Error('Expected process termination');
+});
+
+it.runIf(phase === 'capture-resume')('seals that same capture using only one remaining source expense read', async () => {
+  const before = (await getRestoreOperation(TEST_UID))!;
+  expect(before).toMatchObject({
+    phase: 'PREPARING', captureCheckpoint: { stage: 'expenses', afterId: 'old-299', expenseRows: 300 },
+  });
+  await rulesEnv().withSecurityRulesDisabled(async context => {
+    await context.firestore().doc(`users/${TEST_UID}/meta/restoreOperation`).update({ 'progress.leaseExpiresAt': 1 });
+  });
+  let delivered = 0;
+  await expect(resumeReplace(before, backup, TEST_UID, {
+    onExpenseRead(count) { delivered += count; },
+    failAfterSnapshot: true,
+  })).rejects.toThrow('FAULT_INJECTED_AFTER_SNAPSHOT');
+  expect(delivered).toBe(1);
+  expect(await getRestoreOperation(TEST_UID)).toMatchObject({
+    phase: 'FAILED_RECOVERABLE', snapshotMeta: { totalExpenses: 301 },
+  });
+});

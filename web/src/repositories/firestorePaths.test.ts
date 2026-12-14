@@ -14,6 +14,7 @@ import {
   EXPENSES_COLLECTION,
   INTENTIONALLY_RETAINED_USER_DOCS,
   META_COLLECTION,
+  MERGE_PROGRESS_DOC,
   PREFERENCES_DOC,
   RESTORE_OPERATION_DOC,
   RESTORE_SNAPSHOT_COLLECTION,
@@ -42,6 +43,7 @@ describe('firestorePaths registry (DEL-1)', () => {
       { collection: META_COLLECTION, id: DEDUPE_DOC, label: 'meta/dedupe' },
       { collection: META_COLLECTION, id: ACCOUNT_DELETION_DOC, label: 'meta/accountDeletion' },
       { collection: META_COLLECTION, id: RESTORE_OPERATION_DOC, label: 'meta/restoreOperation' },
+      { collection: META_COLLECTION, id: MERGE_PROGRESS_DOC, label: 'meta/mergeProgress' },
     ];
 
     for (const doc of namedDocs) {
@@ -120,7 +122,7 @@ describe('firestorePaths registry (DEL-1)', () => {
     const docIdLiterals = new Set(
       [...rules.matchAll(/docId == '([\w-]+)'/g)].map((m) => m[1]),
     );
-    expect(docIdLiterals).toEqual(new Set([PREFERENCES_DOC, DEDUPE_DOC, ACCOUNT_DELETION_DOC, RESTORE_OPERATION_DOC]));
+    expect(docIdLiterals).toEqual(new Set([PREFERENCES_DOC, DEDUPE_DOC, ACCOUNT_DELETION_DOC, RESTORE_OPERATION_DOC, MERGE_PROGRESS_DOC]));
   });
 });
 

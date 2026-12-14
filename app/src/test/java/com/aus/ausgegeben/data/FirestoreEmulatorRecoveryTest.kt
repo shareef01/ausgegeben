@@ -1178,6 +1178,49 @@ class FirestoreEmulatorRecoveryTest {
         assertEquals(web, repository.getRestoreOperation(uid))
     }
 
+    @Test
+    fun rel13_captureAndMergeResumeWithServerCursors() = runRecoveryTest {
+        val replace = backupOf(backupExpense("replacement", "Replacement"))
+        val originalIds = (0..300).map { "original-$it" }
+        val seed = db.batch()
+        for (id in originalIds) seed.set(expenseRef(id), mapOf(
+            "amount" to 11.0, "dateMillis" to 1_700_000_000_000L, "categoryId" to categoryId,
+            "note" to "Original", "transactionType" to "expense", "updatedAt" to 1000L,
+        ))
+        seed.commit().await()
+        var captureReads = 0
+        val first = repository.executeReplace(replace, uid, ReplacePlanner.ReplaceFaultHooks(
+            onExpenseRead = { captureReads += it }, afterCapturePage = { error("TEST_CAPTURE_INTERRUPTED") },
+        ))
+        assertEquals("TEST_CAPTURE_INTERRUPTED", first.exceptionOrNull()?.message)
+        val paused = checkNotNull(repository.getRestoreOperation(uid))
+        assertEquals(300, paused.captureCheckpoint?.expenseRows)
+        assertEquals(300, captureReads)
+        val blocked = runCatching { expenseRef(originalIds.first()).update("note", "Keep original").await() }
+        assertEquals(com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED,
+            (blocked.exceptionOrNull() as? com.google.firebase.firestore.FirebaseFirestoreException)?.code)
+        val resumed = repository.resumeReplace(paused, replace, uid, ReplacePlanner.ReplaceFaultHooks(
+            beforeCapturePage = { stage, afterId -> if (stage == "expenses") assertEquals(paused.captureCheckpoint?.afterId, afterId) },
+            onExpenseRead = { captureReads += it }, failAfterSnapshot = true,
+        ))
+        assertEquals("FAULT_INJECTED_AFTER_SNAPSHOT", resumed.exceptionOrNull()?.message)
+        assertEquals(301, captureReads)
+        val sealed = checkNotNull(repository.getRestoreOperation(uid))
+        assertEquals(301, sealed.snapshotMeta?.totalExpenses)
+        assertTrue("rollback: $sealed", repository.rollbackReplace(sealed, uid).isSuccess)
+
+        val merge = backupOf(*(0..400).map { backupExpense("merged-$it", "Merge") }.toTypedArray())
+        var batches = 0
+        val failedMerge = repository.restoreBackup(merge, uid) {
+            if (++batches > 1) error("TEST_MERGE_INTERRUPTED")
+        }
+        assertEquals("TEST_MERGE_INTERRUPTED", failedMerge.exceptionOrNull()?.message)
+        val resumedMerge = repository.restoreBackup(merge.copy(expenses = merge.expenses.reversed()), uid) { ids ->
+            check(ids.size == 1) { "Committed Merge prefix was read again" }
+        }
+        assertTrue("Merge failed: ${resumedMerge.exceptionOrNull()}", resumedMerge.isSuccess)
+    }
+
     // ---- rel11: recurring receipt identity + quarantine ---------------------------------
 
     private fun recurringTemplate(id: String) = com.aus.ausgegeben.data.entity.RecurringTemplate(

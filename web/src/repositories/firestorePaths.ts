@@ -31,6 +31,7 @@ export const DEDUPE_DOC = 'dedupe';
 export const ACCOUNT_DELETION_DOC = 'accountDeletion';
 export const RESTORE_SNAPSHOT_COLLECTION = 'restoreSnapshot';
 export const RESTORE_OPERATION_DOC = 'restoreOperation';
+export const MERGE_PROGRESS_DOC = 'mergeProgress';
 
 interface UserDocPath {
   collection: string;
@@ -52,6 +53,7 @@ export const DELETABLE_USER_DOCS: readonly UserDocPath[] = [
   { collection: SETTINGS_COLLECTION, id: PREFERENCES_DOC },
   { collection: META_COLLECTION, id: DEDUPE_DOC },
   { collection: META_COLLECTION, id: RESTORE_OPERATION_DOC },
+  { collection: META_COLLECTION, id: MERGE_PROGRESS_DOC },
 ];
 
 /**

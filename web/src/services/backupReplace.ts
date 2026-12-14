@@ -9,9 +9,6 @@ import {
   doc,
   getDocFromServer,
   getDocsFromServer,
-  documentId,
-  orderBy,
-  query,
   runTransaction,
   writeBatch,
   type Firestore,
@@ -38,7 +35,7 @@ import type {
   BackupExpense,
 } from '@/services/backupFormat';
 import { RESTORE_BATCH_CHUNK_SIZE, SNAPSHOT_CHUNK_SIZE } from '@/services/restoreLimits';
-import { createSafetySnapshot, deleteSafetySnapshot, readRollbackSettings, readSafetySnapshot } from '@/services/backupSnapshot';
+import { captureSafetySnapshot, createSafetySnapshot, deleteSafetySnapshot, readCaptureBaseline, readRollbackSettings, readSafetySnapshot } from '@/services/backupSnapshot';
 import { reconcileRestoreExpenses } from '@/services/restoreExpenseCheckpoint';
 import {
   RECOVERY_LEASE_DURATION_MS,
@@ -52,6 +49,7 @@ import {
   getRestoreOperation,
   restoreFenceUpdatePayload,
   recordRestoreFailure,
+  type CaptureCheckpoint,
   type ExpenseCheckpoint,
   setRestoreOperation,
   verifyAndRenewRecoveryLease,
@@ -176,6 +174,7 @@ export interface RestoreOperationDoc {
   progress?: RestoreJournalProgress;
   snapshotMeta?: SnapshotMeta;
   expenseCheckpoint?: ExpenseCheckpoint;
+  captureCheckpoint?: CaptureCheckpoint;
   dismissed?: true;
   error?: string;
   failedFromPhase?: RestorePhase;
@@ -185,6 +184,8 @@ export interface RestoreOperationDoc {
 export interface ReplaceFaultHooks {
   beforeIo?: (kind: 'read' | 'write' | 'delete', checkpoint: string, units?: number) => void | Promise<void>;
   onExpenseRead?: (documents: number) => void;
+  beforeCapturePage?: (stage: CaptureCheckpoint['stage'], afterId?: string) => void | Promise<void>;
+  afterCapturePage?: (checkpoint: CaptureCheckpoint) => void | Promise<void>;
   beforeExpenseCommit?: (cost: { writes: number; deletes: number }) => void | Promise<void>;
   afterExpenseCommit?: (checkpoint: ExpenseCheckpoint) => void | Promise<void>;
   failAfterSnapshot?: boolean;
@@ -489,7 +490,7 @@ export async function executeReplace(
   try {
     const fingerprint = await computeBackupFingerprint(backup);
     // Claim before reading any ledger state. Ordinary writes are paused while
-    // this capture lease is live. A later owner must read the ledger again.
+    // this capture lease is live, then the durable checkpoint holds the same view.
     const claimed = await acquireRecoveryLease(db, expectedUid, currentTabId, isResume, {
       phase: 'PREPARING',
       platform: 'web',
@@ -504,63 +505,43 @@ export async function executeReplace(
     initialCreatedAt = claimed.createdAt;
     snapshotMeta = claimed.snapshotMeta;
 
-    // 3. Load authoritative server state
-    let currentExpenses: Expense[] = [];
-    const needsCapture = !snapshotMeta;
+    const capturedIds = !snapshotMeta && !claimed.captureCheckpoint ? [] as string[] : undefined;
     let currentCategories: Category[];
     let currentPrefs: SyncedPreferences | null;
     try {
-      if (needsCapture) {
-        await faultHooks?.beforeIo?.('read', 'capture-ledger');
-        const expSnap = await getDocsFromServer(
-          query(collection(db, 'users', expectedUid, EXPENSES_COLLECTION), orderBy(documentId())),
-        );
-        faultHooks?.onExpenseRead?.(expSnap.size);
-        currentExpenses = expSnap.docs.map((d) => {
+      if (!snapshotMeta) await faultHooks?.beforeIo?.('read', 'capture-ledger');
+      if (claimed.captureCheckpoint) {
+        const baseline = await readCaptureBaseline(expectedUid, operationId);
+        currentCategories = baseline.categories;
+        currentPrefs = baseline.preferences;
+      } else {
+        const catSnap = await getDocsFromServer(collection(db, 'users', expectedUid, CATEGORIES_COLLECTION));
+        currentCategories = catSnap.docs.map((d) => {
           const data = d.data();
           return {
             id: d.id,
-            amount: Number(data.amount) || 0,
-            dateMillis: Number(data.dateMillis) || 0,
-            categoryId: String(data.categoryId || ''),
-            note: String(data.note || ''),
+            name: String(data.name || ''),
+            iconName: String(data.iconName || ''),
+            colorInt: Number(data.colorInt) || 0,
             transactionType: (data.transactionType as TransactionType) || 'expense',
+            sortOrder: Number(data.sortOrder) || 0,
             updatedAt: Number(data.updatedAt) || undefined,
-            idempotencyKey: data.idempotencyKey ? String(data.idempotencyKey) : undefined,
-            deleted: data.deleted === true ? true : undefined,
-            cloudId: data.cloudId ? String(data.cloudId) : undefined,
-            categoryCloudId: data.categoryCloudId != null ? (data.categoryCloudId as string | number) : undefined,
-            receiptImagePath: data.receiptImagePath != null ? String(data.receiptImagePath) : undefined,
+            migrationState: data.migrationState === 'migrating' ? 'migrating' : undefined,
+            pendingTransactionType:
+              data.pendingTransactionType === 'expense' ||
+              data.pendingTransactionType === 'income' ||
+              data.pendingTransactionType === 'transfer'
+                ? data.pendingTransactionType
+                : undefined,
+            deletionState: data.deletionState === 'deleting' ? 'deleting' : undefined,
           };
         });
+
+        const prefSnap = await getDocFromServer(doc(db, 'users', expectedUid, SETTINGS_COLLECTION, PREFERENCES_DOC));
+        currentPrefs = prefSnap.exists()
+          ? (prefSnap.data() as SyncedPreferences)
+          : null;
       }
-
-      const catSnap = await getDocsFromServer(collection(db, 'users', expectedUid, CATEGORIES_COLLECTION));
-      currentCategories = catSnap.docs.map((d) => {
-        const data = d.data();
-        return {
-          id: d.id,
-          name: String(data.name || ''),
-          iconName: String(data.iconName || ''),
-          colorInt: Number(data.colorInt) || 0,
-          transactionType: (data.transactionType as TransactionType) || 'expense',
-          sortOrder: Number(data.sortOrder) || 0,
-          updatedAt: Number(data.updatedAt) || undefined,
-          migrationState: data.migrationState === 'migrating' ? 'migrating' : undefined,
-          pendingTransactionType:
-            data.pendingTransactionType === 'expense' ||
-            data.pendingTransactionType === 'income' ||
-            data.pendingTransactionType === 'transfer'
-              ? data.pendingTransactionType
-              : undefined,
-          deletionState: data.deletionState === 'deleting' ? 'deleting' : undefined,
-        };
-      });
-
-      const prefSnap = await getDocFromServer(doc(db, 'users', expectedUid, SETTINGS_COLLECTION, PREFERENCES_DOC));
-      currentPrefs = prefSnap.exists()
-        ? (prefSnap.data() as SyncedPreferences)
-        : null;
     } catch (err: unknown) {
       if (isRestoreQuotaError(err)) throw err;
       throw new Error(`AUTHORITATIVE_SERVER_READ_REQUIRED: ${err instanceof Error ? err.message : String(err)}`);
@@ -568,7 +549,7 @@ export async function executeReplace(
 
     // 4. Compute mutation plan
     const plan = planReplace({
-      currentExpenses,
+      currentExpenses: [],
       currentCategories,
       currentPreferences: currentPrefs,
       backup,
@@ -578,38 +559,20 @@ export async function executeReplace(
       throw new Error(`REPLACE_PLAN_CONFLICTS: ${plan.conflicts.join('; ')}`);
     }
 
-    const initialOp = { ...claimed, plannedCounts: plan.counts };
-
-    // 6. Create Safety Snapshot (only if not already created on prior run).
-    // Filter out inert legacy rows that lack valid restorable fields (AUS-A11):
-    // they stay in plan.expenseIdsToDelete, but storing amount=0/dateMillis=0/blank
-    // categoryId in the safety snapshot would crash rollback with SNAPSHOT_INVALID
-    // or PERMISSION_DENIED.
-    const restorableExpenses = currentExpenses.filter(
-      (e) =>
-        Number.isFinite(e.amount) &&
-        e.amount > 0 &&
-        e.amount < 1_000_000_000 &&
-        Number.isFinite(e.dateMillis) &&
-        e.dateMillis >= 946684800000 &&
-        e.dateMillis < 4102444800000 &&
-        e.categoryId.trim().length > 0 &&
-        e.categoryId.length < 64,
-    );
     if (!snapshotMeta) {
       await faultHooks?.beforeIo?.('write', 'capture-snapshot');
-      snapshotMeta = await createSafetySnapshot(
-        expectedUid,
-        operationId,
-        restorableExpenses,
-        currentCategories,
-        currentPrefs,
-        await categoryBudgetRepository.getAll(expectedUid),
-        await recurringRepository.getAll(expectedUid),
-        await recurringRepository.getAllReceipts(expectedUid),
-        { holderId: currentTabId, fencingToken },
-      );
+      snapshotMeta = await captureSafetySnapshot(claimed, currentCategories, currentPrefs, async () => ({
+        budgets: await categoryBudgetRepository.getAll(expectedUid),
+        templates: await recurringRepository.getAll(expectedUid),
+      }), () => makeFence(CAPTURING_SNAPSHOT), faultHooks, capturedIds);
     }
+    if (capturedIds) {
+      const targetIds = new Set(backup.expenses.map(row => row.id));
+      plan.expenseIdsToDelete = capturedIds.filter(id => !targetIds.has(id));
+      plan.counts.expensesToDeleteCount = plan.expenseIdsToDelete.length;
+    }
+    const { captureCheckpoint: _capture, ...withoutCapture } = claimed;
+    const initialOp = { ...withoutCapture, plannedCounts: plan.counts };
 
     if (faultHooks?.failAfterSnapshot) {
       throw new Error('FAULT_INJECTED_AFTER_SNAPSHOT');
@@ -696,7 +659,7 @@ export async function executeReplace(
         id: e.id, categoryId: e.categoryId, payload: { ...restoredExpenseFields(e), deleted: deleteField(), deleteFence: deleteField() },
       })),
       claimed.expenseCheckpoint, makeFence, faultHooks,
-      needsCapture ? currentExpenses.map(e => e.id) : undefined,
+      capturedIds,
     );
 
     // 12. Apply the optional sections before verifying and committing preferences.

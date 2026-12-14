@@ -403,18 +403,94 @@ describe('backupReplace on real Firestore emulator with rules enforced', () => {
     expect(finalWindow.charged).toEqual({ read: 1, write: 2, delete: 0 });
   });
 
-  it('replays a partial Merge without rewriting the committed expense batch', async () => {
+  it('replays a partial Merge without rereading or rewriting the committed expense batch', async () => {
     const backup = createTestBackup({ numExpenses: 401 });
     await expect(restoreBackup(backup, TEST_UID, {
       afterExpenseBatch() { throw quotaExhausted('write'); },
     })).rejects.toMatchObject({ code: 'resource-exhausted' });
     const expenses = collection(enforcedFirestore(), 'users', TEST_UID, 'expenses');
     expect((await getDocs(expenses)).size).toBe(400);
-    const first = doc(expenses, backup.expenses[0].id);
-    const initialRevision = (await getDoc(first)).data()?.updatedAt;
-    await expect(restoreBackup(backup, TEST_UID)).resolves.toMatchObject({ expensesRestored: 401 });
-    expect((await getDoc(first)).data()?.updatedAt).toBe(initialRevision);
-    expect((await getDocs(expenses)).size).toBe(401);
+    const first = (await getDocs(expenses)).docs[0];
+    const initialRevision = first.data().updatedAt;
+    await recreateEnforcedFirestore();
+    const resumedReads: string[] = [];
+    await expect(restoreBackup({ ...backup, expenses: [...backup.expenses].reverse() }, TEST_UID, {
+      beforeExpenseRead(ids) {
+        resumedReads.push(...ids);
+        if (resumedReads.length > 1) throw quotaExhausted('read');
+      },
+    })).resolves.toMatchObject({ expensesRestored: 401 });
+    expect(resumedReads).toHaveLength(1);
+    const resumedExpenses = collection(enforcedFirestore(), 'users', TEST_UID, 'expenses');
+    expect((await getDoc(doc(resumedExpenses, first.id))).data()?.updatedAt).toBe(initialRevision);
+    expect((await getDocs(resumedExpenses)).size).toBe(401);
+  });
+
+  it('resumes an unsealed capture at the saved document ID after a restart', async () => {
+    const db = enforcedFirestore();
+    const backup = createTestBackup({ numExpenses: 1 });
+    const original = createTestBackup({ numExpenses: 301 });
+    const expenses = collection(db, 'users', TEST_UID, 'expenses');
+    await setDoc(doc(db, 'users', TEST_UID, 'categories', original.categories[0].id), {
+      ...original.categories[0], updatedAt: 1000,
+    });
+    const batch = writeBatch(db);
+    for (const row of original.expenses) batch.set(doc(expenses, row.id), { ...row, note: '界'.repeat(1500), updatedAt: 1000 });
+    await batch.commit();
+    let reads = 0;
+    await expect(executeReplace(backup, TEST_UID, {
+      onExpenseRead(count) { reads += count; },
+      afterCapturePage() { throw quotaExhausted('read'); },
+    })).rejects.toMatchObject({ code: 'resource-exhausted' });
+    const paused = (await getRestoreOperation(TEST_UID))!;
+    expect(paused.phase).toBe('FAILED_RECOVERABLE');
+    expect(paused.captureCheckpoint).toMatchObject({ stage: 'expenses', expenseRows: 300, expenseChunks: 2 });
+    expect(paused.captureCheckpoint!.tail).toBeGreaterThan(0);
+    expect(paused.snapshotMeta).toBeUndefined();
+    expect(reads).toBe(300);
+    await expect(updateDoc(doc(expenses, original.expenses[0].id), { note: 'Must stay stable' }))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+
+    await recreateEnforcedFirestore();
+    const cursors: (string | undefined)[] = [];
+    await expect(resumeReplace(paused, backup, TEST_UID, {
+      beforeCapturePage(stage, afterId) { if (stage === 'expenses') cursors.push(afterId); },
+      onExpenseRead(count) { reads += count; },
+      failAfterSnapshot: true,
+    })).rejects.toThrow('FAULT_INJECTED_AFTER_SNAPSHOT');
+    expect(cursors).toEqual([paused.captureCheckpoint!.afterId]);
+    expect(reads).toBe(301);
+    const sealed = (await getRestoreOperation(TEST_UID))!;
+    expect(sealed.snapshotMeta?.totalExpenses).toBe(301);
+    expect(sealed.captureCheckpoint).toBeUndefined();
+    expect((await readSafetySnapshot(TEST_UID, sealed.snapshotMeta)).expenses.map(row => row.id).sort())
+      .toEqual(original.expenses.map(row => row.id).sort());
+  });
+
+  it('observes stale queued creates and edits reaching the ledger after a completed recovery', async () => {
+    const db = enforcedFirestore();
+    const offline = rulesEnv().authenticatedContext(TEST_UID, { email_verified: true }).firestore();
+    const backup = createTestBackup({ numExpenses: 1 });
+    const [row] = backup.expenses;
+    const revision = Date.now() - 10_000;
+    const path = ['users', TEST_UID, 'expenses'];
+    await setDoc(doc(db, 'users', TEST_UID, 'categories', row.categoryId), { ...backup.categories[0], updatedAt: revision });
+    await setDoc(doc(db, path.join('/'), row.id), { ...row, updatedAt: revision });
+    await disableNetwork(offline);
+    const queued = Promise.allSettled([
+      setDoc(doc(offline, path.join('/'), 'offline-created'), { ...row, id: 'offline-created', updatedAt: revision }),
+      updateDoc(doc(offline, path.join('/'), row.id), { note: 'Queued before recovery', updatedAt: revision }),
+    ]);
+    try {
+      await expect(executeReplace(backup, TEST_UID, { failAfterSnapshot: true })).rejects.toThrow('FAULT_INJECTED_AFTER_SNAPSHOT');
+      await resumeReplace((await getRestoreOperation(TEST_UID))!, backup, TEST_UID);
+      expect((await getDoc(doc(db, path.join('/'), row.id))).data()?.updatedAt).toBe(revision);
+    } finally {
+      await enableNetwork(offline);
+    }
+    expect((await queued).map(result => result.status)).toEqual(['fulfilled', 'fulfilled']);
+    expect((await getDoc(doc(db, path.join('/'), 'offline-created'))).exists()).toBe(true);
+    expect((await getDoc(doc(db, path.join('/'), row.id))).data()?.note).toBe('Queued before recovery');
   });
 
   it('rejects a stale offline ledger write after reconnect and permits reauthenticated account deletion', async () => {

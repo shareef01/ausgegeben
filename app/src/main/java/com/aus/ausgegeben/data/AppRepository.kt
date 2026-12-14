@@ -92,7 +92,7 @@ class AppRepository @Inject constructor(
             override fun legacyExpenseFields(m: Map<String, Any?>) = this@AppRepository.legacyExpenseFields(m)
             override fun roundAmount(amount: Double) = this@AppRepository.roundAmount(amount)
             override suspend fun getCategoryBudgets(u: String) = this@AppRepository.getCategoryBudgets(u)
-            override suspend fun getRecurringBackupSection(u: String) = this@AppRepository.getRecurringBackupSection(u)
+            override suspend fun getRecurringTemplatesForCapture(u: String) = recurringRepository.getAll(u)
             override suspend fun applyBudgetCollection(
                 u: String,
                 budgets: List<com.aus.ausgegeben.data.entity.CategoryBudget>,
@@ -920,7 +920,7 @@ class AppRepository @Inject constructor(
     private fun isActiveExpenseRestore(snapshot: DocumentSnapshot?): Boolean {
         val phase = snapshot?.getString("phase") ?: return false
         if (phase == "COMPLETED" || phase == "ROLLED_BACK") return false
-        if (snapshot.get("snapshotMeta") != null) return true
+        if (snapshot.get("snapshotMeta") != null || snapshot.get("captureCheckpoint") != null) return true
         if (phase !in listOf("PREPARING", "SNAPSHOT_READY", "APPLYING", "VERIFYING", "ROLLING_BACK")) return false
         val expiresAt = snapshot.getLong("progress.leaseExpiresAt") ?: 0L
         return expiresAt <= 0L || expiresAt >= System.currentTimeMillis()
@@ -1061,7 +1061,8 @@ class AppRepository @Inject constructor(
     suspend fun restoreBackup(
         backup: BackupFormat.ParsedBackup,
         expectedUid: String,
-    ): Result<RestoreUtils.RestoreResult> = backupRestore.restoreBackup(backup, expectedUid)
+        beforeMergeExpenseRead: ((List<String>) -> Unit)? = null,
+    ): Result<RestoreUtils.RestoreResult> = backupRestore.restoreBackup(backup, expectedUid, beforeMergeExpenseRead)
 
     suspend fun planReplace(backup: BackupFormat.ParsedBackup): Result<ReplacePlanner.ReplacePlan> =
         backupRestore.planReplace(backup)

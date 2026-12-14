@@ -26,6 +26,7 @@ class FirestorePathsTest {
             FirestorePaths.UserDocPath(FirestorePaths.META_COLLECTION, FirestorePaths.DEDUPE_DOC),
             FirestorePaths.UserDocPath(FirestorePaths.META_COLLECTION, FirestorePaths.ACCOUNT_DELETION_DOC),
             FirestorePaths.UserDocPath(FirestorePaths.META_COLLECTION, FirestorePaths.RESTORE_OPERATION_DOC),
+            FirestorePaths.UserDocPath(FirestorePaths.META_COLLECTION, FirestorePaths.MERGE_PROGRESS_DOC),
         )
         for (doc in namedDocs) {
             val deletable = doc in FirestorePaths.DELETABLE_USER_DOCS
@@ -114,6 +115,7 @@ class FirestorePathsTest {
                 FirestorePaths.DEDUPE_DOC,
                 FirestorePaths.ACCOUNT_DELETION_DOC,
                 FirestorePaths.RESTORE_OPERATION_DOC,
+                FirestorePaths.MERGE_PROGRESS_DOC,
             ),
             docIdLiterals,
         )

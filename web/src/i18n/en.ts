@@ -428,7 +428,7 @@ export const en = {
   settingsReplaceBackupExplain:
     'This will replace your current data with the backup contents. An automatic safety snapshot will be created before any changes begin.',
   settingsReplaceBackupPreflight:
-    'Backup transactions: {backupExpenses}\nBackup categories: {backupCategories}\n\nCurrent transactions to remove: {toDelete}\nCurrent categories affected: {toUpsertCategories}\nCurrent categories kept (not in the backup): {keptCategories}\n\nA recovery snapshot will be created before changes begin.',
+    'Backup transactions: {backupExpenses}\nBackup categories: {backupCategories}\n\nCurrent transactions absent from the backup will be removed.\nCurrent categories affected: {toUpsertCategories}\nCurrent categories kept (not in the backup): {keptCategories}',
   settingsReplaceSuccess: 'Data replaced successfully',
   settingsReplaceFailed: 'Failed to replace data: {error}',
   settingsSnapshotTooLarge: 'the safety copy is too large. replacement stopped before changing your records.',

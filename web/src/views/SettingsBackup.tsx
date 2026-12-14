@@ -193,11 +193,10 @@ export function useSettingsBackup() {
     if (!currentUser) return;
     try {
       const { backup } = await readAndValidateBackupFile(file);
-      const currentExpenses = await expenseRepository.getAllExpensesForBackup();
       const currentCategories = await expenseRepository.getAllCategories();
       const plan = planReplace({
         backup,
-        currentExpenses,
+        currentExpenses: [],
         currentCategories,
         currentPreferences: toSyncedPreferences(usePreferencesStore.getState()),
       });
@@ -529,7 +528,6 @@ export function SettingsBackupDialogs({ backup }: { backup: SettingsBackupState 
                 {t('settingsReplaceBackupPreflight', {
                   backupExpenses: String(pendingReplace.plan.counts.backupExpenseCount),
                   backupCategories: String(pendingReplace.plan.counts.backupCategoryCount),
-                  toDelete: String(pendingReplace.plan.counts.expensesToDeleteCount),
                   toUpsertCategories: String(pendingReplace.plan.counts.categoriesToUpsertCount),
                   keptCategories: String(pendingReplace.plan.counts.categoriesPreservedCount),
                 })}

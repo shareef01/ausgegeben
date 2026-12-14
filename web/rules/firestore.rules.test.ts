@@ -1824,3 +1824,52 @@ describe('atomic recovery lease fencing', () => {
     await assertSucceeds(boundedBatch.commit());
   });
 });
+
+describe('durable recovery progress', () => {
+  it('holds a checkpointed capture past lease expiry and rejects a takeover that drops progress', async () => {
+    const db = testEnv.authenticatedContext('capture-owner', recentAuthClaims(true)).firestore();
+    const journal = doc(db, 'users/capture-owner/meta/restoreOperation');
+    const category = doc(db, categoryPath('capture-owner'));
+    const now = Date.now();
+    const captureCheckpoint = {
+      stage: 'expenses', afterId: 'ledger-299', expenseChunks: 1, expenseRows: 300,
+      receiptChunks: 0, receiptRows: 0, tail: 0, nextHeader: 0,
+    };
+    const operation = {
+      operationId: 'capture-operation', ownerUid: 'capture-owner', mode: 'replace', backupFingerprint: 'fixture',
+      phase: 'PREPARING', createdAt: now, updatedAt: now,
+      progress: { step: 'capturing_snapshot', leaseHolder: 'old', leaseExpiresAt: 1, fencingToken: 1 },
+    };
+    await testEnv.withSecurityRulesDisabled(async context => {
+      await setDoc(doc(context.firestore(), journal.path), { ...operation, captureCheckpoint });
+    });
+    await assertFails(setDoc(category, validCategory));
+    const takeover = { ...operation, updatedAt: now + 1,
+      progress: { ...operation.progress, leaseHolder: 'new', leaseExpiresAt: now + 60_000, fencingToken: 2 } };
+    await assertFails(setDoc(journal, takeover));
+    await assertFails(setDoc(journal, { ...takeover, captureCheckpoint: { ...captureCheckpoint, expenseRows: 299 } }));
+    await assertSucceeds(setDoc(journal, { ...takeover, captureCheckpoint }));
+  });
+
+  it('rejects a stale Merge cursor and keeps its stale financial patch atomic', async () => {
+    const uid = 'merge-owner';
+    const db = testEnv.authenticatedContext(uid, recentAuthClaims(true)).firestore();
+    const checkpoint = doc(db, 'users', uid, 'meta', 'mergeProgress');
+    const category = doc(db, categoryPath(uid, validExpense.categoryId));
+    const expense = doc(db, expensePath(uid));
+    await setDoc(category, validCategory);
+    await setDoc(expense, validExpense);
+    await assertSucceeds(setDoc(checkpoint, {
+      operationId: 'merge-one', fingerprint: 'fixture', generation: '', platform: 'web', nextBatch: 0,
+    }));
+    const successful = writeBatch(db);
+    successful.update(checkpoint, { nextBatch: 1, operationId: 'merge-one' });
+    successful.update(expense, { note: 'Committed once' });
+    await assertSucceeds(successful.commit());
+    const stale = writeBatch(db);
+    stale.update(checkpoint, { nextBatch: 1, operationId: 'merge-one' });
+    stale.update(expense, { note: 'Stale second mutation' });
+    await assertFails(stale.commit());
+    expect((await getDoc(expense)).data()?.note).toBe('Committed once');
+  });
+});

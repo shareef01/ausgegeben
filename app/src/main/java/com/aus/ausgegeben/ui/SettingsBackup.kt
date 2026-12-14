@@ -492,7 +492,6 @@ internal fun SettingsBackupDialogs(state: SettingsBackupState) {
                                 R.string.settings_replace_backup_preflight,
                                 plan.counts.backupExpenseCount,
                                 plan.counts.backupCategoryCount,
-                                plan.counts.expensesToDeleteCount,
                                 plan.counts.categoriesToUpsertCount,
                                 plan.counts.categoriesPreservedCount,
                             ),

@@ -4,6 +4,7 @@
  */
 import {
   doc,
+  deleteField,
   getDoc,
   getDocFromServer,
   runTransaction,
@@ -54,6 +55,16 @@ export const CAPTURING_SNAPSHOT = 'capturing_snapshot';
 export const RECOVERY_QUOTA_ERROR = 'RESOURCE_EXHAUSTED';
 
 export type ExpenseRecoveryDirection = 'replace' | 'rollback';
+export interface CaptureCheckpoint {
+  stage: 'expenses' | 'receipts' | 'finalize';
+  afterId?: string;
+  expenseChunks: number;
+  expenseRows: number;
+  receiptChunks: number;
+  receiptRows: number;
+  tail: number;
+  nextHeader: number;
+}
 export type ExpenseCheckpoint = { direction: ExpenseRecoveryDirection } & (
   | { stage: 'scan'; afterId: string }
   | { stage: 'upsert'; nextBatch: number }
@@ -157,6 +168,7 @@ export async function acquireRecoveryLease(
       createdAt: isResume && existingOp ? existingOp.createdAt : now,
       updatedAt: Math.max(now, (existingOp?.updatedAt ?? 0) + 1),
       ...(isResume && existingOp?.snapshotMeta ? { snapshotMeta: existingOp.snapshotMeta } : {}),
+      ...(isResume && existingOp?.captureCheckpoint ? { captureCheckpoint: existingOp.captureCheckpoint } : {}),
       ...(isResume && existingOp?.snapshotMeta && existingOp.backupFingerprint === claim.fingerprint &&
         existingOp.expenseCheckpoint?.direction ===
         (claim.phase === 'PREPARING' ? 'replace' : 'rollback')
@@ -186,6 +198,8 @@ export async function recordRestoreFailure(db: Firestore, failure: RestoreOperat
     tx.set(ref, {
       ...failure,
       updatedAt: Math.max(failure.updatedAt, current.updatedAt + 1),
+      ...(current.snapshotMeta ? { snapshotMeta: current.snapshotMeta } : {}),
+      ...(current.captureCheckpoint && failure.phase !== 'ROLLED_BACK' ? { captureCheckpoint: current.captureCheckpoint } : {}),
       ...(current.expenseCheckpoint ? { expenseCheckpoint: current.expenseCheckpoint } : {}),
     });
   });
@@ -201,7 +215,9 @@ export async function cancelSnapshotCapture(db: Firestore, operation: RestoreOpe
     if ((current.progress?.leaseExpiresAt ?? 0) >= Date.now()) {
       throw new Error('CONCURRENT_OPERATION_LEASE_ACTIVE');
     }
-    tx.update(ref, { phase: 'ROLLED_BACK', updatedAt: Math.max(Date.now(), current.updatedAt + 1) });
+    tx.update(ref, {
+      phase: 'ROLLED_BACK', updatedAt: Math.max(Date.now(), current.updatedAt + 1), captureCheckpoint: deleteField(),
+    });
   });
 }
 

@@ -54,6 +54,17 @@ object ReplacePlanner {
         val totalReceipts: Int? = null,
     )
 
+    data class CaptureCheckpoint(
+        val stage: String = "expenses",
+        val afterId: String? = null,
+        val expenseChunks: Int = 0,
+        val expenseRows: Int = 0,
+        val receiptChunks: Int = 0,
+        val receiptRows: Int = 0,
+        val tail: Int = 0,
+        val nextHeader: Int = 0,
+    )
+
     data class ExpenseCheckpoint(
         val direction: String,
         val stage: String,
@@ -76,6 +87,7 @@ object ReplacePlanner {
         val failedFromPhase: RestorePhase? = null,
         val initiatorPlatform: String = "android",
         val expenseCheckpoint: ExpenseCheckpoint? = null,
+        val captureCheckpoint: CaptureCheckpoint? = null,
         val dismissed: Boolean = false,
     )
 
@@ -98,6 +110,8 @@ object ReplacePlanner {
         val beforeIo: (suspend (kind: String, checkpoint: String) -> Unit)? = null,
         val beforeExpenseRead: (suspend (documents: Int) -> Unit)? = null,
         val onExpenseRead: ((documents: Int) -> Unit)? = null,
+        val beforeCapturePage: (suspend (stage: String, afterId: String?) -> Unit)? = null,
+        val afterCapturePage: (suspend (CaptureCheckpoint) -> Unit)? = null,
         val beforeExpenseCommit: (suspend (writes: Int, deletes: Int) -> Unit)? = null,
         val afterExpenseCommit: (suspend (ExpenseCheckpoint) -> Unit)? = null,
     )

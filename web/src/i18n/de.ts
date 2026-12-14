@@ -428,7 +428,7 @@ export const de: Record<TranslationKey, string> = {
   settingsReplaceBackupExplain:
     'Dies ersetzt deine aktuellen Daten durch den Inhalt der Sicherung. Vor Beginn der Änderungen wird automatisch ein Sicherheits-Snapshot erstellt.',
   settingsReplaceBackupPreflight:
-    'Backup-Transaktionen: {backupExpenses}\nBackup-Kategorien: {backupCategories}\n\nZu entfernende aktuelle Transaktionen: {toDelete}\nBetroffene aktuelle Kategorien: {toUpsertCategories}\nBehaltene aktuelle Kategorien (nicht in der Sicherung): {keptCategories}\n\nVor Beginn der Änderungen wird ein Sicherheits-Snapshot erstellt.',
+    'Backup-Transaktionen: {backupExpenses}\nBackup-Kategorien: {backupCategories}\n\nAktuelle Transaktionen, die nicht in der Sicherung enthalten sind, werden entfernt.\nBetroffene aktuelle Kategorien: {toUpsertCategories}\nBehaltene aktuelle Kategorien (nicht in der Sicherung): {keptCategories}',
   settingsReplaceSuccess: 'Daten erfolgreich ersetzt',
   settingsReplaceFailed: 'Ersetzen der Daten fehlgeschlagen: {error}',
   settingsSnapshotTooLarge: 'die sicherungskopie ist zu groß. das ersetzen wurde vor jeder änderung deiner einträge gestoppt.',
