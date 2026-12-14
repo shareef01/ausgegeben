@@ -1,4 +1,5 @@
 import { clearExpenseSubmissionJournal } from '@/services/expenseSubmissionJournal';
+import { clearAllTimeHistory } from '@/services/allTimeHistoryStore';
 import {
   clearLocalFirestoreCache,
   clearResidualAuthStorage,
@@ -25,6 +26,7 @@ export type LocalCleanupMode = 'sign-out' | 'delete-account';
 
 export type LocalCleanupStepId =
   | 'firestore-cache'
+  | 'all-time-history'
   | 'submission-journal'
   | 'onboarding-flag'
   | 'auth-storage'
@@ -67,6 +69,7 @@ export interface PendingLocalCleanup {
  * browser or real IndexedDB. The defaults are the production implementations.
  */
 export interface LocalCleanupDeps {
+  clearAllTimeHistory: (uid: string) => Promise<boolean>;
   clearSubmissionJournal: (uid: string) => Promise<boolean>;
   clearOnboardingFlag: (uid: string) => boolean;
   clearResidualAuthStorage: (uid?: string) => boolean;
@@ -136,6 +139,7 @@ function removePendingFromStorage(): boolean {
 const defaultDeps: LocalCleanupDeps = {
   // Arrow wrappers, not direct references: the exported bindings stay live, so tests and
   // future instrumentation can observe/replace a step without rebuilding this object.
+  clearAllTimeHistory: (uid) => clearAllTimeHistory(uid),
   clearSubmissionJournal: (uid) => clearExpenseSubmissionJournal(uid),
   clearOnboardingFlag: (uid) => clearStoredOnboarding(uid),
   clearResidualAuthStorage: (uid) => clearResidualAuthStorage(uid || null),
@@ -153,6 +157,7 @@ const defaultDeps: LocalCleanupDeps = {
 const STEPS_BY_MODE: Record<LocalCleanupMode, readonly LocalCleanupStepId[]> = {
   'sign-out': [
     'firestore-cache',
+    'all-time-history',
     'submission-journal',
     'auth-storage',
     'auth-persistence',
@@ -160,6 +165,7 @@ const STEPS_BY_MODE: Record<LocalCleanupMode, readonly LocalCleanupStepId[]> = {
   ],
   'delete-account': [
     'firestore-cache',
+    'all-time-history',
     'submission-journal',
     'onboarding-flag',
     'auth-storage',
@@ -202,6 +208,15 @@ async function runStep(
         id,
       );
       return;
+    case 'all-time-history': {
+      const cleared = await withTimeout(
+        deps.clearAllTimeHistory(options.uid),
+        options.journalTimeoutMs ?? DEFAULT_JOURNAL_TIMEOUT_MS,
+        id,
+      );
+      if (!cleared) throw new Error('all_time_history_not_cleared');
+      return;
+    }
     case 'submission-journal': {
       const cleared = await withTimeout(
         deps.clearSubmissionJournal(options.uid),

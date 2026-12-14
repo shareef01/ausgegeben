@@ -13,6 +13,7 @@ import { useAuthStore } from './authStore';
 
 const DELETE_STEPS: LocalCleanupStepId[] = [
   'firestore-cache',
+  'all-time-history',
   'submission-journal',
   'onboarding-flag',
   'auth-storage',
@@ -21,6 +22,7 @@ const DELETE_STEPS: LocalCleanupStepId[] = [
 ];
 const SIGN_OUT_STEPS: LocalCleanupStepId[] = [
   'firestore-cache',
+  'all-time-history',
   'submission-journal',
   'auth-storage',
   'auth-persistence',
@@ -37,6 +39,10 @@ function makeDeps(overrides: Partial<LocalCleanupDeps> = {}): Harness {
   const calls: string[] = [];
   const marker: Harness['marker'] = { current: null };
   const deps: LocalCleanupDeps = {
+    clearAllTimeHistory: vi.fn(async (uid: string) => {
+      calls.push(`history:${uid}`);
+      return true;
+    }),
     clearSubmissionJournal: vi.fn(async (uid: string) => {
       calls.push(`journal:${uid}`);
       return true;
@@ -102,6 +108,7 @@ describe('account local cleanup', () => {
     expect(result.steps.map((step) => step.id)).toEqual(DELETE_STEPS);
     expect(calls).toEqual([
       'cache',
+      'history:alice',
       'journal:alice',
       'onboarding:alice',
       'auth-storage',
@@ -132,6 +139,7 @@ describe('account local cleanup', () => {
     // Every later step still ran.
     expect(calls).toEqual([
       'cache',
+      'history:alice',
       'onboarding:alice',
       'auth-storage',
       'auth-persistence',

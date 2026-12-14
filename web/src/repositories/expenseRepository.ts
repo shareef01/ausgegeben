@@ -16,6 +16,7 @@ import { expenseDocumentId } from '@/utils/idempotency';
 import { fromMinorUnits, toMinorUnits } from '@/utils/money';
 import { KeyedSingleFlight } from '@/utils/keyedSingleFlight';
 import { reconcilePendingExpenseSubmissions } from '@/services/expenseSubmissionJournal';
+import { allTimeHistoryStore } from '@/services/allTimeHistoryStore';
 import { trackQueuedWrite } from '@/services/queuedWrites';
 import { expenseRecoveryGeneration, expenseWriteFence } from '@/services/restoreOperation';
 import {
@@ -482,6 +483,11 @@ export const expenseRepository = {
     const u = uid();
     if (!u) return { items: [], truncated: false };
 
+    const hydrated = allTimeHistoryStore.getCompleteCorpus(u);
+    if (hydrated && max >= 5_000) {
+      return { items: hydrated, truncated: false };
+    }
+
     const cached = readAllExpensesCache(u, max);
     if (cached) return cached;
 
@@ -519,12 +525,15 @@ export const expenseRepository = {
     }
   },
 
-  /** Records-only corpus: no cap and no listener per filter. */
+  /** Records-only corpus: bounded resumable All-Time store when unscoped, date-range listener otherwise. */
   onRecordExpenses(start: number | null, end: number | null,
     cb: (items: Expense[], error: boolean, incomplete: boolean) => void): Unsubscribe {
     const userId = uid();
     if (!userId) { cb([], false, false); return () => {}; }
-    const constraints = start == null || end == null ? [] : [where('dateMillis', '>=', start), where('dateMillis', '<', end)];
+    if (start == null || end == null) {
+      return allTimeHistoryStore.subscribe(userId, cb);
+    }
+    const constraints = [where('dateMillis', '>=', start), where('dateMillis', '<', end)];
     return onSnapshot(query(expCol(userId), ...constraints, orderBy('dateMillis', 'desc')),
       { includeMetadataChanges: true },
       snap => cb(
