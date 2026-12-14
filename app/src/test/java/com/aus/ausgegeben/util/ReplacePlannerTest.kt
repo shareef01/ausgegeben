@@ -525,7 +525,7 @@ class ReplacePlannerTest {
 
         // 5. Modifying dailyReminder in preferences
         val prefModified = base.copy(
-            preferences = base.preferences.copy(dailyReminder = false),
+            preferences = base.preferences.copy(dailyReminder = true),
         )
         assertNotEquals(modernBase, ReplacePlanner.computeBackupFingerprint(prefModified))
         assertEquals(legacyBase, ReplacePlanner.computeLegacyBackupFingerprint(prefModified))
