@@ -426,6 +426,92 @@ describe('backupReplace on real Firestore emulator with rules enforced', () => {
     expect((await getDocs(resumedExpenses)).size).toBe(401);
   });
 
+  it('resumes post-expense Merge phases (budgets, recurring templates, and receipts) without repeating committed steps', async () => {
+    const { occurrenceKey, receiptId } = await import('@/services/recurrence');
+    const { expenseDocumentId } = await import('@/utils/idempotency');
+    const base = createTestBackup({ numExpenses: 1 });
+    const now = Date.now() - 10_000;
+    const tplAId = '00000000-0000-4000-8000-000000000001';
+    const tplBId = '00000000-0000-4000-8000-000000000002';
+    const receiptA = {
+      id: receiptId(tplAId, '2026-01-01'), templateId: tplAId, scheduledDate: '2026-01-01',
+      expenseId: await expenseDocumentId(occurrenceKey(tplAId, '2026-01-01')), createdAt: now,
+    };
+    const receiptB = {
+      id: receiptId(tplBId, '2026-02-01'), templateId: tplBId, scheduledDate: '2026-02-01',
+      expenseId: await expenseDocumentId(occurrenceKey(tplBId, '2026-02-01')), createdAt: now,
+    };
+    const backup = {
+      ...base,
+      schemaVersion: 3 as const,
+      categories: [
+        { ...base.categories[0], id: 'cat-a', name: 'A' },
+        { ...base.categories[0], id: 'cat-b', name: 'B' },
+      ],
+      expenses: [{ ...base.expenses[0], categoryId: 'cat-a' }],
+      categoryBudgets: [
+        { categoryId: 'cat-b', monthlyLimit: 200, warningThresholdPercent: 80, updatedAt: now },
+        { categoryId: 'cat-a', monthlyLimit: 100, warningThresholdPercent: 75, updatedAt: now },
+      ],
+      recurring: {
+        templates: [
+          { id: tplBId, amount: 25, categoryId: 'cat-b', note: 'B', transactionType: 'expense' as const, frequency: 'monthly' as const, interval: 1, startDate: '2026-02-01', endDate: null, timeZone: 'Europe/Berlin', enabled: true, nextIndex: 1, nextDate: '2026-03-01', createdAt: now, updatedAt: now },
+          { id: tplAId, amount: 15, categoryId: 'cat-a', note: 'A', transactionType: 'expense' as const, frequency: 'monthly' as const, interval: 1, startDate: '2026-01-01', endDate: null, timeZone: 'Europe/Berlin', enabled: true, nextIndex: 1, nextDate: '2026-02-01', createdAt: now, updatedAt: now },
+        ],
+        receipts: [receiptB, receiptA],
+      },
+    };
+
+    // 1. Interrupt after the first budget ('cat-a') commits.
+    await expect(restoreBackup(backup, TEST_UID, {
+      afterBudget(catId) { if (catId === 'cat-a') throw quotaExhausted('write'); },
+    })).rejects.toMatchObject({ code: 'resource-exhausted' });
+    const db1 = enforcedFirestore();
+    const budgetARev = (await getDoc(doc(db1, 'users', TEST_UID, 'categoryBudgets', 'cat-a'))).data()?.updatedAt;
+    expect(typeof budgetARev).toBe('number');
+    expect((await getDoc(doc(db1, 'users', TEST_UID, 'categoryBudgets', 'cat-b'))).exists()).toBe(false);
+
+    // 2. Recreate SDK and interrupt after the first recurring template commits.
+    await recreateEnforcedFirestore();
+    const step2Budgets: string[] = [];
+    let step2ExpenseReads = 0;
+    await expect(restoreBackup(backup, TEST_UID, {
+      beforeExpenseRead() { step2ExpenseReads += 1; },
+      afterBudget(catId) { step2Budgets.push(catId); },
+      afterTemplate(tplId) { if (tplId === tplAId) throw quotaExhausted('write'); },
+    })).rejects.toMatchObject({ code: 'resource-exhausted' });
+    expect(step2ExpenseReads).toBe(0);
+    expect(step2Budgets).toEqual(['cat-b']);
+    const db2 = enforcedFirestore();
+    expect((await getDoc(doc(db2, 'users', TEST_UID, 'categoryBudgets', 'cat-a'))).data()?.updatedAt).toBe(budgetARev);
+    const tplARev = (await getDoc(doc(db2, 'users', TEST_UID, 'recurringTransactions', tplAId))).data()?.updatedAt;
+    expect(typeof tplARev).toBe('number');
+    expect((await getDoc(doc(db2, 'users', TEST_UID, 'recurringTransactions', tplBId))).exists()).toBe(false);
+
+    // 3. Recreate SDK and finish remaining template, receipt batch, and preferences.
+    await recreateEnforcedFirestore();
+    const step3Budgets: string[] = [];
+    const step3Templates: string[] = [];
+    const step3Receipts: string[][] = [];
+    let step3ExpenseReads = 0;
+    await expect(restoreBackup(backup, TEST_UID, {
+      beforeExpenseRead() { step3ExpenseReads += 1; },
+      afterBudget(catId) { step3Budgets.push(catId); },
+      afterTemplate(tplId) { step3Templates.push(tplId); },
+      afterReceiptBatch(ids) { step3Receipts.push([...ids]); },
+    })).resolves.toMatchObject({ success: true, preferencesRestored: true });
+    expect(step3ExpenseReads).toBe(0);
+    expect(step3Budgets).toEqual([]);
+    expect(step3Templates).toEqual([tplBId]);
+    expect(step3Receipts).toEqual([[receiptA.id, receiptB.id].sort()]);
+    const db3 = enforcedFirestore();
+    expect((await getDoc(doc(db3, 'users', TEST_UID, 'recurringTransactions', tplAId))).data()?.updatedAt).toBe(tplARev);
+    expect((await getDoc(doc(db3, 'users', TEST_UID, 'recurringTransactions', tplBId))).exists()).toBe(true);
+    expect((await getDoc(doc(db3, 'users', TEST_UID, 'recurringOccurrences', receiptA.id))).exists()).toBe(true);
+    expect((await getDoc(doc(db3, 'users', TEST_UID, 'recurringOccurrences', receiptB.id))).exists()).toBe(true);
+    expect((await getDoc(doc(db3, 'users', TEST_UID, 'meta', 'mergeProgress'))).exists()).toBe(false);
+  });
+
   it('resumes an unsealed capture at the saved document ID after a restart', async () => {
     const db = enforcedFirestore();
     const backup = createTestBackup({ numExpenses: 1 });

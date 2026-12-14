@@ -5,8 +5,11 @@ import com.aus.ausgegeben.data.entity.RecurringTemplate
 import com.aus.ausgegeben.data.entity.Recurrence
 import com.aus.ausgegeben.util.expenseDocumentId
 import com.aus.ausgegeben.util.OccurrenceReceipt
-import com.google.firebase.firestore.Source
+import com.google.firebase.firestore.FieldPath
 import com.google.firebase.firestore.MetadataChanges
+import com.google.firebase.firestore.Source
+import com.google.firebase.firestore.Transaction
+import com.google.firebase.firestore.WriteBatch
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
@@ -271,6 +274,36 @@ class RecurringRepository @Inject constructor(private val client: FirestoreClien
         }
     }
 
+    suspend fun restoreReceiptBatch(
+        u: String,
+        receipts: List<OccurrenceReceipt>,
+        extraWrite: ((WriteBatch) -> Unit)? = null,
+    ) {
+        owned(u)
+        val occurrences = db.collection("users").document(u).collection(FirestorePaths.OCCURRENCES_COLLECTION)
+        val existing = mutableSetOf<String>()
+        for (ids in receipts.map { it.id }.chunked(30)) {
+            val snap = occurrences.whereIn(FieldPath.documentId(), ids).get(Source.SERVER).await()
+            owned(u)
+            for (doc in snap.documents) existing += doc.id
+        }
+        val toWrite = receipts.filter { it.id !in existing }
+        OccurrenceReceipt.requireIdentities(toWrite)
+        if (toWrite.isEmpty() && extraWrite == null) return
+        val maxCreatedAt = System.currentTimeMillis() + 240_000L
+        val batch = db.batch()
+        for (r in toWrite) {
+            batch.set(occurrences.document(r.id), mapOf(
+                "templateId" to r.templateId,
+                "scheduledDate" to r.scheduledDate,
+                "expenseId" to r.expenseId,
+                "createdAt" to minOf(r.createdAt, maxCreatedAt),
+            ))
+        }
+        extraWrite?.invoke(batch)
+        batch.commit().await()
+    }
+
     suspend fun deleteExtraReceipts(
         u: String,
         keepIds: Set<String>,
@@ -296,6 +329,7 @@ class RecurringRepository @Inject constructor(private val client: FirestoreClien
         template: RecurringTemplate?,
         templateId: String,
         fenceUpdate: (() -> Map<String, Any>)? = null,
+        extraWrite: ((Transaction) -> Unit)? = null,
     ) {
         owned(u)
         val target = templates(u).document(templateId)
@@ -344,6 +378,7 @@ class RecurringRepository @Inject constructor(private val client: FirestoreClien
             val next = template.copy(createdAt = nextCreatedAt, updatedAt = nextUpdatedAt)
             tx.set(target, next.payload())
             fenceUpdate?.let { tx.update(restoreOpDoc(u), it()) }
+            extraWrite?.invoke(tx)
             Unit
         }.await()
     }

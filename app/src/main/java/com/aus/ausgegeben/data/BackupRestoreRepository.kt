@@ -90,6 +90,21 @@ internal interface BackupRestoreHost {
         fenceUpdate: (() -> Map<String, Any>)? = null,
         deleteExtraReceipts: Boolean = false,
     )
+    suspend fun restoreCategoryBudget(
+        u: String,
+        budget: com.aus.ausgegeben.data.entity.CategoryBudget,
+        extraWrite: ((com.google.firebase.firestore.Transaction) -> Unit)? = null,
+    )
+    suspend fun restoreRecurringTemplate(
+        u: String,
+        template: RecurringTemplate,
+        extraWrite: ((com.google.firebase.firestore.Transaction) -> Unit)? = null,
+    )
+    suspend fun restoreRecurringReceiptBatch(
+        u: String,
+        receipts: List<com.aus.ausgegeben.util.OccurrenceReceipt>,
+        extraWrite: ((WriteBatch) -> Unit)? = null,
+    )
 }
 
 /**
@@ -108,6 +123,7 @@ internal class BackupRestoreRepository(
         backup: BackupFormat.ParsedBackup,
         expectedUid: String,
         beforeMergeExpenseRead: ((List<String>) -> Unit)? = null,
+        afterMergePostExpenseStep: ((String) -> Unit)? = null,
     ): Result<RestoreUtils.RestoreResult> = runSuspendCatching {
         val u = uid() ?: throw IllegalStateException("Not signed in")
         if (u != expectedUid) {
@@ -147,7 +163,18 @@ internal class BackupRestoreRepository(
             it.transactionType != "expense"
         }
         val expenseBatches = RestoreBatches.chunkByCategory(backup.expenses.sortedBy { it.id }, 400) { it.categoryId }
-        val totalBatches = categoryBatches.size + expenseBatches.size
+        val budgetItems = if (backup.schemaVersion >= 2) backup.categoryBudgets.sortedBy { it.categoryId } else emptyList()
+        val templateItems = if (backup.schemaVersion == 3 && backup.recurring != null) {
+            backup.recurring.templates.sortedBy { it.id }
+        } else emptyList()
+        val receiptBatches = if (backup.schemaVersion == 3 && backup.recurring != null) {
+            backup.recurring.receipts.sortedBy { it.id }.chunked(400)
+        } else emptyList()
+        val expenseOffset = categoryBatches.size
+        val budgetOffset = expenseOffset + expenseBatches.size
+        val templateOffset = budgetOffset + budgetItems.size
+        val receiptOffset = templateOffset + templateItems.size
+        val totalBatches = receiptOffset + receiptBatches.size
         check(nextBatch in 0..totalBatches) { "MERGE_CHECKPOINT_INVALID" }
         val pendingCategories = categoryBatches.drop(nextBatch).flatten()
         val existing = pendingCategories.map { it.id }.chunked(REVISION_QUERY_LIMIT).flatMap { ids ->
@@ -209,9 +236,26 @@ internal class BackupRestoreRepository(
         val cur = if (backup.preferences.currency in validCurrencies) backup.preferences.currency else "EUR"
         val loc = if (backup.preferences.locale in validLocales) backup.preferences.locale else "en"
         val theme = if (backup.preferences.themeMode in validThemes) backup.preferences.themeMode else "system"
-        if (backup.schemaVersion >= 2) applyBudgetCollection(expectedUid, backup.categoryBudgets, false)
-        if (backup.schemaVersion == 3 && backup.recurring != null) {
-            applyRecurringCollection(expectedUid, backup.recurring, false)
+        for (index in maxOf(0, nextBatch - budgetOffset) until budgetItems.size) {
+            val budget = budgetItems[index]
+            restoreCategoryBudget(expectedUid, budget) { tx ->
+                tx.update(progressRef, mapOf("operationId" to operationId, "nextBatch" to budgetOffset + index + 1))
+            }
+            afterMergePostExpenseStep?.invoke("budget:${budget.categoryId}")
+        }
+        for (index in maxOf(0, nextBatch - templateOffset) until templateItems.size) {
+            val template = templateItems[index]
+            restoreRecurringTemplate(expectedUid, template) { tx ->
+                tx.update(progressRef, mapOf("operationId" to operationId, "nextBatch" to templateOffset + index + 1))
+            }
+            afterMergePostExpenseStep?.invoke("template:${template.id}")
+        }
+        for (index in maxOf(0, nextBatch - receiptOffset) until receiptBatches.size) {
+            val chunk = receiptBatches[index]
+            restoreRecurringReceiptBatch(expectedUid, chunk) { batch ->
+                batch.update(progressRef, mapOf("operationId" to operationId, "nextBatch" to receiptOffset + index + 1))
+            }
+            afterMergePostExpenseStep?.invoke("receipts:$index")
         }
 
         val budget = backup.preferences.monthlyBudget?.takeIf { it > 0.0 && it < 1_000_000_000.0 }

@@ -49,6 +49,9 @@ export interface RestoreFaultHooks {
   afterCategories?: () => Promise<void> | void;
   beforeExpenseRead?: (ids: readonly string[]) => Promise<void> | void;
   afterExpenseBatch?: () => Promise<void> | void;
+  afterBudget?: (categoryId: string) => Promise<void> | void;
+  afterTemplate?: (templateId: string) => Promise<void> | void;
+  afterReceiptBatch?: (ids: readonly string[]) => Promise<void> | void;
   /** Runs after the preference revision was computed and before the final preference write. */
   beforePreferences?: () => Promise<void> | void;
 }
@@ -167,7 +170,21 @@ export async function restoreBackup(
     const categoryBatches = chunkByBudgetCheck(orderById(backup.categories), RESTORE_BATCH_CHUNK_SIZE,
       undefined, c => c.transactionType !== 'expense');
     const expenseBatches = chunkByCategory(orderById(backup.expenses), RESTORE_BATCH_CHUNK_SIZE);
-    const totalBatches = categoryBatches.length + expenseBatches.length;
+    const budgetItems = [...(backup.categoryBudgets ?? [])]
+      .sort((a, b) => a.categoryId < b.categoryId ? -1 : a.categoryId > b.categoryId ? 1 : 0);
+    const templateItems = backup.schemaVersion === 3 && backup.recurring
+      ? orderById(backup.recurring.templates) : [];
+    const sortedReceipts = backup.schemaVersion === 3 && backup.recurring
+      ? orderById(backup.recurring.receipts) : [];
+    const receiptBatches: typeof sortedReceipts[] = [];
+    for (let i = 0; i < sortedReceipts.length; i += RESTORE_BATCH_CHUNK_SIZE) {
+      receiptBatches.push(sortedReceipts.slice(i, i + RESTORE_BATCH_CHUNK_SIZE));
+    }
+    const expenseOffset = categoryBatches.length;
+    const budgetOffset = expenseOffset + expenseBatches.length;
+    const templateOffset = budgetOffset + budgetItems.length;
+    const receiptOffset = templateOffset + templateItems.length;
+    const totalBatches = receiptOffset + receiptBatches.length;
     if (!Number.isInteger(progress.nextBatch) || progress.nextBatch < 0 || progress.nextBatch > totalBatches) {
       throw new Error('MERGE_CHECKPOINT_INVALID');
     }
@@ -233,15 +250,31 @@ export async function restoreBackup(
       await faultHooks?.afterExpenseBatch?.();
     }
 
-    for (const budget of backup.categoryBudgets ?? []) {
-      await categoryBudgetRepository.restore(expectedUid, budget, budget.categoryId);
+    const budgetStart = Math.max(0, progress.nextBatch - budgetOffset);
+    for (let index = budgetStart; index < budgetItems.length; index++) {
+      const budget = budgetItems[index];
+      await categoryBudgetRepository.restore(expectedUid, budget, budget.categoryId, undefined, tx => {
+        tx.update(progressRef, { operationId: progress.operationId, nextBatch: budgetOffset + index + 1 });
+      });
+      await faultHooks?.afterBudget?.(budget.categoryId);
     }
 
-    if (backup.schemaVersion === 3 && backup.recurring) {
-      for (const template of backup.recurring.templates) {
-        await recurringRepository.restoreTemplate(expectedUid, template, template.id);
-      }
-      await recurringRepository.restoreReceipts(expectedUid, backup.recurring.receipts);
+    const templateStart = Math.max(0, progress.nextBatch - templateOffset);
+    for (let index = templateStart; index < templateItems.length; index++) {
+      const template = templateItems[index];
+      await recurringRepository.restoreTemplate(expectedUid, template, template.id, undefined, tx => {
+        tx.update(progressRef, { operationId: progress.operationId, nextBatch: templateOffset + index + 1 });
+      });
+      await faultHooks?.afterTemplate?.(template.id);
+    }
+
+    const receiptStart = Math.max(0, progress.nextBatch - receiptOffset);
+    for (let index = receiptStart; index < receiptBatches.length; index++) {
+      const chunk = receiptBatches[index];
+      await recurringRepository.restoreReceiptBatch(expectedUid, chunk, batch => {
+        batch.update(progressRef, { operationId: progress.operationId, nextBatch: receiptOffset + index + 1 });
+      });
+      await faultHooks?.afterReceiptBatch?.(chunk.map(r => r.id));
     }
 
     // 3. Restore preferences — `newTimestamp` was computed and validated in the pre-flight.

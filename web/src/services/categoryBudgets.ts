@@ -1,4 +1,4 @@
-import { collection, doc, getDocsFromServer, getDocFromServer, onSnapshot, runTransaction, type Unsubscribe } from 'firebase/firestore';
+import { collection, doc, getDocsFromServer, getDocFromServer, onSnapshot, runTransaction, type Transaction, type Unsubscribe } from 'firebase/firestore';
 import { getFirebaseFirestore } from '@/services/firebase';
 import { useAuthStore } from '@/services/authStore';
 import { CATEGORY_BUDGETS_COLLECTION, META_COLLECTION, RESTORE_OPERATION_DOC } from '@/repositories/firestorePaths';
@@ -30,8 +30,8 @@ export const categoryBudgetRepository = {
   async save(uid: string, budget: CategoryBudget | null, categoryId: string, expectedAt: number | null): Promise<void> {
     await commitBudget(uid, budget, categoryId, expectedAt);
   },
-  async restore(uid: string, budget: CategoryBudget | null, categoryId: string, fence?: RestoreFence): Promise<void> {
-    await commitBudget(uid, budget, categoryId, undefined, fence);
+  async restore(uid: string, budget: CategoryBudget | null, categoryId: string, fence?: RestoreFence, patchTx?: (tx: Transaction) => void): Promise<void> {
+    await commitBudget(uid, budget, categoryId, undefined, fence, patchTx);
   },
 };
 async function commitBudget(
@@ -40,6 +40,7 @@ async function commitBudget(
   categoryId: string,
   expectedAt?: number | null,
   fence?: RestoreFence,
+  patchTx?: (tx: Transaction) => void,
 ) {
   if (useAuthStore.getState().user?.uid !== uid) throw new Error('AUTH_ACCOUNT_CHANGED');
   if (budget && (!validCategoryBudget(budget) || budget.categoryId !== categoryId)) throw new Error('INVALID_BUDGET');
@@ -61,6 +62,7 @@ async function commitBudget(
     if (fence) {
       tx.update(doc(db, 'users', uid, META_COLLECTION, RESTORE_OPERATION_DOC), restoreFenceUpdatePayload(fence));
     }
+    patchTx?.(tx);
   });
 }
 
