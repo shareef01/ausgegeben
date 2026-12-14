@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -129,6 +130,13 @@ class AppRepository @Inject constructor(
         },
         preferenceManager,
     )
+    internal val allTimeHistoryStore = AllTimeHistoryStore(
+        firestoreProvider = { firestore },
+        currentUidProvider = { authRepository.currentUserId },
+        expenseFromDoc = { expenseFromDoc(it) },
+        persistence = AllTimeHistoryStore.SqliteHistoryPersistence(appContext),
+    )
+
     companion object {
         const val UNCATEGORIZED_ID = "0"
         private const val TAG = "AppRepository"
@@ -1127,6 +1135,7 @@ class AppRepository @Inject constructor(
     // the registry without being classified as deletable or intentionally retained.
     override suspend fun deleteAllUserData(): Result<Unit> = runSuspendCatching {
         val u = uid() ?: throw IllegalStateException("Not signed in")
+        allTimeHistoryStore.clear(u)
         for (name in FirestorePaths.DELETABLE_USER_COLLECTIONS) {
             deleteCollectionBatched(userCol(u, name))
         }
@@ -1239,31 +1248,52 @@ class AppRepository @Inject constructor(
         _recordIncomplete.value = incompleteRecordQueries.isNotEmpty()
     }
     private fun observeRecordExpenses(start: Long?, end: Long?): Flow<List<Expense>> = perUserFlow(emptyList()) { u ->
-        callbackFlow {
-            val key = java.util.UUID.randomUUID().toString()
-            val active = java.util.concurrent.atomic.AtomicBoolean(true)
-            markRecordIncomplete(key, true)
-            trySend(emptyList())
-            val base = if (start == null || end == null) expCol(u) else expCol(u)
-                .whereGreaterThanOrEqualTo("dateMillis", start).whereLessThan("dateMillis", end)
-            val sub = base.orderBy("dateMillis", Query.Direction.DESCENDING)
-                .addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snap, error ->
-                    if (!active.get() || authRepository.currentUserId != u) return@addSnapshotListener
-                    if (error != null) {
-                        markRecordIncomplete(key, true)
-                        markRecordFailed(key, true)
-                    }
-                    if (snap != null) {
-                        markRecordIncomplete(key, snap.metadata.isFromCache)
-                        markRecordFailed(key, false)
-                        trySend(snap.documents.mapNotNull { expenseFromDoc(it)?.takeIf { e -> !e.deleted } })
+        if (start == null || end == null) {
+            callbackFlow {
+                val key = java.util.UUID.randomUUID().toString()
+                markRecordIncomplete(key, true)
+                trySend(emptyList())
+                val job = launch {
+                    allTimeHistoryStore.observe(u).collect { state ->
+                        if (authRepository.currentUserId != u) return@collect
+                        markRecordIncomplete(key, state.incomplete)
+                        markRecordFailed(key, state.error)
+                        trySend(state.items)
                     }
                 }
-            awaitClose {
-                active.set(false)
-                sub.remove()
-                markRecordIncomplete(key, false)
-                markRecordFailed(key, false)
+                awaitClose {
+                    job.cancel()
+                    markRecordIncomplete(key, false)
+                    markRecordFailed(key, false)
+                }
+            }
+        } else {
+            callbackFlow {
+                val key = java.util.UUID.randomUUID().toString()
+                val active = java.util.concurrent.atomic.AtomicBoolean(true)
+                markRecordIncomplete(key, true)
+                trySend(emptyList())
+                val base = expCol(u)
+                    .whereGreaterThanOrEqualTo("dateMillis", start).whereLessThan("dateMillis", end)
+                val sub = base.orderBy("dateMillis", Query.Direction.DESCENDING)
+                    .addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snap, error ->
+                        if (!active.get() || authRepository.currentUserId != u) return@addSnapshotListener
+                        if (error != null) {
+                            markRecordIncomplete(key, true)
+                            markRecordFailed(key, true)
+                        }
+                        if (snap != null) {
+                            markRecordIncomplete(key, snap.metadata.isFromCache)
+                            markRecordFailed(key, false)
+                            trySend(snap.documents.mapNotNull { expenseFromDoc(it)?.takeIf { e -> !e.deleted } })
+                        }
+                    }
+                awaitClose {
+                    active.set(false)
+                    sub.remove()
+                    markRecordIncomplete(key, false)
+                    markRecordFailed(key, false)
+                }
             }
         }
     }

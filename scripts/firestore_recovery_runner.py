@@ -39,6 +39,7 @@ TESTS = (
     "rel13_captureAndMergeResumeWithServerCursors",
     "rel14_queuedAndroidCreatesAndEditsCannotCrossWebRecovery",
     "rel15_mergeResumesBudgetsAndRecurringFromServerCursor",
+    "rel16_allTimeHistoryResumesBackfillAndTracksDeltasAndReplace",
 )
 REPORT = f"TEST-{TEST_CLASS}.xml"
 
