@@ -6,9 +6,9 @@ const DB = 'ausgegeben-all-time-history-v1';
 const email = 'history-privacy@example.test';
 const password = 'Synthetic-password-42';
 
-async function openHistory(page: Page, seed = false) {
+async function openHistory(page: Page, seed = false, expectOfflineCache = false) {
   await page.locator('#app-main').waitFor();
-  return page.evaluate(async (seed) => {
+  return page.evaluate(async ({ seed, expectOfflineCache }) => {
     const historyPath = '/src/services/allTimeHistoryStore.ts';
     const firebasePath = '/src/services/firebase.ts';
     const { allTimeHistoryStore } = await import(historyPath);
@@ -32,14 +32,16 @@ async function openHistory(page: Page, seed = false) {
       });
     }
     return new Promise<string[]>((resolve) => {
-      const unsubscribe = allTimeHistoryStore.subscribe(uid, (rows: { id: string }[], error: boolean, incomplete: boolean) => {
-        if (error || !incomplete) {
+      const unsubscribe = allTimeHistoryStore.subscribe(uid, (rows: { id: string }[], error: boolean, incomplete: boolean,
+        status: { fromCache: boolean; verified: boolean }) => {
+        if (expectOfflineCache && (!rows.length || !status.fromCache || status.verified)) return;
+        if (expectOfflineCache || error || !incomplete) {
           queueMicrotask(() => unsubscribe());
           resolve(rows.map(row => row.id));
         }
       });
     });
-  }, seed);
+  }, { seed, expectOfflineCache });
 }
 
 async function persistedIds(page: Page): Promise<string[] | null> {
@@ -99,7 +101,7 @@ test('trusted history survives reload, then legacy data is purged on untrusted s
   await expect.poll(() => persistedIds(page)).toBeNull();
 });
 
-test('revocation purges the shared history database while a peer backfill is paused', async ({ context, page }) => {
+test('revocation and re-consent cannot revive the old grant of a paused peer', async ({ context, page }) => {
   // The peer initializes Firestore before trust. Its in-flight query can finish
   // after revocation because it has no SDK disk cache that needs to be closed.
   const peer = await context.newPage();
@@ -151,6 +153,12 @@ test('revocation purges the shared history database while a peer backfill is pau
   });
   expect(result).toBeNull();
   expect(await persistedIds(page)).toBeNull();
+  await page.evaluate(async () => {
+    const firebasePath = '/src/services/firebase.ts';
+    const { setPersistentStorageEnabled } = await import(firebasePath);
+    await setPersistentStorageEnabled(true);
+  });
+  await expect.poll(() => page.evaluate(key => localStorage.getItem(key), TRUSTED_DEVICE_KEY)).toBe('true');
   const freshRows = await peer.evaluate(async () => {
     const { resume, refreshed } = (window as unknown as {
       historyPrivacyHarness: { resume: () => void; refreshed: Promise<string[]> };
@@ -227,7 +235,7 @@ test('trusted history loads after a browser process restart with Firestore unrea
     await restarted.route(`${FIRESTORE_EMULATOR}/**`, route => route.abort());
     const page = await restarted.newPage();
     await page.goto('/');
-    expect(await openHistory(page)).toEqual(['synthetic-row']);
+    expect(await openHistory(page, false, true)).toEqual(['synthetic-row']);
   } finally {
     await restarted.close();
   }
@@ -305,4 +313,68 @@ test('revocation preserves pending Firestore writes and the submission journal i
     return { queued, journalRows, serverCents: await reconnect() };
   });
   expect(result).toEqual({ queued: true, journalRows: 1, serverCents: 567 });
+});
+
+test('Insights reconciles detached history from 1,234¢ to 1,801¢ and refreshes the shared ledger', async ({ context, page }) => {
+  await signIn(page, email, password);
+  expect(await openHistory(page, true)).toEqual(['synthetic-row']);
+  const peer = await context.newPage();
+  await signIn(peer, email, password);
+  const authoritative = await peer.evaluate(async () => {
+    const firebasePath = '/src/services/firebase.ts';
+    const { getFirebaseAuth, getFirebaseFirestore } = await import(firebasePath);
+    const uid = getFirebaseAuth().currentUser.uid;
+    const db = getFirebaseFirestore();
+    const sdkUrl = performance.getEntriesByType('resource')
+      .map(entry => entry.name).find(url => url.includes('/firebase_firestore.js'))!;
+    const { collection, doc, getDocsFromServer, setDoc } = await import(sdkUrl);
+    const expenses = collection(db, 'users', uid, 'expenses');
+    await setDoc(doc(expenses, 'other-row'), {
+      amount: 5.67, dateMillis: 1700000000000, updatedAt: 1699999999000,
+      categoryId: 'privacy-category', transactionType: 'expense', note: 'synthetic',
+    });
+    const snapshot = await getDocsFromServer(expenses);
+    return {
+      ids: snapshot.docs.map((d: { id: string }) => d.id).sort(),
+      cents: snapshot.docs.reduce((sum: number, d: { data: () => { amount: number } }) =>
+        sum + Math.round(d.data().amount * 100), 0),
+    };
+  });
+  expect(authoritative).toEqual({ ids: ['other-row', 'synthetic-row'], cents: 1801 });
+  await page.getByRole('button', { name: en.navInsights }).click();
+  await page.locator('.insights-period-card').getByRole('button').click();
+  await page.getByRole('dialog').getByRole('button', { name: en.periodAllTime, exact: true }).click();
+  const total = page.locator('.insights-summary-dock__row--expense .insights-summary-dock__value');
+  await expect(total).toContainText('18.01');
+  const refresh = page.getByRole('button', { name: en.historyRefresh });
+  await expect(refresh).toBeVisible();
+  await refresh.click();
+  await expect(total).toContainText('18.01');
+  await expect(page.getByText(en.historyUnverified)).toHaveCount(0);
+  await expect(page.getByText(en.historySyncing)).toHaveCount(0);
+});
+
+test('revocation recovers when a trusted IndexedDB transaction was already committing', async ({ context, page }) => {
+  await page.addInitScript(key => localStorage.setItem(key, 'true'), TRUSTED_DEVICE_KEY);
+  await signIn(page, email, password);
+  const peer = await context.newPage();
+  await peer.goto('/');
+  // Remove consent synchronously inside the first history write transaction.
+  // The already-open transaction may finish before the peer can erase it.
+  await page.evaluate(key => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value: unknown, recordKey?: IDBValidKey) {
+      const result = put.call(this, value, recordKey);
+      if (this.transaction.db.name === 'ausgegeben-all-time-history-v1' && this.name === 'expenses') {
+        IDBObjectStore.prototype.put = put;
+        localStorage.removeItem(key);
+      }
+      return result;
+    };
+  }, TRUSTED_DEVICE_KEY);
+  expect(await openHistory(page, true)).toEqual(['synthetic-row']);
+  await expect.poll(() => page.evaluate(key => localStorage.getItem(key), TRUSTED_DEVICE_KEY)).toBeNull();
+  // Poll the database catalog. Opening the database while deletion is queued
+  // would itself wait behind the delete request.
+  await expect.poll(() => peer.evaluate(async name => (await indexedDB.databases()).some(db => db.name === name), DB)).toBe(false);
 });
