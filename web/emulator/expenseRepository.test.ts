@@ -550,11 +550,14 @@ describe('Records complete corpus', () => {
     let rows: import('@/models/types').Expense[] = [];
     let incomplete = true;
     let failed = false;
-    const stop = expenseRepository.onRecordExpenses(null, null, (items, error, cached) => {
-      rows = items; incomplete = cached; failed = error;
+    let verified = false;
+    const stop = expenseRepository.onRecordExpenses(null, null, (items, error, cached, history) => {
+      rows = items; incomplete = cached; failed = error; verified = history?.verified ?? false;
     });
     try {
       await vi.waitFor(() => { expect(incomplete).toBe(false); expect(rows).toHaveLength(5002); }, { timeout: 15000 });
+      expect(verified).toBe(false);
+      const prefixBoundaryId = rows.map(row => row.id).sort()[500];
       const { filterRecordExpenses } = await import('@/viewmodels/useRecordViewModel');
       const search = () => filterRecordExpenses({ expenses: rows, typeFilter: 'expense', searchQuery: 'coffee',
         categoryIdsFilter: ['search-cat'], minAmount: 12.5, maxAmount: 12.5, categories: [] }).map(e => e.id);
@@ -571,6 +574,7 @@ describe('Records complete corpus', () => {
       await vi.waitFor(() => expect(search()).toEqual([]));
       await setDoc(doc(expCol(), 'new-match'), { amount: 12.5, dateMillis: 6000, categoryId: 'search-cat', note: 'coffee', transactionType: 'expense' });
       await vi.waitFor(() => expect(search()).toEqual(['new-match']));
+      expect(rows.some(row => row.id === prefixBoundaryId)).toBe(true);
       await deleteDoc(doc(expCol(), 'new-match'));
       await vi.waitFor(() => expect(search()).toEqual([]));
     } finally { stop(); await enableNetwork(emulatorFirestore()); }
