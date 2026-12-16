@@ -53,7 +53,9 @@ let firestoreSdk: typeof import('firebase/firestore') | undefined;
 let firestoreCachePersistent = false;
 let appCheck: AppCheck | null = null;
 const CACHE_CLEAR_MESSAGE = 'clear-firestore-cache';
-const PERSISTENT_STORAGE_KEY = 'ausgegeben-trusted-device-persistence';
+const STORAGE_REVOKE_MESSAGE = 'revoke-firestore-cache';
+export const PERSISTENT_STORAGE_KEY = 'ausgegeben-trusted-device-persistence';
+const HISTORY_CONSENT_KEY = 'ausgegeben-history-storage-consent';
 const PERSISTENT_AUTH_KEY = 'ausgegeben-trusted-device-auth';
 const cacheChannel = typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined'
   ? new BroadcastChannel('ausgegeben-firestore-lifecycle')
@@ -131,18 +133,19 @@ export async function closeAfterFlushForPeer(
   flush: () => Promise<unknown>,
   close: () => Promise<void>,
   timeoutMs = PEER_FLUSH_TIMEOUT_MS,
+  allowRejectedFlush = true,
 ): Promise<boolean> {
   channel.postMessage({ type: CACHE_CLEAR_HOLD, requestId });
   let timer: ReturnType<typeof setTimeout> | undefined;
-  // A rejection (the SDK rejects when its user changes) ends the wait like a success:
-  // the queue is no longer this account's to protect.
+  // On trust revocation a user change is insufficient proof that the former
+  // account's persisted writes have reached the server.
   const flushed = await Promise.race([
-    flush().then(() => true, () => true),
+    flush().then(() => true, () => allowRejectedFlush),
     new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), timeoutMs); }),
   ]);
   clearTimeout(timer);
   if (!flushed) {
-    console.warn('[firebase] another account signed out, but this tab still has unsent writes; keeping the offline cache');
+    console.warn('[firebase] unsent writes could not be flushed; keeping this tab’s offline cache');
     channel.postMessage({ type: CACHE_CLEAR_KEPT, requestId });
     return false;
   }
@@ -197,20 +200,21 @@ export function waitForPeerRelease(
 }
 
 cacheChannel?.addEventListener('message', (event) => {
-  const message = readLifecycleMessage(event.data, CACHE_CLEAR_MESSAGE);
+  const revocation = readLifecycleMessage(event.data, STORAGE_REVOKE_MESSAGE);
+  const message = revocation ?? readLifecycleMessage(event.data, CACHE_CLEAR_MESSAGE);
   if (!message) return;
   const currentUid = auth?.currentUser?.uid ?? null;
   const holdsPersistentCache = firestore !== null && firestoreCachePersistent;
-  if (!peerMustCloseFirestore(message.uid, currentUid, holdsPersistentCache)) return;
+  if (revocation ? !holdsPersistentCache : !peerMustCloseFirestore(message.uid, currentUid, holdsPersistentCache)) return;
   const requestId = readRequestId(event.data);
   const db = firestore;
   const sdk = firestoreSdk;
-  if (requestId && message.uid && currentUid && currentUid !== message.uid && db && sdk) {
+  if (requestId && (revocation || (message.uid && currentUid && currentUid !== message.uid)) && db && sdk) {
     void closeAfterFlushForPeer(cacheChannel, requestId, () => sdk.waitForPendingWrites(db), async () => {
       // The clearing tab deletes the cache once every peer has let go of it.
       if (firestore === db) firestore = null;
       await sdk.terminate(db);
-    }).catch((error) => {
+    }, PEER_FLUSH_TIMEOUT_MS, !revocation).catch((error) => {
       console.warn('[firebase] another tab requested cache clearing, but closing failed', error);
     });
     return;
@@ -431,7 +435,11 @@ export function getFirebaseFirestore(): Firestore | null {
  * be confirmed. Firebase does not promise secure overwrite; this only removes the SDK
  * cache and makes any failure visible to the caller.
  */
-export async function clearLocalFirestoreCache(notifyOtherTabs = true, endingUid: string | null = null): Promise<void> {
+export async function clearLocalFirestoreCache(
+  notifyOtherTabs = true,
+  endingUid: string | null = null,
+  revokingTrust = false,
+): Promise<void> {
   // Server-side rendering and unit-test runtimes have no browser database to erase.
   if (typeof indexedDB === 'undefined') return;
   const sdk = firestoreSdk ?? await import('firebase/firestore');
@@ -446,7 +454,7 @@ export async function clearLocalFirestoreCache(notifyOtherTabs = true, endingUid
       ? crypto.randomUUID()
       : `${Date.now()}-${Math.random()}`;
     const released = waitForPeerRelease(cacheChannel, requestId);
-    cacheChannel.postMessage({ type: CACHE_CLEAR_MESSAGE, uid: endingUid, requestId });
+    cacheChannel.postMessage({ type: revokingTrust ? STORAGE_REVOKE_MESSAGE : CACHE_CLEAR_MESSAGE, uid: endingUid, requestId });
     peersReleased = await released;
   }
   // IndexedDB may predate this page load even when no Firestore singleton has been
@@ -455,6 +463,20 @@ export async function clearLocalFirestoreCache(notifyOtherTabs = true, endingUid
   if (!db) {
     if (!peersReleased) throw new Error('local_cache_clear_deferred');
     return;
+  }
+  if (revokingTrust) {
+    if (!peersReleased) throw new Error('local_cache_clear_deferred');
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        sdk.waitForPendingWrites(db),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('local_cache_clear_deferred')), PEER_FLUSH_TIMEOUT_MS);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
   firestore = null;
   await sdk.terminate(db);
@@ -504,14 +526,40 @@ export function isPersistentStorageEnabled(): boolean {
   }
 }
 
-export async function setPersistentStorageEnabled(enabled: boolean): Promise<void> {
+/** Capture the grant so an older asynchronous history session cannot write after re-consent. */
+export function getHistoryStorageConsent(): string | null {
   try {
-    if (enabled) localStorage.setItem(PERSISTENT_STORAGE_KEY, 'true');
-    else localStorage.removeItem(PERSISTENT_STORAGE_KEY);
+    if (!isPersistentStorageEnabled()) return null;
+    return localStorage.getItem(HISTORY_CONSENT_KEY) ?? 'legacy';
+  } catch {
+    return null;
+  }
+}
+
+export async function setPersistentStorageEnabled(enabled: boolean): Promise<void> {
+  const { purgeUntrustedAllTimeHistory } = await import('@/services/allTimeHistoryStore');
+  if (enabled && !isPersistentStorageEnabled()) await purgeUntrustedAllTimeHistory();
+  try {
+    if (enabled) {
+      if (!isPersistentStorageEnabled()) {
+        const grantId = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+        localStorage.setItem(HISTORY_CONSENT_KEY, grantId);
+      }
+      localStorage.setItem(PERSISTENT_STORAGE_KEY, 'true');
+    } else {
+      localStorage.removeItem(PERSISTENT_STORAGE_KEY);
+    }
   } catch {
     throw new Error('persistent_storage_preference_failed');
   }
-  if (!enabled) await clearLocalFirestoreCache();
+  if (!enabled) {
+    const results = await Promise.allSettled([
+      purgeUntrustedAllTimeHistory(),
+      clearLocalFirestoreCache(true, null, true),
+    ]);
+    const failure = results.find(result => result.status === 'rejected');
+    if (failure) throw failure.reason;
+  }
 }
 
 /**

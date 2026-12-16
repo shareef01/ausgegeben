@@ -1,11 +1,13 @@
-import { useEffect, lazy, Suspense, type JSX } from 'react';
+import { useEffect, useState, lazy, Suspense, type JSX } from 'react';
 import { AppLoading } from '@/components/AppLoading';
 import { AuthView } from '@/views/AuthView';
 import { usePreferencesStore } from '@/services/preferencesStore';
 import { useAuthStore } from '@/services/authStore';
 import { authService } from '@/services/authService';
-import { prepareFirebaseFirestore } from '@/services/firebase';
+import { prepareFirebaseFirestore, PERSISTENT_STORAGE_KEY } from '@/services/firebase';
 import { hasPendingLocalCleanup, retryPendingLocalCleanup } from '@/services/localCleanup';
+import { purgeUntrustedAllTimeHistory } from '@/services/allTimeHistoryStore';
+import { useTranslation } from '@/i18n';
 import { guardChunkImport } from '@/services/staleBuild';
 import { staleBuildModule } from '@/components/StaleBuildNotice';
 import { applyTheme, resolveTheme, resolvedThemeName, writeStoredThemeMode } from '@/theme/tokens';
@@ -25,6 +27,8 @@ try {
 }
 
 export function App(): JSX.Element {
+  const { t } = useTranslation();
+  const [historyCleanupFailed, setHistoryCleanupFailed] = useState(false);
   const themeMode = usePreferencesStore((s) => s.themeMode);
   const highContrast = usePreferencesStore((s) => s.highContrast);
   const locale = usePreferencesStore((s) => s.locale);
@@ -82,12 +86,39 @@ export function App(): JSX.Element {
     }
   }, [authReady, user, endingSession]);
 
+  useEffect(() => {
+    if (endingSession) return;
+    let active = true;
+    const reconcile = () => {
+      void purgeUntrustedAllTimeHistory().then(
+        () => { if (active) setHistoryCleanupFailed(false); },
+        () => { if (active) setHistoryCleanupFailed(true); },
+      );
+    };
+    const storageChanged = (event: StorageEvent) => {
+      if (event.key === PERSISTENT_STORAGE_KEY || event.key === null) reconcile();
+    };
+    reconcile();
+    window.addEventListener('storage', storageChanged);
+    // A formerly blocking tab may have closed while this page was idle.
+    window.addEventListener('focus', reconcile);
+    return () => {
+      active = false;
+      window.removeEventListener('storage', storageChanged);
+      window.removeEventListener('focus', reconcile);
+    };
+  }, [endingSession]);
+
   if (!authReady) return <AppLoading />;
+  const historyCleanupAlert = historyCleanupFailed && (
+    <p role="alert">{t('settingsHistoryCleanupFailed')}</p>
+  );
   // The sign-in form waits for a sign-out's local wipe to finish (AuthStore.endingSession).
-  if (!user) return endingSession ? <AppLoading /> : <AuthView />;
+  if (!user) return endingSession ? <AppLoading /> : <>{historyCleanupAlert}<AuthView /></>;
 
   return (
     <Suspense fallback={<AppLoading />}>
+      {historyCleanupAlert}
       <SignedInApp key={user.uid} user={user} />
     </Suspense>
   );

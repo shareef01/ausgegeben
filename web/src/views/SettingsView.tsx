@@ -40,7 +40,7 @@ import packageJson from '../../package.json';
 import { useCssProps } from '@/utils/cssVars';
 import { applyErrorReportingPreference } from '@/services/errorSink';
 import { readErrorReportingEnabled, writeErrorReportingEnabled } from '@/services/errorReportPreference';
-import { isPersistentStorageEnabled, setPersistentStorageEnabled } from '@/services/firebase';
+import { isPersistentStorageEnabled, PERSISTENT_STORAGE_KEY, setPersistentStorageEnabled } from '@/services/firebase';
 import { hasQueuedWrites } from '@/services/queuedWrites';
 import { handleRadioGroupKeyDown, radioTabIndex } from '@/utils/radioGroupKeys';
 
@@ -97,6 +97,7 @@ export function SettingsView({ onManageCategories, isOnline = true, pendingChang
   const [deletionPending, setDeletionPending] = useState(false);
   const [reportErrors, setReportErrors] = useState(() => readErrorReportingEnabled());
   const [persistentStorage, setPersistentStorage] = useState(() => isPersistentStorageEnabled());
+  const [storageChangePending, setStorageChangePending] = useState(false);
   const [persistentAuth, setPersistentAuth] = useState(() => authService.isPersistentAuth());
   const budgetInputRef = useRef<HTMLInputElement>(null);
   const parsedBudget = parseAmount(budgetInput, locale);
@@ -105,6 +106,37 @@ export function SettingsView({ onManageCategories, isOnline = true, pendingChang
   // permission error that names no field.
   const canSaveBudget = parsedBudget != null && parsedBudget > 0 && parsedBudget < 1_000_000_000;
   const budgetInvalid = budgetInput.length > 0 && !canSaveBudget;
+
+  useEffect(() => {
+    const syncConsent = (event: StorageEvent) => {
+      if (event.key === PERSISTENT_STORAGE_KEY || event.key === null) {
+        setPersistentStorage(isPersistentStorageEnabled());
+      }
+    };
+    window.addEventListener('storage', syncConsent);
+    return () => window.removeEventListener('storage', syncConsent);
+  }, []);
+
+  async function changeTrustedDevice(enabled: boolean): Promise<void> {
+    if (hasQueuedWrites()) {
+      useToastStore.getState().show(t('settingsTrustedDevicePendingWrites'));
+      return;
+    }
+    setStorageChangePending(true);
+    try {
+      await setPersistentStorageEnabled(enabled);
+      window.location.reload();
+    } catch {
+      setPersistentStorage(isPersistentStorageEnabled());
+      useToastStore.getState().show(
+        t('settingsTrustedDeviceCleanupFailed'),
+        t('actionRetry'),
+        () => void changeTrustedDevice(enabled),
+      );
+    } finally {
+      setStorageChangePending(false);
+    }
+  }
 
   const saveBudget = useCallback(() => {
     if (!canSaveBudget || parsedBudget == null) return;
@@ -378,19 +410,8 @@ export function SettingsView({ onManageCategories, isOnline = true, pendingChang
                 className="settings-row__toggle"
                 checked={persistentStorage}
                 aria-label={t('settingsTrustedDevice')}
-                onChange={(event) => {
-                  const enabled = event.target.checked;
-                  if (hasQueuedWrites()) {
-                    useToastStore.getState().show(t('settingsTrustedDevicePendingWrites'));
-                    return;
-                  }
-                  void setPersistentStorageEnabled(enabled)
-                    .then(() => {
-                      setPersistentStorage(enabled);
-                      window.location.reload();
-                    })
-                    .catch(() => useToastStore.getState().show(t('settingsLocalCleanupFailed')));
-                }}
+                disabled={storageChangePending}
+                onChange={(event) => void changeTrustedDevice(event.target.checked)}
               />
             </label>
             <label className="settings-row settings-row--static settings-row--toggle">

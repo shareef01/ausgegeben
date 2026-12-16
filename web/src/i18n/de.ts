@@ -244,6 +244,8 @@ export const de: Record<TranslationKey, string> = {
   settingsAccountSyncProblem: 'Synchronisierung prüfen',
   settingsSignedInAs: 'angemeldet als {email}',
   settingsSignOut: 'abmelden',
+  settingsHistoryCleanupFailed: 'Der gespeicherte Verlauf konnte nicht von diesem Gerät gelöscht werden. Schließe andere App-Tabs und lade die Seite neu, um es erneut zu versuchen.',
+  settingsTrustedDeviceCleanupFailed: 'Der lokale Finanzcache konnte nicht gelöscht werden. Verbinde Offline-App-Tabs wieder und versuche es erneut.',
   settingsLocalCleanupFailed: 'abgemeldet, aber lokale Finanzdaten konnten nicht gelöscht werden. Schließe andere App-Tabs und lösche die Websitedaten.',
   settingsLocalCleanupRetrying: 'abgemeldet. einige zwischengespeicherte daten konnten noch nicht gelöscht werden; der nächste start versucht es erneut. schließe andere app-tabs, um es zu beschleunigen.',
   settingsDeleteAccountLocalCleanupFailed: 'konto gelöscht, aber lokal zwischengespeicherte daten konnten nicht vollständig entfernt werden. schließe andere app-tabs und versuche es erneut; andernfalls lösche die websitedaten.',

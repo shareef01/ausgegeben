@@ -15,7 +15,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import type { Expense } from '@/models/types';
-import { getFirebaseFirestore } from '@/services/firebase';
+import { getFirebaseFirestore, getHistoryStorageConsent } from '@/services/firebase';
 import { useAuthStore } from '@/services/authStore';
 import {
   EXPENSES_COLLECTION,
@@ -28,7 +28,7 @@ import { expenseRecoveryGeneration } from '@/services/restoreOperation';
  * Bounded, resumable All-Time expense history store (PE-11).
  *
  * Replaces unbounded `onSnapshot(expenses)` listeners for All-Time views with:
- * 1. A per-UID persistent local corpus (IndexedDB in browsers, memory fallback when unavailable).
+ * 1. A per-UID in-memory corpus with IndexedDB checkpoints on trusted devices.
  * 2. A bounded, resumable `orderBy(documentId())` backfill (500 rows/page) checkpointed after
  *    every page so interruptions or Spark quota windows never restart from row 0.
  * 3. Live delta listeners for creates/edits (`updatedAt >= watermark`) and soft-deletes
@@ -91,13 +91,18 @@ function sortExpensesDesc(items: Iterable<Expense>): Expense[] {
   });
 }
 
-function openHistoryDb(): Promise<IDBDatabase> {
+function openHistoryDb(allowed: () => boolean): Promise<IDBDatabase> {
   if (typeof indexedDB === 'undefined') {
     return Promise.reject(new Error('IndexedDB unavailable'));
   }
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
+    let blocked = false;
     request.onupgradeneeded = () => {
+      if (blocked || !allowed()) {
+        request.transaction?.abort();
+        return;
+      }
       const db = request.result;
       if (!db.objectStoreNames.contains(META_STORE)) {
         db.createObjectStore(META_STORE, { keyPath: 'uid' });
@@ -107,9 +112,17 @@ function openHistoryDb(): Promise<IDBDatabase> {
         store.createIndex('byUid', 'uid', { unique: false });
       }
     };
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onversionchange = () => db.close();
+      if (blocked) db.close();
+      else resolve(db);
+    };
     request.onerror = () => reject(request.error ?? new Error('Could not open history store'));
-    request.onblocked = () => reject(new Error('History store open blocked'));
+    request.onblocked = () => {
+      blocked = true;
+      reject(new Error('History store open blocked'));
+    };
   });
 }
 
@@ -128,30 +141,35 @@ function reqResult<T>(req: IDBRequest<T>): Promise<T> {
   });
 }
 
-export function createIndexedDbHistoryPersistence(): HistoryPersistence {
-  let dbPromise: Promise<IDBDatabase> | null = null;
-  const getDb = () => {
-    if (!dbPromise) {
-      dbPromise = openHistoryDb();
-      dbPromise.catch(() => { dbPromise = null; });
+function createIndexedDbHistoryPersistence(allowed: () => boolean): HistoryPersistence {
+  async function withTransaction<T>(
+    mode: IDBTransactionMode,
+    operation: (tx: IDBTransaction) => Promise<T> | T,
+  ): Promise<T> {
+    if (!allowed()) throw new Error('history_storage_disabled');
+    const db = await openHistoryDb(allowed);
+    try {
+      // Opening the database can wait behind a revocation in another tab.
+      if (!allowed()) throw new Error('history_storage_disabled');
+      const tx = db.transaction([META_STORE, EXPENSE_STORE], mode);
+      const done = txDone(tx);
+      const [result] = await Promise.all([operation(tx), done]);
+      return result;
+    } finally {
+      db.close();
     }
-    return dbPromise;
-  };
+  }
 
   return {
     async load(uid) {
       try {
-        const db = await getDb();
-        const tx = db.transaction([META_STORE, EXPENSE_STORE], 'readonly');
-        const meta = (await reqResult(tx.objectStore(META_STORE).get(uid))) as HistoryMeta | undefined;
-        const records = (await reqResult(
-          tx.objectStore(EXPENSE_STORE).index('byUid').getAll(uid),
-        )) as ExpenseRecord[];
-        await txDone(tx);
-        return {
-          meta: meta ?? null,
-          expenses: records.map(r => r.expense),
-        };
+        return await withTransaction('readonly', async tx => {
+          const [meta, records] = await Promise.all([
+            reqResult(tx.objectStore(META_STORE).get(uid)) as Promise<HistoryMeta | undefined>,
+            reqResult(tx.objectStore(EXPENSE_STORE).index('byUid').getAll(uid)) as Promise<ExpenseRecord[]>,
+          ]);
+          return { meta: meta ?? null, expenses: records.map(record => record.expense) };
+        });
       } catch {
         return { meta: null, expenses: [] };
       }
@@ -159,41 +177,51 @@ export function createIndexedDbHistoryPersistence(): HistoryPersistence {
 
     async savePage(uid, meta, upserts, deleteIds) {
       try {
-        const db = await getDb();
-        const tx = db.transaction([META_STORE, EXPENSE_STORE], 'readwrite');
-        tx.objectStore(META_STORE).put(meta);
-        const store = tx.objectStore(EXPENSE_STORE);
-        for (const expense of upserts) {
-          store.put({ key: `${uid}:${expense.id}`, uid, expense: stripRuntimeFields(expense) } satisfies ExpenseRecord);
-        }
-        for (const id of deleteIds) {
-          store.delete(`${uid}:${id}`);
-        }
-        await txDone(tx);
+        await withTransaction('readwrite', tx => {
+          tx.objectStore(META_STORE).put(meta);
+          const store = tx.objectStore(EXPENSE_STORE);
+          for (const expense of upserts) {
+            store.put({ key: `${uid}:${expense.id}`, uid, expense: stripRuntimeFields(expense) } satisfies ExpenseRecord);
+          }
+          for (const id of deleteIds) store.delete(`${uid}:${id}`);
+        });
       } catch {
-        // Non-fatal: in-memory corpus remains authoritative for this session.
+        // The current session continues using its in-memory corpus.
       }
     },
 
     async clear(uid) {
       if (typeof indexedDB === 'undefined') return true;
       try {
-        const db = await getDb();
-        const tx = db.transaction([META_STORE, EXPENSE_STORE], 'readwrite');
-        tx.objectStore(META_STORE).delete(uid);
-        const index = tx.objectStore(EXPENSE_STORE).index('byUid');
-        const keys = await reqResult(index.getAllKeys(uid));
-        const store = tx.objectStore(EXPENSE_STORE);
-        for (const key of keys) {
-          store.delete(key);
-        }
-        await txDone(tx);
+        await withTransaction('readwrite', async tx => {
+          tx.objectStore(META_STORE).delete(uid);
+          const store = tx.objectStore(EXPENSE_STORE);
+          const keys = await reqResult(store.index('byUid').getAllKeys(uid));
+          for (const key of keys) store.delete(key);
+        });
         return true;
       } catch {
         return false;
       }
     },
   };
+}
+
+let pendingHistoryPurge: Promise<void> | null = null;
+
+/** Delete the derived cache, including old rows belonging to any account on this origin. */
+export function purgeUntrustedAllTimeHistory(): Promise<void> {
+  if (getHistoryStorageConsent() || typeof indexedDB === 'undefined') return Promise.resolve();
+  if (pendingHistoryPurge) return pendingHistoryPurge;
+
+  pendingHistoryPurge = new Promise<void>((resolve, reject) => {
+    const request = indexedDB.deleteDatabase(DB_NAME);
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(request.error);
+    // The browser keeps the deletion queued until the old connection closes.
+    request.onblocked = () => reject(new Error('history_storage_clear_blocked'));
+  }).finally(() => { pendingHistoryPurge = null; });
+  return pendingHistoryPurge;
 }
 
 export function createMemoryHistoryPersistence(): HistoryPersistence {
@@ -226,15 +254,17 @@ export function createMemoryHistoryPersistence(): HistoryPersistence {
   };
 }
 
-let persistence: HistoryPersistence = createIndexedDbHistoryPersistence();
+let testPersistence: HistoryPersistence | undefined;
 
 export function setHistoryPersistenceForTests(custom?: HistoryPersistence): void {
-  persistence = custom ?? createIndexedDbHistoryPersistence();
+  testPersistence = custom;
 }
 
 interface HistorySession {
   uid: string;
   db: Firestore;
+  persistence: HistoryPersistence | null;
+  canHydrate: () => boolean;
   rows: Map<string, Expense>;
   meta: HistoryMeta;
   subscribers: Set<Subscriber>;
@@ -251,6 +281,11 @@ interface HistorySession {
 }
 
 const sessions = new Map<string, HistorySession>();
+
+useAuthStore.subscribe((state, previous) => {
+  const priorUid = previous.user?.uid;
+  if (priorUid && state.user?.uid !== priorUid) disposeSession(priorUid);
+});
 
 function emit(session: HistorySession): void {
   if (session.disposed || session.subscribers.size === 0) return;
@@ -378,7 +413,7 @@ function attachDeltaListeners(session: HistorySession): void {
           session.meta = { ...session.meta, watermarkUpdatedAt: maxUpdated };
         }
         if (upserts.length > 0 || deletes.length > 0) {
-          void persistence.savePage(session.uid, session.meta, upserts, deletes);
+          void session.persistence?.savePage(session.uid, session.meta, upserts, deletes);
         }
         emit(session);
       },
@@ -403,7 +438,7 @@ function attachDeltaListeners(session: HistorySession): void {
           if (session.rows.delete(d.id)) removed.push(d.id);
         }
         if (removed.length > 0) {
-          void persistence.savePage(session.uid, session.meta, [], removed);
+          void session.persistence?.savePage(session.uid, session.meta, [], removed);
           emit(session);
         }
       },
@@ -444,8 +479,8 @@ async function invalidateAndRescan(session: HistorySession, nextGeneration: stri
     backfillComplete: false,
     watermarkUpdatedAt: 0,
   };
-  await persistence.clear(session.uid);
-  await persistence.savePage(session.uid, session.meta, [], []);
+  await session.persistence?.clear(session.uid);
+  await session.persistence?.savePage(session.uid, session.meta, [], []);
   emit(session);
   if (session.subscribers.size > 0) {
     void runBackfill(session);
@@ -457,9 +492,9 @@ async function runBackfill(session: HistorySession): Promise<void> {
   session.backfillRunning = true;
   try {
     if (!session.hydratedFromStore) {
-      const loaded = await persistence.load(session.uid);
+      const loaded = await session.persistence?.load(session.uid);
       if (session.disposed) return;
-      if (loaded.meta) {
+      if (loaded?.meta && session.canHydrate()) {
         session.meta = loaded.meta;
         for (const expense of loaded.expenses) {
           session.rows.set(expense.id, expense);
@@ -480,8 +515,8 @@ async function runBackfill(session: HistorySession): Promise<void> {
         backfillComplete: false,
         watermarkUpdatedAt: 0,
       };
-      await persistence.clear(session.uid);
-      await persistence.savePage(session.uid, session.meta, [], []);
+      await session.persistence?.clear(session.uid);
+      await session.persistence?.savePage(session.uid, session.meta, [], []);
       emit(session);
     }
 
@@ -492,6 +527,7 @@ async function runBackfill(session: HistorySession): Promise<void> {
     while (!session.meta.backfillComplete && !session.disposed) {
       if (useAuthStore.getState().user?.uid !== session.uid) return;
       await session.faultHooks?.beforeBackfillPage?.(session.meta.backfillAfterId, pageIndex);
+      if (session.disposed) return;
       const pageQuery = query(
         expCol,
         orderBy(documentId()),
@@ -534,7 +570,7 @@ async function runBackfill(session: HistorySession): Promise<void> {
         hasLegacyRowsWithoutUpdatedAt: hasLegacy,
       };
       session.hasError = false;
-      await persistence.savePage(session.uid, session.meta, upserts, deletes);
+      await session.persistence?.savePage(session.uid, session.meta, upserts, deletes);
       emit(session);
       pageIndex += 1;
     }
@@ -562,7 +598,7 @@ export const allTimeHistoryStore = {
     faultHooks?: AllTimeHistoryFaultHooks,
   ): Unsubscribe {
     const db = getFirebaseFirestore();
-    if (!db || !uid) {
+    if (!db || !uid || useAuthStore.getState().user?.uid !== uid) {
       cb([], !db, true);
       return () => {};
     }
@@ -573,9 +609,14 @@ export const allTimeHistoryStore = {
     let session = sessions.get(uid);
     if (!session || session.db !== db) {
       if (session) disposeSession(uid);
+      const consent = getHistoryStorageConsent();
+      const canHydrate = () => useAuthStore.getState().user?.uid === uid
+        && (testPersistence !== undefined || (consent !== null && getHistoryStorageConsent() === consent));
       session = {
         uid,
         db,
+        persistence: testPersistence ?? (consent ? createIndexedDbHistoryPersistence(canHydrate) : null),
+        canHydrate,
         rows: new Map(),
         meta: {
           uid,
@@ -638,7 +679,17 @@ export const allTimeHistoryStore = {
   /** Clears all in-memory and persisted All-Time history for `uid`. */
   async clear(uid: string): Promise<boolean> {
     disposeSession(uid);
-    return persistence.clear(uid);
+    if (testPersistence) return testPersistence.clear(uid);
+    const consent = getHistoryStorageConsent();
+    if (uid && consent) {
+      return createIndexedDbHistoryPersistence(() => getHistoryStorageConsent() === consent).clear(uid);
+    }
+    try {
+      await purgeUntrustedAllTimeHistory();
+      return true;
+    } catch {
+      return false;
+    }
   },
 
   /** Test-only: detach active in-memory sessions without wiping persistence (simulates reload). */

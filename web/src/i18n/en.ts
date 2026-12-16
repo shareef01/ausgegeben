@@ -244,6 +244,8 @@ export const en = {
   settingsAccountSyncProblem: 'sync needs attention',
   settingsSignedInAs: 'signed in as {email}',
   settingsSignOut: 'sign out',
+  settingsHistoryCleanupFailed: 'All Time history could not be cleared from this device. Close other app tabs and reload to retry.',
+  settingsTrustedDeviceCleanupFailed: 'The local financial cache could not be cleared. Reconnect any offline app tabs and retry.',
   settingsLocalCleanupFailed: 'signed out, but local financial data could not be cleared. close other app tabs and clear this site’s data.',
   settingsLocalCleanupRetrying: 'signed out. some cached data could not be cleared yet; it will be retried automatically on the next launch. close other app tabs to speed it up.',
   settingsDeleteAccountLocalCleanupFailed: 'account deleted, but data cached on this device could not be fully cleared. close other app tabs and try again; otherwise clear this site’s data.',
