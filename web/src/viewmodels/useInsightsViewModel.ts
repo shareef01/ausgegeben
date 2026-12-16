@@ -171,7 +171,7 @@ export function useInsightsViewModel() {
   const reload = useCallback(async (showSkeleton = false) => {
     if (!range && userId) {
       retryCategories.current();
-      await allTimeHistoryStore.refresh(userId);
+      allTimeHistoryStore.refresh(userId);
       return;
     }
     if (showSkeleton || !initialLoadDone.current) setLoading(true);

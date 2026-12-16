@@ -110,9 +110,8 @@ test('revocation and re-consent cannot revive the old grant of a paused peer', a
   await signIn(page, email, password);
   await openHistory(page, true);
   await expect.poll(() => persistedIds(page)).toEqual(['synthetic-row']);
-  await openHistory(peer);
 
-  await peer.evaluate(async () => {
+  await peer.evaluate(async historyDb => {
     const historyPath = '/src/services/allTimeHistoryStore.ts';
     const firebasePath = '/src/services/firebase.ts';
     const { allTimeHistoryStore } = await import(historyPath);
@@ -125,6 +124,21 @@ test('revocation and re-consent cannot revive the old grant of a paused peer', a
     await setDoc(doc(db, 'users', uid, 'expenses', 'synthetic-new'), {
       amount: 5.67, dateMillis: 1700000000000, updatedAt: 1700000000001,
       categoryId: 'privacy-category', transactionType: 'expense', note: 'synthetic',
+    });
+    // Turn the saved checkpoint into an interrupted scan without changing
+    // its stored row. The next subscription enters the real backfill path.
+    await new Promise<void>((resolve, reject) => {
+      const open = indexedDB.open(historyDb);
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const db = open.result;
+        const tx = db.transaction('meta', 'readwrite');
+        const meta = tx.objectStore('meta');
+        const read = meta.get(uid);
+        read.onsuccess = () => meta.put({ ...read.result, backfillComplete: false });
+        tx.oncomplete = () => { db.close(); resolve(); };
+        tx.onabort = () => { db.close(); reject(tx.error); };
+      };
     });
     let resume!: () => void;
     let entered!: () => void;
@@ -142,9 +156,8 @@ test('revocation and re-consent cannot revive the old grant of a paused peer', a
       });
     });
     Object.assign(window, { historyPrivacyHarness: { resume: () => resume(), refreshed } });
-    await allTimeHistoryStore.refresh(uid);
     await paused;
-  });
+  }, DB);
   const result = await page.evaluate(async () => {
     const firebasePath = '/src/services/firebase.ts';
     const { setPersistentStorageEnabled } = await import(firebasePath);
@@ -235,6 +248,20 @@ test('trusted history loads after a browser process restart with Firestore unrea
     await restarted.route(`${FIRESTORE_EMULATOR}/**`, route => route.abort());
     const page = await restarted.newPage();
     await page.goto('/');
+    expect(await openHistory(page, false, true)).toEqual(['synthetic-row']);
+    await page.evaluate(async () => {
+      const historyPath = '/src/services/allTimeHistoryStore.ts';
+      const firebasePath = '/src/services/firebase.ts';
+      const { getFirebaseAuth } = await import(firebasePath);
+      const { allTimeHistoryStore } = await import(historyPath);
+      const uid = getFirebaseAuth().currentUser.uid;
+      // Bind demand while refreshing. Both the rows and their durable
+      // checkpoint must remain available when the server is unreachable.
+      const unsubscribe = allTimeHistoryStore.subscribe(uid, () => {});
+      allTimeHistoryStore.refresh(uid);
+      unsubscribe();
+    });
+    expect(await persistedIds(page)).toEqual(['synthetic-row']);
     expect(await openHistory(page, false, true)).toEqual(['synthetic-row']);
   } finally {
     await restarted.close();

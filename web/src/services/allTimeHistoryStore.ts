@@ -927,11 +927,14 @@ export const allTimeHistoryStore = {
     return sortExpensesDesc(session.rows.values());
   },
 
-  /** Forces a fresh bounded rescan for `uid` (manual recovery / refresh action). */
-  async refresh(uid: string): Promise<void> {
+  /** Reconnects active targets or resumes an interrupted scan without erasing offline history. */
+  refresh(uid: string): void {
     const session = sessions.get(uid);
-    if (!session || !hasDemand(session)) return;
-    await invalidateAndRescan(session, session.meta.recoveryGeneration);
+    if (!session || !hasDemand(session) || session.resetting || session.backfillRunning) return;
+    detachListeners(session);
+    session.hasError = false;
+    emit(session);
+    void runBackfill(session);
   },
 
   /** Clears all in-memory and persisted All-Time history for `uid`. */

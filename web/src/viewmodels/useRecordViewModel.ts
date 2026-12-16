@@ -310,7 +310,7 @@ export function useRecordViewModel() {
 
   const reload = useCallback(async () => {
     if (userId && listPeriod === 'all_time') {
-      await allTimeHistoryStore.refresh(userId);
+      allTimeHistoryStore.refresh(userId);
       return;
     }
     setReloadEpoch(v => v + 1);
