@@ -474,6 +474,9 @@ export const expenseRepository = {
     const u = uid();
     if (!u) return { items: [], truncated: false };
 
+    const verified = allTimeHistoryStore.getCompleteCorpus(u);
+    if (verified && max >= 5_000) return { items: verified, truncated: false };
+
     const cached = readAllExpensesCache(u, max);
     if (cached) return cached;
 

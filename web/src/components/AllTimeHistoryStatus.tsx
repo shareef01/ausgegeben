@@ -9,14 +9,14 @@ export function AllTimeHistoryStatus({
   refresh: () => void;
 }) {
   const { t } = useTranslation();
-  if (!status || status.error || status.verified) return null;
+  if (!status || status.error) return null;
   const message = status.hasPendingWrites ? 'historyPending'
     : status.syncing ? 'historySyncing'
     : status.fromCache ? 'historyCached'
     : 'historyUnverified';
   return (
     <div className="settings-sync-error">
-      <p className="settings-sync-error__text" role="status">{t(message)}</p>
+      {!status.verified && <p className="settings-sync-error__text" role="status">{t(message)}</p>}
       {!status.syncing && (
         <button type="button" className="settings-sync-error__retry" onClick={refresh}>
           {t('historyRefresh')}

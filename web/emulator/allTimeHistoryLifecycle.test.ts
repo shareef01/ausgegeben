@@ -56,7 +56,7 @@ it('AUS-05 cancels idle backfill and shares work after remount', async () => {
   const removeSecond = history.subscribe(TEST_UID, callback);
   first();
   await vi.waitFor(() => expect(ready).toBe(true));
-  expect(onSnapshot).toHaveBeenCalledTimes(3);
+  expect(onSnapshot).toHaveBeenCalledTimes(2); // bounded ledger and recovery
   expect(getDocsFromServer).toHaveBeenCalledTimes(1);
   removeSecond();
 });
