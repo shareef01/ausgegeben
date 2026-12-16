@@ -40,7 +40,7 @@ import packageJson from '../../package.json';
 import { useCssProps } from '@/utils/cssVars';
 import { applyErrorReportingPreference } from '@/services/errorSink';
 import { readErrorReportingEnabled, writeErrorReportingEnabled } from '@/services/errorReportPreference';
-import { isPersistentStorageEnabled, PERSISTENT_STORAGE_KEY, setPersistentStorageEnabled } from '@/services/firebase';
+import { FirestoreStorageRetainedError, isPersistentStorageEnabled, PERSISTENT_STORAGE_KEY, setPersistentStorageEnabled } from '@/services/firebase';
 import { hasQueuedWrites } from '@/services/queuedWrites';
 import { handleRadioGroupKeyDown, radioTabIndex } from '@/utils/radioGroupKeys';
 
@@ -125,9 +125,10 @@ export function SettingsView({ onManageCategories, isOnline = true, pendingChang
     setStorageChangePending(true);
     try {
       await setPersistentStorageEnabled(enabled);
-      window.location.reload();
-    } catch {
+      if (!hasQueuedWrites()) window.location.reload();
+    } catch (error) {
       setPersistentStorage(isPersistentStorageEnabled());
+      if (error instanceof FirestoreStorageRetainedError) return;
       useToastStore.getState().show(
         t('settingsTrustedDeviceCleanupFailed'),
         t('actionRetry'),
@@ -502,6 +503,10 @@ export function SettingsView({ onManageCategories, isOnline = true, pendingChang
         onConfirm={() => {
           setShowSignOutConfirm(false);
           void authService.signOut().catch((err: unknown) => {
+            if (err instanceof Error && err.message === 'pending_sign_out_writes') {
+              useToastStore.getState().show(t('settingsSignOutPendingWarning'));
+              return;
+            }
             const retryable = err instanceof LocalCleanupError && err.result.retryable;
             useToastStore.getState().show(
               t(retryable ? 'settingsLocalCleanupRetrying' : 'settingsLocalCleanupFailed'),

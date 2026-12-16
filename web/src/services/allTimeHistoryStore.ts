@@ -17,7 +17,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import type { Expense } from '@/models/types';
-import { getFirebaseFirestore, getHistoryStorageConsent } from '@/services/firebase';
+import { getFirebaseFirestore, getHistoryStorageConsent, hasDeviceStorageGrant } from '@/services/firebase';
 import { useAuthStore } from '@/services/authStore';
 import {
   EXPENSES_COLLECTION,
@@ -242,7 +242,7 @@ let pendingHistoryPurge: Promise<void> | null = null;
 
 /** Delete the derived cache, including old rows belonging to any account on this origin. */
 export function purgeUntrustedAllTimeHistory(): Promise<void> {
-  if (getHistoryStorageConsent() || typeof indexedDB === 'undefined') return Promise.resolve();
+  if (hasDeviceStorageGrant() || typeof indexedDB === 'undefined') return Promise.resolve();
   if (pendingHistoryPurge) return pendingHistoryPurge;
 
   pendingHistoryPurge = new Promise<void>((resolve, reject) => {
@@ -941,9 +941,8 @@ export const allTimeHistoryStore = {
   async clear(uid: string): Promise<boolean> {
     disposeSession(uid);
     if (testPersistence) return testPersistence.clear(uid);
-    const consent = getHistoryStorageConsent();
-    if (uid && consent) {
-      return createIndexedDbHistoryPersistence(() => getHistoryStorageConsent() === consent).clear(uid);
+    if (uid && hasDeviceStorageGrant()) {
+      return createIndexedDbHistoryPersistence(hasDeviceStorageGrant).clear(uid);
     }
     try {
       await purgeUntrustedAllTimeHistory();

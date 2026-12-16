@@ -216,7 +216,8 @@ test('another account signing out never deletes a trusted-device tab’s writes 
   await tabA.getByRole('alertdialog').getByRole('button', { name: en.settingsSignOut }).click();
   await tabA.locator('#auth-email').waitFor({ state: 'visible', timeout: 30_000 });
   // The wipe could not run without dropping B's write, so it is left pending for a retry.
-  expect(await readLocalStorage(tabA, LOCAL_CLEANUP_PENDING_KEY)).not.toBeNull();
+  expect(await readLocalStorage(tabA, LOCAL_CLEANUP_PENDING_KEY)).toBeNull();
+  await expect(tabA.getByText(en.settingsFirestoreStorageRetained)).toBeVisible();
 
   // Before, B closed its instance at once and A deleted the shared cache with the queued
   // write in it: once back online, the expense never reached the server.

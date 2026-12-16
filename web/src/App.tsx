@@ -4,7 +4,7 @@ import { AuthView } from '@/views/AuthView';
 import { usePreferencesStore } from '@/services/preferencesStore';
 import { useAuthStore } from '@/services/authStore';
 import { authService } from '@/services/authService';
-import { prepareFirebaseFirestore, PERSISTENT_STORAGE_KEY } from '@/services/firebase';
+import { hasRetainedFirestoreStorage, onRetainedFirestoreStorageChange, prepareFirebaseFirestore, PERSISTENT_STORAGE_KEY } from '@/services/firebase';
 import { hasPendingLocalCleanup, retryPendingLocalCleanup } from '@/services/localCleanup';
 import { purgeUntrustedAllTimeHistory } from '@/services/allTimeHistoryStore';
 import { useTranslation } from '@/i18n';
@@ -28,6 +28,7 @@ try {
 
 export function App(): JSX.Element {
   const { t } = useTranslation();
+  const [sdkCacheRetained, setSdkCacheRetained] = useState(hasRetainedFirestoreStorage);
   const [historyCleanupFailed, setHistoryCleanupFailed] = useState(false);
   const themeMode = usePreferencesStore((s) => s.themeMode);
   const highContrast = usePreferencesStore((s) => s.highContrast);
@@ -109,10 +110,15 @@ export function App(): JSX.Element {
     };
   }, [endingSession]);
 
+  useEffect(() => onRetainedFirestoreStorageChange(() => {
+    setSdkCacheRetained(hasRetainedFirestoreStorage());
+  }), []);
+
   if (!authReady) return <AppLoading />;
-  const historyCleanupAlert = historyCleanupFailed && (
-    <p role="alert">{t('settingsHistoryCleanupFailed')}</p>
-  );
+  const historyCleanupAlert = <>
+    {historyCleanupFailed && <p role="alert">{t('settingsHistoryCleanupFailed')}</p>}
+    {sdkCacheRetained && <p role="status">{t('settingsFirestoreStorageRetained')}</p>}
+  </>;
   // The sign-in form waits for a sign-out's local wipe to finish (AuthStore.endingSession).
   if (!user) return endingSession ? <AppLoading /> : <>{historyCleanupAlert}<AuthView /></>;
 

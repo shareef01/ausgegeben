@@ -1,6 +1,5 @@
 import { create } from 'zustand';
 import { t } from '@/i18n';
-import { isFirestoreCachePersistent } from '@/services/firebase';
 import { useAuthStore } from '@/services/authStore';
 import { useToastStore } from '@/services/toastStore';
 
@@ -12,10 +11,8 @@ import { useToastStore } from '@/services/toastStore';
  * the local queue. Repository writes now hand such promises here instead (see
  * `settleOrQueue` in expenseRepository) and report the save as done.
  *
- * With the default memory cache that queue lives only in this tab, so closing it before
- * the connection returns loses the entry. While anything is pending in that mode the tab
- * asks before unloading. With trusted-device storage the SDK keeps the queue in IndexedDB
- * and replays it on the next visit, so no prompt is needed.
+ * Warn on unload even on a trusted device. A configured persistent cache can
+ * fall back to memory, and an auth change cannot settle the former user's writes.
  */
 interface QueuedWritesState {
   pending: number;
@@ -31,14 +28,18 @@ function blockUnloadWhileQueued(event: BeforeUnloadEvent): void {
 
 let unloadGuardBound = false;
 let queueGeneration = 0;
+const outstandingWrites = new Set<Promise<unknown>>();
 
 useAuthStore.subscribe((state, previous) => {
-  if (state.user?.uid !== previous.user?.uid) resetQueue();
+  if (state.user?.uid !== previous.user?.uid) {
+    queueGeneration++;
+    useQueuedWritesStore.setState({ pending: 0 });
+  }
 });
 
-function syncUnloadGuard(pending: number): void {
+function syncUnloadGuard(): void {
   if (typeof window === 'undefined') return;
-  const wanted = pending > 0 && !isFirestoreCachePersistent();
+  const wanted = outstandingWrites.size > 0;
   if (wanted && !unloadGuardBound) {
     window.addEventListener('beforeunload', blockUnloadWhileQueued);
     unloadGuardBound = true;
@@ -51,7 +52,7 @@ function syncUnloadGuard(pending: number): void {
 function adjustPending(delta: number): void {
   const pending = Math.max(0, useQueuedWritesStore.getState().pending + delta);
   useQueuedWritesStore.setState({ pending });
-  syncUnloadGuard(pending);
+
 }
 
 /**
@@ -62,6 +63,13 @@ function adjustPending(delta: number): void {
  */
 export function trackQueuedWrite(ack: Promise<unknown>): void {
   const generation = queueGeneration;
+  outstandingWrites.add(ack);
+  syncUnloadGuard();
+  const settle = () => {
+    outstandingWrites.delete(ack);
+    syncUnloadGuard();
+  };
+  void ack.then(settle, settle);
   adjustPending(1);
   ack.then(
     () => {
@@ -78,13 +86,15 @@ export function trackQueuedWrite(ack: Promise<unknown>): void {
 
 /** True while at least one write is waiting for the server. */
 export function hasQueuedWrites(): boolean {
-  return useQueuedWritesStore.getState().pending > 0;
+
+  return outstandingWrites.size > 0;
 }
 
 function resetQueue(): void {
   queueGeneration++;
   useQueuedWritesStore.setState({ pending: 0 });
-  syncUnloadGuard(0);
+  outstandingWrites.clear();
+  syncUnloadGuard();
 }
 
 export const resetQueuedWritesForTests = resetQueue;

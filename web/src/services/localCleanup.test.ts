@@ -23,7 +23,6 @@ const DELETE_STEPS: LocalCleanupStepId[] = [
 const SIGN_OUT_STEPS: LocalCleanupStepId[] = [
   'firestore-cache',
   'all-time-history',
-  'submission-journal',
   'auth-storage',
   'auth-persistence',
   'storage-preference',
@@ -94,10 +93,11 @@ describe('account local cleanup', () => {
 
   // The cache-clear message names the account, so a different account's memory-only tab
   // keeps its Firestore instance and the writes still queued in it.
-  it('clears the Firestore cache on behalf of the account being cleaned up', async () => {
+  it('assesses origin-wide storage and retains the signed-out account journal', async () => {
     const { deps } = makeDeps();
     await runLocalCleanup({ uid: 'alice', mode: 'sign-out' }, deps);
-    expect(deps.clearFirestoreCache).toHaveBeenCalledWith('alice');
+    expect(deps.clearFirestoreCache).toHaveBeenCalledWith();
+    expect(deps.clearSubmissionJournal).not.toHaveBeenCalled();
   });
 
   it('runs every delete-account step and reports a clean wipe', async () => {

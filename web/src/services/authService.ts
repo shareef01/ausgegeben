@@ -25,6 +25,7 @@ import { useAuthStore } from '@/services/authStore';
 import { usePreferencesStore } from '@/services/preferencesStore';
 import { LocalCleanupError, runLocalCleanup } from '@/services/localCleanup';
 import { recurringRepository } from '@/services/recurringRepository';
+import { hasQueuedWrites } from '@/services/queuedWrites';
 import { beginCriticalOperation } from '@/services/staleBuild';
 import { TAB_PARAM } from '@/utils/tabHistory';
 
@@ -45,10 +46,7 @@ let sessionObservedAt = 0;
  *
  * The signOut must not re-broadcast (this handler would then run in every other tab,
  * which would broadcast again — an endless ping-pong between open tabs), and it must
- * not clear the Firestore cache: the originating tab's signOut()/deleteAccount()
- * already coordinates that on the shared cache-clear channel. The journal for this
- * account is also already cleared there (the journal's IndexedDB store is shared
- * origin-wide), so re-clearing it from this tab would only race the same deletions.
+ * preserve the Firestore queue. The original owner can still recover its writes.
  *
  * Firebase serializes initialization (including a still-in-flight session restore
  * from storage) and signOut() on one internal operations queue, so a broadcast that
@@ -270,6 +268,7 @@ export const authService = {
   },
 
   async signOut(): Promise<void> {
+    if (hasQueuedWrites()) throw new Error('pending_sign_out_writes');
     const auth = getFirebaseAuth();
     const uid = auth?.currentUser?.uid;
     // Until the local wipe below has finished, App shows the loading screen rather than

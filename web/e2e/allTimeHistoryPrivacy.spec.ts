@@ -161,10 +161,15 @@ test('revocation and re-consent cannot revive the old grant of a paused peer', a
   const result = await page.evaluate(async () => {
     const firebasePath = '/src/services/firebase.ts';
     const { setPersistentStorageEnabled } = await import(firebasePath);
-    await setPersistentStorageEnabled(false);
-    return localStorage.getItem('ausgegeben-trusted-device-persistence');
+    let cleanupError;
+    try {
+      await setPersistentStorageEnabled(false);
+    } catch (error) {
+      cleanupError = (error as Error).message;
+    }
+    return { consent: localStorage.getItem('ausgegeben-trusted-device-persistence'), cleanupError };
   });
-  expect(result).toBeNull();
+  expect(result).toEqual({ consent: null, cleanupError: 'firestore_storage_retained' });
   expect(await persistedIds(page)).toBeNull();
   await page.evaluate(async () => {
     const firebasePath = '/src/services/firebase.ts';
@@ -316,7 +321,7 @@ test('revocation preserves pending Firestore writes and the submission journal i
 
   await page.getByRole('button', { name: en.navSettings }).click();
   await page.getByRole('checkbox', { name: en.settingsTrustedDevice }).click();
-  await expect(page.getByText(en.settingsTrustedDeviceCleanupFailed)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText(en.settingsFirestoreStorageRetained)).toBeVisible({ timeout: 15_000 });
   await expect(page.getByRole('checkbox', { name: en.settingsTrustedDevice })).not.toBeChecked();
   expect(await persistedIds(page)).toBeNull();
   const result = await peer.evaluate(async () => {

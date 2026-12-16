@@ -2,6 +2,7 @@ import { clearExpenseSubmissionJournal } from '@/services/expenseSubmissionJourn
 import { clearAllTimeHistory } from '@/services/allTimeHistoryStore';
 import {
   clearLocalFirestoreCache,
+  FirestoreStorageRetainedError,
   clearResidualAuthStorage,
   resetPersistentStorageEnabled,
   setPersistentAuthEnabled,
@@ -75,8 +76,7 @@ export interface LocalCleanupDeps {
   clearResidualAuthStorage: (uid?: string) => boolean;
   disableAuthPersistence: () => boolean;
   disableStoragePreference: () => boolean;
-  /** `uid`: the account being cleaned up, so other accounts' memory-only tabs are left alone. */
-  clearFirestoreCache: (uid: string) => Promise<void>;
+  clearFirestoreCache: () => Promise<void>;
   readPending: () => PendingLocalCleanup | null;
   writePending: (pending: PendingLocalCleanup) => boolean;
   removePending: () => boolean;
@@ -147,7 +147,7 @@ const defaultDeps: LocalCleanupDeps = {
   // flag is gone, so cleanup reports it as a failed step instead of assuming success.
   disableAuthPersistence: () => setPersistentAuthEnabled(false),
   disableStoragePreference: () => resetPersistentStorageEnabled(),
-  clearFirestoreCache: (uid) => clearLocalFirestoreCache(true, uid || null),
+  clearFirestoreCache: () => clearLocalFirestoreCache(),
   readPending: () => readPendingFromStorage(),
   writePending: (pending) => writePendingToStorage(pending),
   removePending: () => removePendingFromStorage(),
@@ -158,7 +158,6 @@ const STEPS_BY_MODE: Record<LocalCleanupMode, readonly LocalCleanupStepId[]> = {
   'sign-out': [
     'firestore-cache',
     'all-time-history',
-    'submission-journal',
     'auth-storage',
     'auth-persistence',
     'storage-preference',
@@ -203,7 +202,7 @@ async function runStep(
   switch (id) {
     case 'firestore-cache':
       await withTimeout(
-        deps.clearFirestoreCache(options.uid),
+        deps.clearFirestoreCache(),
         options.cacheTimeoutMs ?? DEFAULT_CACHE_TIMEOUT_MS,
         id,
       );
@@ -272,7 +271,8 @@ export async function runLocalCleanup(
   }
 
   const complete = steps.every((step) => step.ok);
-  if (complete) {
+  const retryableFailure = steps.some(step => !step.ok && !(step.error instanceof FirestoreStorageRetainedError));
+  if (!retryableFailure) {
     // A stale marker only causes a harmless idempotent retry, so a removal failure is
     // not allowed to make an already-complete data wipe look incomplete.
     try {
@@ -283,7 +283,7 @@ export async function runLocalCleanup(
   }
 
   let retryable = false;
-  if (!complete && pendingRecorded) {
+  if (retryableFailure && pendingRecorded) {
     try {
       const stored = deps.readPending();
       retryable = stored?.uid === options.uid && stored.mode === options.mode;

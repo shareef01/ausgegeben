@@ -85,33 +85,28 @@ test.describe('AUTH-1: trusted-device persistence does not leak across accounts'
     await openSettings(page);
     await signOut(page);
 
-    // 5-6: Financial Firestore cache is cleared, and the trusted-device preference itself
-    // is removed — not just left at "true" for whoever signs in next. The UI's sign-out
-    // confirmation fires clearLocalFirestoreCache() without awaiting it (SettingsView
-    // shows the signed-out screen immediately for a snappy sign-out), so the actual
-    // IndexedDB deletion — which includes a deliberate ~250ms cross-tab-release delay —
-    // can still be finishing a moment after `#auth-email` appears. Poll rather than
-    // assert instantaneously; what AUTH-1 actually requires is that this completes
-    // before anyone signs in again, which the next block verifies.
-    await expect.poll(() => firestoreIndexedDbExists(page), { timeout: 5_000 }).toBe(false);
+    // Disk storage is retained when the SDK cannot prove all queues are empty.
+    expect(await firestoreIndexedDbExists(page)).toBe(true);
+    await expect(page.getByText(en.settingsFirestoreStorageRetained)).toBeVisible();
     expect(await readLocalStorage(page, TRUSTED_DEVICE_KEY)).toBeNull();
 
     // 7: User B signs in without ever touching the toggle.
     await signIn(page, userB, PASSWORD);
 
-    // 8: Firestore is memory-only for User B — the flag did not carry over.
     expect(await readLocalStorage(page, TRUSTED_DEVICE_KEY)).toBeNull();
-    expect(await firestoreIndexedDbExists(page)).toBe(false);
     await openSettings(page);
     await expect(page.getByRole('checkbox', { name: en.settingsTrustedDevice })).not.toBeChecked();
+    expect(await page.evaluate(async () => {
+      const modulePath = '/src/services/firebase.ts';
+      return (await import(modulePath)).isFirestoreCachePersistent();
+    })).toBe(false);
 
-    // 9-10: Close and reopen the browser (a fresh context) — User B's data was never
-    // written to durable storage in the first place, so there is nothing to find.
     const storageState = await context.storageState({ indexedDB: true });
     const freshContext = await context.browser()!.newContext({ storageState });
     const freshPage = await freshContext.newPage();
     await freshPage.goto('/');
-    expect(await firestoreIndexedDbExists(freshPage)).toBe(false);
+    await expect(freshPage.getByText(en.settingsFirestoreStorageRetained)).toBeVisible();
+    expect(await firestoreIndexedDbExists(freshPage)).toBe(true);
     await freshContext.close();
   });
 

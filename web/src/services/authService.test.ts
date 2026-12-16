@@ -110,7 +110,7 @@ describe('authService persistence integration', () => {
 
     await expect(authService.signOut()).rejects.toBeInstanceOf(LocalCleanupError);
 
-    expect(journalSpy).toHaveBeenCalledWith('u1');
+    expect(journalSpy).not.toHaveBeenCalled();
     expect(residualSpy).toHaveBeenCalled();
     // The account is signed out (Auth and in-memory state) even though local cleanup is
     // incomplete; a durable marker lets the next launch finish the wipe.
@@ -382,15 +382,6 @@ describe('cross-tab lifecycle messages', () => {
     expect(read({ type: 'clear-firestore-cache', uid: 'alice' }, 'session-invalidated')).toBeNull();
     expect(read('something-else', 'session-invalidated')).toBeNull();
     expect(read(null, 'session-invalidated')).toBeNull();
-  });
-
-  it("closes a memory-only Firestore instance only for its own account's sign-out", () => {
-    const close = firebaseServices.peerMustCloseFirestore;
-    expect(close('alice', 'bob', false)).toBe(false); // other account, nothing on disk: keep its queue
-    expect(close('alice', 'bob', true)).toBe(true); // the shared disk cache must be released
-    expect(close('alice', 'alice', false)).toBe(true);
-    expect(close(null, 'bob', false)).toBe(true); // unknown account: as before
-    expect(close('alice', null, false)).toBe(true); // signed out: nothing to protect
   });
 
   it('persists session invalidation in localStorage for suspended/non-BroadcastChannel tabs (AUS-A07)', () => {
