@@ -825,16 +825,11 @@ class FirestoreEmulatorRecoveryTest {
             deleteListener.remove()
         }
 
-        // Production sign-out path: Auth.signOut → clearAccountLocalState → journal gone.
-        // clearOfflineCache terminates the Firestore instance and installs a fresh one,
-        // which must be re-piped to the emulator (and kept on a memory cache — see
-        // setUp) before anything can use it.
-        authRepository.signOut()
-        val oldDb = db
-        db = firestoreClient.get()
-        assertTrue("terminate must evict the old SDK instance", oldDb !== db)
-        configureFirestore(db)
-        assertTrue("sign-out must abandon pending submissions", pendingJournalIds().isEmpty())
+        // A completed sign-out preserves SDK storage and parks the owner's journal.
+        val retained = runCatching { authRepository.signOut() }.exceptionOrNull()
+        assertTrue(retained is FirestoreStorageRetainedException)
+        assertTrue("The offline queue remains on the existing SDK instance", db === firestoreClient.get())
+        assertTrue("The next account starts with a separate active journal", pendingJournalIds().isEmpty())
 
         // A different verified account signs in and recovers: nothing of A remains.
         email = "recovery-${UUID.randomUUID()}@example.com"

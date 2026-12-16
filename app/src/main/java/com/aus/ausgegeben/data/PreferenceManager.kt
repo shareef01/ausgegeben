@@ -25,6 +25,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 import java.util.UUID
+import java.security.MessageDigest
 
 // internal for tests (seeding pre-migration legacy state); production code must go
 // through PreferenceManager, never this store directly.
@@ -422,6 +423,35 @@ class PreferenceManager @Inject constructor(
         return entries
     }
 
+    private fun archivedJournalKey(uid: String): Preferences.Key<Set<String>> {
+        val digest = MessageDigest.getInstance("SHA-256").digest(uid.toByteArray(Charsets.UTF_8))
+        return stringSetPreferencesKey("pending_expense_owner_" + digest.joinToString("") { "%02x".format(it) })
+    }
+
+    /** Move unresolved bookkeeping away from the next account's active journal. */
+    suspend fun archiveExpenseJournal(uid: String) {
+        context.dataStore.edit { preferences ->
+            val entries = preferences.normalizePendingExpenseJournal()
+            if (entries.isNotEmpty()) {
+                val key = archivedJournalKey(uid)
+                preferences[key] = (preferences[key] ?: emptySet()) + entries.map { it.sealJournalEntry() }
+                preferences.putPendingExpenseEntries(emptyList())
+            }
+        }
+    }
+
+    suspend fun restoreExpenseJournal(uid: String) {
+        context.dataStore.edit { preferences ->
+            val key = archivedJournalKey(uid)
+            val archived = preferences[key] ?: return@edit
+            val entries = preferences.normalizePendingExpenseJournal()
+            preferences.putPendingExpenseEntries(
+                (entries + archived.mapNotNull { it.openJournalEntry() }).distinctBy { it.operationId },
+            )
+            preferences.remove(key)
+        }
+    }
+
     /**
      * Mint and durably persist a fresh operation id for one explicit user submission.
      *
@@ -589,10 +619,9 @@ class PreferenceManager @Inject constructor(
     /**
      * Drop account-scoped local prefs on sign-out / account deletion so the next
      * user on a shared device does not see budget or sync metadata. Theme and
-     * language stay as device chrome. Firestore offline cache is cleared
-     * separately via [FirestoreClient.clearOfflineCache].
+     * language stay as device chrome.
      */
-    suspend fun clearAccountLocalState() {
+    suspend fun clearAccountLocalState(retainJournal: Boolean = false) {
         context.dataStore.edit { preferences ->
             preferences.remove(PreferencesKeys.MONTHLY_BUDGET)
             preferences.remove(PreferencesKeys.LAST_CLOUD_SYNC_AT)
@@ -610,9 +639,11 @@ class PreferenceManager @Inject constructor(
             preferences.remove(PreferencesKeys.LEGACY_REMINDER_MINUTE)
             // The whole pending-submission journal — new multi-entry set and any
             // legacy single-slot leftovers (DATA-2).
-            preferences.remove(PreferencesKeys.PENDING_EXPENSE_OPERATIONS)
-            preferences.remove(PreferencesKeys.PENDING_EXPENSE_OPERATION_ID)
-            preferences.remove(PreferencesKeys.PENDING_EXPENSE_CREATED_AT)
+            if (!retainJournal) {
+                preferences.remove(PreferencesKeys.PENDING_EXPENSE_OPERATIONS)
+                preferences.remove(PreferencesKeys.PENDING_EXPENSE_OPERATION_ID)
+                preferences.remove(PreferencesKeys.PENDING_EXPENSE_CREATED_AT)
+            }
         }
         // See STOR-1: a CSV export is app-private cache, not DataStore, but this is the
         // one function both sign-out and account deletion already call to clear local

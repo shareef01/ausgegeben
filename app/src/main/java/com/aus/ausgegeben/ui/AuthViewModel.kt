@@ -8,6 +8,7 @@ import com.aus.ausgegeben.BuildConfig
 import com.aus.ausgegeben.R
 import com.aus.ausgegeben.data.auth.AuthActions
 import com.aus.ausgegeben.data.auth.PendingWritesOnSignOutException
+import com.aus.ausgegeben.data.FirestoreStorageRetainedException
 import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.FirebaseTooManyRequestsException
 import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
@@ -204,30 +205,28 @@ class AuthViewModel @Inject constructor(
 
     fun signOut(onFailure: (String) -> Unit = {}, onComplete: () -> Unit = {}) {
         viewModelScope.launch {
-            try {
+            val retained = try {
                 authRepository.signOut()
-                _uiState.update {
-                    it.copy(
-                        email = "",
-                        password = "",
-                        confirmPassword = "",
-                        passwordVisible = false,
-                        errorMessage = null,
-                    )
-                }
-                onComplete()
+                false
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (_: FirestoreStorageRetainedException) {
+                true
             } catch (e: Exception) {
                 val message = appString(
                     if (e is PendingWritesOnSignOutException) R.string.settings_sign_out_pending_writes
                     else R.string.settings_local_cleanup_failed,
                 )
-                _uiState.update {
-                    it.copy(errorMessage = message)
-                }
+                _uiState.update { it.copy(errorMessage = message) }
                 onFailure(message)
+                return@launch
             }
+            val notice = if (retained) appString(R.string.settings_local_cleanup_failed) else null
+            _uiState.update {
+                it.copy(email = "", password = "", confirmPassword = "", passwordVisible = false, errorMessage = notice)
+            }
+            onComplete()
+            notice?.let(onFailure)
         }
     }
 

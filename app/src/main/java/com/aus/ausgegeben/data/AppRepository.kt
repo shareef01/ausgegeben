@@ -307,10 +307,7 @@ class AppRepository @Inject constructor(
         runSuspendCatching {
             preferenceManager.clearAccountLocalState()
         }.onFailure { if (firstFailure == null) firstFailure = it }
-        runSuspendCatching {
-            firestoreClient.clearOfflineCache()
-        }.onFailure { if (firstFailure == null) firstFailure = it }
-        return firstFailure?.let { Result.failure(it) } ?: Result.success(Unit)
+        return Result.failure(firstFailure ?: FirestoreStorageRetainedException())
     }
 
     suspend fun ensureSeeded() {
@@ -337,6 +334,7 @@ class AppRepository @Inject constructor(
             // that already succeeded, never collide with a later, unrelated submission.
             // See DATA-1.
             runSuspendCatching {
+                preferenceManager.restoreExpenseJournal(u)
                 preferenceManager.reconcilePendingExpenseSubmissions { operationId ->
                     expDoc(u, expenseDocumentId(operationId)).get(Source.SERVER).await().exists()
                 }

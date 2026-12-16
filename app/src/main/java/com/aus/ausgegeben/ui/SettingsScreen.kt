@@ -589,7 +589,7 @@ fun SettingsScreen(
                                     AccountDeletionToast.NEEDS_REAUTH ->
                                         R.string.settings_delete_account_needs_reauth
                                     AccountDeletionToast.LOCAL_DATA_REMAINS ->
-                                        R.string.settings_local_cleanup_failed
+                                        R.string.settings_cloud_deleted_local_data_retained
                                     else -> R.string.settings_delete_account_failed
                                 }
                                 onShowMessage(context.getString(msg))

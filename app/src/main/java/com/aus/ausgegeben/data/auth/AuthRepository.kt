@@ -1,6 +1,7 @@
 package com.aus.ausgegeben.data.auth
 
 import com.aus.ausgegeben.data.FirestoreClient
+import com.aus.ausgegeben.data.FirestoreStorageRetainedException
 import com.aus.ausgegeben.data.PreferenceManager
 import com.aus.ausgegeben.util.runSuspendCatching
 import com.google.firebase.FirebaseTooManyRequestsException
@@ -105,14 +106,11 @@ class AuthRepository @Inject constructor(
                     throw PendingWritesOnSignOutException()
                 }
             }
+            if (uid != null) preferenceManager.archiveExpenseJournal(uid)
             firebaseAuth.signOut()
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                var firstFailure: Throwable? = null
-                runSuspendCatching { preferenceManager.clearAccountLocalState() }
-                    .onFailure { if (firstFailure == null) firstFailure = it }
-                runSuspendCatching { firestoreClient.clearOfflineCache() }
-                    .onFailure { if (firstFailure == null) firstFailure = it }
-                firstFailure?.let { throw it }
+                preferenceManager.clearAccountLocalState(retainJournal = true)
+                throw FirestoreStorageRetainedException()
             }
         }
     }

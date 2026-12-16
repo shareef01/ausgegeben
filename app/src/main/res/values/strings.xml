@@ -182,7 +182,8 @@
     <string name="settings_deletion_finish">Finish deleting</string>
     <string name="settings_delete_account_password">Enter your password to confirm</string>
     <string name="settings_delete_account_too_many_attempts">Too many attempts. Try again later.</string>
-    <string name="settings_local_cleanup_failed">Signed out, but local financial data could not be cleared. Clear this app’s storage in Android settings.</string>
+    <string name="settings_cloud_deleted_local_data_retained">Account deleted. Firestore data was retained to protect other pending operations.</string>
+    <string name="settings_local_cleanup_failed">Signed out. Firestore data was retained to protect unsynced operations.</string>
     <string name="settings_sync_now">Sync now</string>
     <string name="settings_last_synced">Last synced %1$s</string>
     <string name="settings_sync_failed">Cloud sync failed</string>

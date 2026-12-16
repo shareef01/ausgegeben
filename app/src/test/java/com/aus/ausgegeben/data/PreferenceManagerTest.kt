@@ -321,6 +321,26 @@ class PreferenceManagerTest {
         assertFalse("no pending submission should survive sign-out/account deletion", checked)
     }
 
+    @Test
+    fun signedOutOwnersCanRecoverOnlyTheirOwnArchivedJournal() = runTest {
+        val prefs = newManager()
+        val first = prefs.beginExpenseSubmission()
+        prefs.archiveExpenseJournal("first-owner")
+        prefs.clearAccountLocalState(retainJournal = true)
+        val second = prefs.beginExpenseSubmission()
+        prefs.archiveExpenseJournal("second-owner")
+
+        val firstRecovered = mutableListOf<String>()
+        prefs.restoreExpenseJournal("first-owner")
+        prefs.reconcilePendingExpenseSubmissions { firstRecovered += it; true }
+        assertEquals(listOf(first), firstRecovered)
+
+        val secondRecovered = mutableListOf<String>()
+        prefs.restoreExpenseJournal("second-owner")
+        prefs.reconcilePendingExpenseSubmissions { secondRecovered += it; true }
+        assertEquals(listOf(second), secondRecovered)
+    }
+
     // STOR-1: a CSV export sat in app-private cache indefinitely because neither
     // sign-out nor account deletion ever cleared it.
     @Test

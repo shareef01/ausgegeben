@@ -181,7 +181,8 @@
     <string name="settings_deletion_finish">löschung abschließen</string>
     <string name="settings_delete_account_password">gib zum bestätigen dein passwort ein</string>
     <string name="settings_delete_account_too_many_attempts">zu viele versuche. versuche es später erneut.</string>
-    <string name="settings_local_cleanup_failed">Abgemeldet, aber lokale Finanzdaten konnten nicht gelöscht werden. Lösche die App-Daten in den Android-Einstellungen.</string>
+    <string name="settings_cloud_deleted_local_data_retained">Konto gelöscht. Firestore-Daten wurden zum Schutz anderer offener Änderungen behalten.</string>
+    <string name="settings_local_cleanup_failed">Abgemeldet. Firestore-Daten wurden behalten, um offene Änderungen zu schützen.</string>
     <string name="settings_sync_now">jetzt synchronisieren</string>
     <string name="settings_last_synced">zuletzt synchronisiert %1$s</string>
     <string name="settings_sync_failed">cloud-sync fehlgeschlagen</string>
