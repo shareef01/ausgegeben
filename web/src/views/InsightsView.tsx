@@ -1,3 +1,4 @@
+import { AllTimeHistoryStatus } from '@/components/AllTimeHistoryStatus';
 import { CategoryBudgetInsights } from '@/components/CategoryBudgets';
 import { useMemo } from 'react';
 import { EmptyState, LoadingListSkeleton, PageTitle, maskAmount } from '@/components/ui';
@@ -33,7 +34,7 @@ export function InsightsView({
 }) {
   const { t } = useTranslation();
   const currency = usePreferencesStore((s) => s.currency);
-  const { uiState, categories, budgetExpenses, budgetIncomplete, showCategoryBudgets, budgetCutoffMillis, actualExpense, upcomingExpense, upcomingIncome, periodOptions, setAnalyticsPeriod, reload } = useInsightsViewModel();
+  const { uiState, historyStatus, categories, budgetExpenses, budgetIncomplete, showCategoryBudgets, budgetCutoffMillis, actualExpense, upcomingExpense, upcomingIncome, periodOptions, setAnalyticsPeriod, reload } = useInsightsViewModel();
   const haptics = useHaptics();
   const hasData =
     uiState.totalExpenses > 0 ||
@@ -70,6 +71,7 @@ export function InsightsView({
               />
             </div>
 
+            <AllTimeHistoryStatus status={historyStatus} refresh={() => void reload()} />
             {uiState.dataTruncated ? (
               <p className="data-truncated-notice" role="status">{t('dataTruncatedNotice')}</p>
             ) : null}

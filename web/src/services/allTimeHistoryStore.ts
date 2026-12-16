@@ -70,7 +70,27 @@ export interface AllTimeHistoryFaultHooks {
   onBackfillPage?: (count: number) => void;
 }
 
-type Subscriber = (items: Expense[], error: boolean, incomplete: boolean) => void;
+export interface HistoryStatus {
+  coverageComplete: boolean;
+  verified: boolean;
+  syncing: boolean;
+  fromCache: boolean;
+  hasPendingWrites: boolean;
+  error: boolean;
+  truncated: boolean;
+}
+
+export const initialHistoryStatus: HistoryStatus = {
+  coverageComplete: false,
+  verified: false,
+  syncing: true,
+  fromCache: true,
+  hasPendingWrites: false,
+  error: false,
+  truncated: false,
+};
+
+type Subscriber = (items: Expense[], error: boolean, incomplete: boolean, status: HistoryStatus) => void;
 
 interface ExpenseRecord {
   key: string;
@@ -274,6 +294,9 @@ interface HistorySession {
   resetting: Promise<unknown> | null;
   hasError: boolean;
   deltaFromCache: boolean;
+  receivedSnapshot: boolean;
+  verified: boolean;
+  hasPendingWrites: boolean;
   disposed: boolean;
   unsubDelta: Unsubscribe | null;
   unsubDeleted: Unsubscribe | null;
@@ -289,12 +312,25 @@ useAuthStore.subscribe((state, previous) => {
   if (priorUid && state.user?.uid !== priorUid) disposeSession(priorUid);
 });
 
+function historyStatus(session: HistorySession): HistoryStatus {
+  return {
+    coverageComplete: session.meta.backfillComplete,
+    verified: session.verified && !session.deltaFromCache && !session.hasError && !session.hasPendingWrites,
+    syncing: !session.hasError && (!session.meta.backfillComplete || !session.receivedSnapshot),
+    fromCache: session.deltaFromCache,
+    hasPendingWrites: session.hasPendingWrites,
+    error: session.hasError,
+    truncated: false,
+  };
+}
+
 function emit(session: HistorySession): void {
   if (session.disposed || session.subscribers.size === 0) return;
   const sorted = sortExpensesDesc(session.rows.values());
-  const incomplete = !session.meta.backfillComplete || session.deltaFromCache;
+  const status = historyStatus(session);
+  const incomplete = !status.coverageComplete || status.fromCache || status.syncing;
   for (const cb of session.subscribers) {
-    cb(sorted, session.hasError, incomplete);
+    cb(sorted, session.hasError, incomplete, status);
   }
 }
 
@@ -308,6 +344,9 @@ function isCurrent(session: HistorySession, epoch: number): boolean {
 
 function detachListeners(session: HistorySession): void {
   session.epoch++;
+  session.receivedSnapshot = false;
+  session.verified = false;
+  session.deltaFromCache = true;
   session.unsubDelta?.();
   session.unsubDeleted?.();
   session.unsubRecovery?.();
@@ -357,6 +396,8 @@ function attachDeltaListeners(session: HistorySession): void {
         snap => {
           if (!current()) return;
           session.deltaFromCache = snap.metadata.fromCache;
+          session.receivedSnapshot = true;
+          session.hasPendingWrites = snap.metadata.hasPendingWrites;
           session.hasError = false;
           session.rows.clear();
           const upserts: Expense[] = [];
@@ -395,6 +436,8 @@ function attachDeltaListeners(session: HistorySession): void {
       snap => {
         if (!current()) return;
         session.deltaFromCache = snap.metadata.fromCache;
+        session.receivedSnapshot = true;
+        session.hasPendingWrites = snap.metadata.hasPendingWrites;
         session.hasError = false;
         const upserts: Expense[] = [];
         const deletes: string[] = [];
@@ -627,7 +670,7 @@ export const allTimeHistoryStore = {
   ): Unsubscribe {
     const db = getFirebaseFirestore();
     if (!db || !uid || useAuthStore.getState().user?.uid !== uid) {
-      cb([], !db, true);
+      cb([], !db, true, { ...initialHistoryStatus, syncing: false, error: !db });
       return () => {};
     }
     // Dispose any stale session belonging to a different account.
@@ -659,7 +702,10 @@ export const allTimeHistoryStore = {
         epoch: 0,
         resetting: null,
         hasError: false,
-        deltaFromCache: false,
+        deltaFromCache: true,
+        receivedSnapshot: false,
+        verified: false,
+        hasPendingWrites: false,
         disposed: false,
         unsubDelta: null,
         unsubDeleted: null,
@@ -678,7 +724,7 @@ export const allTimeHistoryStore = {
 
     if (session.hydratedFromStore) {
       subscriber(sortExpensesDesc(session.rows.values()), session.hasError,
-        !session.meta.backfillComplete || session.deltaFromCache);
+        !session.meta.backfillComplete || session.deltaFromCache, historyStatus(session));
     }
     void runBackfill(session);
 

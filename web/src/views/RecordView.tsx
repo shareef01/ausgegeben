@@ -1,3 +1,4 @@
+import { AllTimeHistoryStatus } from '@/components/AllTimeHistoryStatus';
 import { useMemo, useState, useRef, useLayoutEffect, memo, useCallback, type CSSProperties } from 'react';
 import { EmptyState, LoadingListSkeleton, PageTitle, CategoryIconTile, maskAmount } from '@/components/ui';
 import { IconSearch, IconClose, IconArrowUp, IconArrowDown, IconTransfer, IconRecord, IconCheck } from '@/components/Icons';
@@ -53,6 +54,7 @@ export function RecordView({ onEdit, onAdd }: RecordViewProps) {
     requestDelete,
     duplicateExpense,
     reload,
+    historyStatus,
   } = useRecordViewModel();
   const haptics = useHaptics();
   const periodOptions = useMemo(() => recordPeriodOptions(locale, t), [locale, t]);
@@ -546,6 +548,7 @@ export function RecordView({ onEdit, onAdd }: RecordViewProps) {
                   </button>
                 </div>
               ) : null}
+              <AllTimeHistoryStatus status={historyStatus} refresh={() => void reload()} />
               {uiState.dataTruncated ? (
                 <p className="data-truncated-notice" role="status">
                   {t('recordCacheIncomplete')}

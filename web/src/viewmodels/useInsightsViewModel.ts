@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Category, InsightsUiState, Expense } from '@/models/types';
 import { expenseRepository } from '@/repositories/expenseRepository';
 import { usePreferencesStore } from '@/services/preferencesStore';
+import { allTimeHistoryStore, initialHistoryStatus, type HistoryStatus } from '@/services/allTimeHistoryStore';
+import { useAuthStore } from '@/services/authStore';
 import { useRecurringStore } from '@/services/recurringStore';
 import {
   computeAllTimeAverages,
@@ -20,8 +22,6 @@ import {
   normalizeAnalyticsPeriodKey,
   previousPeriodRange,
 } from '@/utils/periodUtils';
-
-const DATA_CHANGED_EVENT = 'ausgegeben:data-changed';
 
 export function useInsightsViewModel() {
   // Normalized so legacy keys like 'this_month' resolve to a concrete month
@@ -43,7 +43,10 @@ export function useInsightsViewModel() {
   const [loadError, setLoadError] = useState(false);
   const [budgetIncomplete,setBudgetIncomplete] = useState(true);
   const [dataTruncated, setDataTruncated] = useState(false);
+  const userId = useAuthStore(s => s.user?.uid);
+  const [historyStatus, setHistoryStatus] = useState<HistoryStatus>();
   const initialLoadDone = useRef(false);
+  const retryCategories = useRef(() => {});
 
   const periodOptions = useMemo(() => analyticsPeriodOptions(14, today, locale), [locale, today]);
   const selectedOption = useMemo(
@@ -83,7 +86,7 @@ export function useInsightsViewModel() {
       }
     };
 
-    const unsubCats = expenseRepository.onCategoriesChanged((cats, error) => {
+    const subscribeCategories = () => expenseRepository.onCategoriesChanged((cats, error) => {
       if (!alive) return;
       if (error) {
         catsError = true;
@@ -95,6 +98,13 @@ export function useInsightsViewModel() {
       catsReady = true;
       tryReady();
     });
+
+    let unsubCats = subscribeCategories();
+    retryCategories.current = () => {
+      if (!catsError) return;
+      unsubCats();
+      unsubCats = subscribeCategories();
+    };
 
     let unsubExps = () => {};
     let unsubPrior = () => {};
@@ -133,40 +143,37 @@ export function useInsightsViewModel() {
       }
     } else {
       setPriorExpenses([]);
-      const loadAll = () => {
-        void expenseRepository.getAllExpensesCapped(5_000).then(({ items, truncated }) => {
+      setExpenses([]);
+      setHistoryStatus(initialHistoryStatus);
+      if (userId) {
+        unsubExps = allTimeHistoryStore.subscribe(userId, (items, error, _incomplete, status) => {
           if (!alive) return;
-          expsError = false;
+          setHistoryStatus(status);
           setExpenses(items);
-          setDataTruncated(truncated);
-          syncLoadError();
-          expsReady = true;
-          tryReady();
-        }).catch((err) => {
-          if (!alive) return;
-          console.error('[useInsightsViewModel] getAllExpenses failed', err);
-          expsError = true;
-          // Keep last good expenses (parity with Record all-time refresh).
+          setDataTruncated(status.truncated);
+          expsError = error;
           syncLoadError();
           expsReady = true;
           tryReady();
         });
-      };
-      loadAll();
-      const onDataChanged = () => loadAll();
-      window.addEventListener(DATA_CHANGED_EVENT, onDataChanged);
-      unsubExps = () => window.removeEventListener(DATA_CHANGED_EVENT, onDataChanged);
+      }
     }
 
     return () => {
       alive = false;
+      retryCategories.current = () => {};
       unsubCats();
       unsubExps();
       unsubPrior();
     };
-  }, [range, priorPeriod, periodKey]);
+  }, [range, priorPeriod, periodKey, userId]);
 
   const reload = useCallback(async (showSkeleton = false) => {
+    if (!range && userId) {
+      retryCategories.current();
+      await allTimeHistoryStore.refresh(userId);
+      return;
+    }
     if (showSkeleton || !initialLoadDone.current) setLoading(true);
     setLoadError(false);
     try {
@@ -185,11 +192,6 @@ export function useInsightsViewModel() {
           setPriorExpenses([]);
         }
         setDataTruncated(false);
-      } else {
-        const { items, truncated } = await expenseRepository.getAllExpensesCapped(5_000);
-        setExpenses(items);
-        setPriorExpenses([]);
-        setDataTruncated(truncated);
       }
       setCategories(cats);
     } catch (err) {
@@ -199,7 +201,7 @@ export function useInsightsViewModel() {
       setLoading(false);
       initialLoadDone.current = true;
     }
-  }, [range, priorPeriod]);
+  }, [range, priorPeriod, userId]);
 
   const uiState: InsightsUiState = useMemo(() => {
     const expensesByCategory = groupByCategory(expenses, 'expense');
@@ -281,5 +283,5 @@ export function useInsightsViewModel() {
   // (future-dated current-month rows). The cutoff is derived from the same local day the
   // rest of Insights uses, so it moves at midnight without a new data read.
   const budgetCutoffMillis = startOfTomorrowMillis(today);
-  return { uiState, categories, budgetExpenses: expenses, budgetIncomplete, showCategoryBudgets, budgetCutoffMillis, actualExpense, upcomingExpense, upcomingIncome, periodOptions, setAnalyticsPeriod, reload };
+  return { uiState, historyStatus: range ? undefined : historyStatus, categories, budgetExpenses: expenses, budgetIncomplete, showCategoryBudgets, budgetCutoffMillis, actualExpense, upcomingExpense, upcomingIncome, periodOptions, setAnalyticsPeriod, reload };
 }

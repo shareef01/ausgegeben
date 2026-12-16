@@ -16,7 +16,7 @@ import { expenseDocumentId } from '@/utils/idempotency';
 import { fromMinorUnits, toMinorUnits } from '@/utils/money';
 import { KeyedSingleFlight } from '@/utils/keyedSingleFlight';
 import { reconcilePendingExpenseSubmissions } from '@/services/expenseSubmissionJournal';
-import { allTimeHistoryStore } from '@/services/allTimeHistoryStore';
+import { allTimeHistoryStore, type HistoryStatus } from '@/services/allTimeHistoryStore';
 import { trackQueuedWrite } from '@/services/queuedWrites';
 import { expenseRecoveryGeneration, expenseWriteFence } from '@/services/restoreOperation';
 import {
@@ -469,24 +469,10 @@ export function pickDedupeMaster(group: Category[]): Category {
 
 export const expenseRepository = {
 
-  /**
-   * One-shot soft-capped expense fetch for Insights all-time / CSV export.
-   * Prefer onExpensesInRange for live UI — unbounded listeners burn Spark quota.
-   * `truncated` is true when more docs exist beyond `max`.
-   *
-   * Results are shared (see allExpensesCache): Record and Insights each call this
-   * independently, and both refetch on ausgegeben:data-changed, so with both
-   * mounted a single save could trigger four full scans of up to 5,000 documents
-   * each. Spark allows 50,000 reads a day in total.
-   */
+  /** Soft-capped one-shot expense fetch for export. All Time views subscribe instead. */
   async getAllExpensesCapped(max = 5_000): Promise<{ items: Expense[]; truncated: boolean }> {
     const u = uid();
     if (!u) return { items: [], truncated: false };
-
-    const hydrated = allTimeHistoryStore.getCompleteCorpus(u);
-    if (hydrated && max >= 5_000) {
-      return { items: hydrated, truncated: false };
-    }
 
     const cached = readAllExpensesCache(u, max);
     if (cached) return cached;
@@ -527,7 +513,7 @@ export const expenseRepository = {
 
   /** Records-only corpus: bounded resumable All-Time store when unscoped, date-range listener otherwise. */
   onRecordExpenses(start: number | null, end: number | null,
-    cb: (items: Expense[], error: boolean, incomplete: boolean) => void): Unsubscribe {
+    cb: (items: Expense[], error: boolean, incomplete: boolean, history?: HistoryStatus) => void): Unsubscribe {
     const userId = uid();
     if (!userId) { cb([], false, false); return () => {}; }
     if (start == null || end == null) {

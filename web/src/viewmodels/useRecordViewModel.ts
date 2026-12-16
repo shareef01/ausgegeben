@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Category, Expense, RecordListPeriod, RecordUiState, TransactionTypeFilter, TransactionSortOrder } from '@/models/types';
 import { expenseRepository, EmailNotVerifiedError } from '@/repositories/expenseRepository';
-import { allTimeHistoryStore } from '@/services/allTimeHistoryStore';
+import { allTimeHistoryStore, type HistoryStatus } from '@/services/allTimeHistoryStore';
 import { usePreferencesStore } from '@/services/preferencesStore';
 import { useToastStore } from '@/services/toastStore';
 import { getLocale, useTranslation, type Locale } from '@/i18n';
@@ -218,6 +218,7 @@ export function useRecordViewModel() {
   const [periodExpenses, setPeriodExpenses] = useState<Expense[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
+  const [historyStatus, setHistoryStatus] = useState<HistoryStatus>();
   const [dataTruncated, setDataTruncated] = useState(false);
   /** Ids hidden pending snackbar undo — Firestore delete runs only on dismiss/timeout. */
   const [softDeletedIds, setSoftDeletedIds] = useState<Set<string>>(() => new Set());
@@ -283,11 +284,12 @@ export function useRecordViewModel() {
       tryReady();
     });
 
-    const unsubList = expenseRepository.onRecordExpenses(listRange?.[0] ?? null, listRange?.[1] ?? null, (exps, error, incomplete) => {
+    const unsubList = expenseRepository.onRecordExpenses(listRange?.[0] ?? null, listRange?.[1] ?? null, (exps, error, incomplete, status) => {
       if (!alive || useAuthStore.getState().user?.uid !== userId) return;
       listError = error;
       setPeriodExpenses(exps);
-      setDataTruncated(incomplete);
+      setHistoryStatus(status);
+      setDataTruncated(status ? status.truncated || !status.coverageComplete : incomplete);
       syncLoadError();
       listReady = true;
       tryReady();
@@ -309,6 +311,7 @@ export function useRecordViewModel() {
   const reload = useCallback(async () => {
     if (userId && listPeriod === 'all_time') {
       await allTimeHistoryStore.refresh(userId);
+      return;
     }
     setReloadEpoch(v => v + 1);
   }, [userId, listPeriod]);
@@ -540,5 +543,6 @@ export function useRecordViewModel() {
     requestDelete,
     duplicateExpense,
     reload,
+    historyStatus: listPeriod === 'all_time' ? historyStatus : undefined,
   };
 }
