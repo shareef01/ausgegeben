@@ -319,6 +319,7 @@ interface HistorySession {
   unsubDelta: Unsubscribe | null;
   unsubDeleted: Unsubscribe | null;
   unsubPrefix: Unsubscribe | null;
+  legacyPrefixIds: Set<string> | null;
   unsubRecovery: Unsubscribe | null;
   faultHooks?: AllTimeHistoryFaultHooks;
 }
@@ -447,31 +448,36 @@ function sortsAfter(id: string, boundary: string): boolean {
 }
 
 function applyLegacyPrefix(session: HistorySession, snap: QuerySnapshot<DocumentData>): void {
-  if (snap.metadata.fromCache || snap.metadata.hasPendingWrites) return;
-  const boundary = snap.size > ALL_TIME_VERIFICATION_LIMIT ? snap.docs[snap.size - 1].id : null;
+  if (snap.metadata.fromCache) return;
   const upserts: Expense[] = [];
   const deletes: string[] = [];
-  for (const change of snap.docChanges()) {
-    const { id } = change.doc;
-    if (change.type === 'removed') {
+  let removed = false;
+  if (!snap.metadata.hasPendingWrites) {
+    const ids = new Set(snap.docs.map(row => row.id));
+    const boundary = snap.size > ALL_TIME_VERIFICATION_LIMIT ? snap.docs[snap.size - 1].id : null;
+    const previous = boundary ? session.legacyPrefixIds ?? session.rows.keys() : session.rows.keys();
+    for (const id of previous) {
       // A new earlier ID can push a valid expense out of the bounded target.
-      if (boundary && sortsAfter(id, boundary)) continue;
-      if (session.rows.delete(id)) deletes.push(id);
-    } else {
-      const data = change.doc.data();
-      if (data.deleted === true) {
-        if (session.rows.delete(id)) deletes.push(id);
-      } else {
-        const expense = { ...(data as Expense), id };
-        session.rows.set(id, expense);
-        upserts.push(expense);
+      if (!ids.has(id) && (!boundary || !sortsAfter(id, boundary))) {
+        removed = session.rows.delete(id) || removed;
       }
     }
+    session.legacyPrefixIds = ids;
   }
-  if (upserts.length || deletes.length) {
-    void savePage(session, upserts, deletes);
-    emit(session);
+  for (const change of snap.docChanges({ includeMetadataChanges: true })) {
+    if (change.type === 'removed' || change.doc.metadata.hasPendingWrites) continue;
+    const { id } = change.doc;
+    const data = change.doc.data();
+    if (data.deleted === true) {
+      if (session.rows.delete(id)) deletes.push(id);
+    } else {
+      const expense = { ...(data as Expense), id };
+      session.rows.set(id, expense);
+      upserts.push(expense);
+    }
   }
+  if (upserts.length || deletes.length) void savePage(session, upserts, deletes);
+  if (upserts.length || deletes.length || removed) emit(session);
 }
 
 function attachDeltaListeners(session: HistorySession): void {
@@ -529,8 +535,12 @@ function attachDeltaListeners(session: HistorySession): void {
         if (snap.size > ALL_TIME_VERIFICATION_LIMIT) {
           session.overVerificationLimit = true;
           session.receivedSnapshot = false;
-          if (hasLegacyRowsWithoutUpdatedAt) session.unsubPrefix = session.unsubDelta;
-          else session.unsubDelta?.();
+          if (hasLegacyRowsWithoutUpdatedAt) {
+            session.unsubPrefix = session.unsubDelta;
+            session.legacyPrefixIds = new Set(snap.docs.map(row => row.id));
+          } else {
+            session.unsubDelta?.();
+          }
           session.unsubDelta = null;
           // Reuse the server-confirmed ID prefix as page zero. The remaining
           // pages are provisional because older writers can change that prefix.
@@ -684,6 +694,7 @@ async function invalidateAndRescan(session: HistorySession, nextGeneration: stri
   if (session.resetting) return;
   detachListeners(session);
   session.overVerificationLimit = false;
+  session.legacyPrefixIds = null;
   session.rows.clear();
   session.pendingRows.clear();
   session.hasError = false;
@@ -884,6 +895,7 @@ export const allTimeHistoryStore = {
         unsubDelta: null,
         unsubDeleted: null,
         unsubPrefix: null,
+        legacyPrefixIds: null,
         unsubRecovery: null,
         faultHooks,
       };
