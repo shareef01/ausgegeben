@@ -270,6 +270,8 @@ interface HistorySession {
   subscribers: Set<Subscriber>;
   hydratedFromStore: boolean;
   backfillRunning: boolean;
+  epoch: number;
+  resetting: Promise<unknown> | null;
   hasError: boolean;
   deltaFromCache: boolean;
   disposed: boolean;
@@ -296,7 +298,16 @@ function emit(session: HistorySession): void {
   }
 }
 
+function hasDemand(session: HistorySession): boolean {
+  return !session.disposed && session.subscribers.size > 0;
+}
+
+function isCurrent(session: HistorySession, epoch: number): boolean {
+  return hasDemand(session) && session.epoch === epoch;
+}
+
 function detachListeners(session: HistorySession): void {
+  session.epoch++;
   session.unsubDelta?.();
   session.unsubDeleted?.();
   session.unsubRecovery?.();
@@ -332,7 +343,9 @@ async function readCurrentGeneration(db: Firestore, uid: string): Promise<string
 }
 
 function attachDeltaListeners(session: HistorySession): void {
-  if (session.disposed) return;
+  if (!hasDemand(session)) return;
+  const epoch = session.epoch;
+  const current = () => isCurrent(session, epoch);
   const expCol = collection(session.db, 'users', session.uid, EXPENSES_COLLECTION);
 
   if (session.meta.hasLegacyRowsWithoutUpdatedAt) {
@@ -342,7 +355,7 @@ function attachDeltaListeners(session: HistorySession): void {
         legacyQuery,
         { includeMetadataChanges: true },
         snap => {
-          if (session.disposed) return;
+          if (!current()) return;
           session.deltaFromCache = snap.metadata.fromCache;
           session.hasError = false;
           session.rows.clear();
@@ -361,7 +374,7 @@ function attachDeltaListeners(session: HistorySession): void {
           emit(session);
         },
         () => {
-          if (session.disposed) return;
+          if (!current()) return;
           session.hasError = true;
           session.deltaFromCache = true;
           emit(session);
@@ -380,7 +393,7 @@ function attachDeltaListeners(session: HistorySession): void {
       deltaQuery,
       { includeMetadataChanges: true },
       snap => {
-        if (session.disposed) return;
+        if (!current()) return;
         session.deltaFromCache = snap.metadata.fromCache;
         session.hasError = false;
         const upserts: Expense[] = [];
@@ -418,7 +431,7 @@ function attachDeltaListeners(session: HistorySession): void {
         emit(session);
       },
       () => {
-        if (session.disposed) return;
+        if (!current()) return;
         session.hasError = true;
         session.deltaFromCache = true;
         emit(session);
@@ -432,7 +445,7 @@ function attachDeltaListeners(session: HistorySession): void {
       deletedQuery,
       { includeMetadataChanges: true },
       snap => {
-        if (session.disposed) return;
+        if (!current()) return;
         const removed: string[] = [];
         for (const d of snap.docs) {
           if (session.rows.delete(d.id)) removed.push(d.id);
@@ -453,7 +466,7 @@ function attachDeltaListeners(session: HistorySession): void {
     session.unsubRecovery = onSnapshot(
       restoreRef,
       snap => {
-        if (session.disposed) return;
+        if (!current()) return;
         const data = snap.exists() ? snap.data() : undefined;
         const phase = data?.phase;
         if (phase !== 'COMPLETED' && phase !== 'ROLLED_BACK') return;
@@ -470,7 +483,9 @@ function attachDeltaListeners(session: HistorySession): void {
 }
 
 async function invalidateAndRescan(session: HistorySession, nextGeneration: string): Promise<void> {
-  if (session.disposed) return;
+  if (!hasDemand(session)) return;
+  if (session.resetting) return;
+  detachListeners(session);
   session.rows.clear();
   session.meta = {
     uid: session.uid,
@@ -479,21 +494,30 @@ async function invalidateAndRescan(session: HistorySession, nextGeneration: stri
     backfillComplete: false,
     watermarkUpdatedAt: 0,
   };
-  await session.persistence?.clear(session.uid);
-  await session.persistence?.savePage(session.uid, session.meta, [], []);
+  session.hydratedFromStore = true;
+  session.resetting = session.persistence?.clear(session.uid) ?? Promise.resolve();
   emit(session);
-  if (session.subscribers.size > 0) {
+  try {
+    await session.resetting;
+  } finally {
+    session.resetting = null;
     void runBackfill(session);
   }
 }
 
 async function runBackfill(session: HistorySession): Promise<void> {
-  if (session.disposed || session.backfillRunning) return;
+  if (!hasDemand(session) || session.backfillRunning || session.resetting) return;
+  if (session.hydratedFromStore && session.meta.backfillComplete) {
+    attachDeltaListeners(session);
+    return;
+  }
+  const epoch = session.epoch;
+  const current = () => isCurrent(session, epoch);
   session.backfillRunning = true;
   try {
     if (!session.hydratedFromStore) {
       const loaded = await session.persistence?.load(session.uid);
-      if (session.disposed) return;
+      if (!current()) return;
       if (loaded?.meta && session.canHydrate()) {
         session.meta = loaded.meta;
         for (const expense of loaded.expenses) {
@@ -504,8 +528,9 @@ async function runBackfill(session: HistorySession): Promise<void> {
       emit(session);
     }
 
+    if (!current()) return;
     const currentGen = await readCurrentGeneration(session.db, session.uid);
-    if (session.disposed) return;
+    if (!current()) return;
     if (currentGen !== session.meta.recoveryGeneration) {
       session.rows.clear();
       session.meta = {
@@ -516,7 +541,7 @@ async function runBackfill(session: HistorySession): Promise<void> {
         watermarkUpdatedAt: 0,
       };
       await session.persistence?.clear(session.uid);
-      await session.persistence?.savePage(session.uid, session.meta, [], []);
+      if (!current()) return;
       emit(session);
     }
 
@@ -524,10 +549,10 @@ async function runBackfill(session: HistorySession): Promise<void> {
     const pageSize = session.faultHooks?.pageSize ?? ALL_TIME_BACKFILL_PAGE_SIZE;
     let pageIndex = 0;
 
-    while (!session.meta.backfillComplete && !session.disposed) {
+    while (!session.meta.backfillComplete && current()) {
       if (useAuthStore.getState().user?.uid !== session.uid) return;
       await session.faultHooks?.beforeBackfillPage?.(session.meta.backfillAfterId, pageIndex);
-      if (session.disposed) return;
+      if (!current()) return;
       const pageQuery = query(
         expCol,
         orderBy(documentId()),
@@ -535,7 +560,7 @@ async function runBackfill(session: HistorySession): Promise<void> {
         limit(pageSize),
       );
       const snap = await getDocsFromServer(pageQuery);
-      if (session.disposed) return;
+      if (!current()) return;
       session.faultHooks?.onBackfillPage?.(snap.docs.length);
 
       const upserts: Expense[] = [];
@@ -575,15 +600,18 @@ async function runBackfill(session: HistorySession): Promise<void> {
       pageIndex += 1;
     }
 
-    if (!session.disposed && session.meta.backfillComplete) {
+    if (current() && session.meta.backfillComplete) {
       attachDeltaListeners(session);
     }
   } catch {
-    if (session.disposed) return;
+    if (!current()) return;
     session.hasError = true;
     emit(session);
   } finally {
     session.backfillRunning = false;
+    // A remount or recovery invalidation can supersede an in-flight one-shot
+    // request. Start its replacement only when that request has settled.
+    if (hasDemand(session) && session.epoch !== epoch) void runBackfill(session);
   }
 }
 
@@ -628,6 +656,8 @@ export const allTimeHistoryStore = {
         subscribers: new Set(),
         hydratedFromStore: false,
         backfillRunning: false,
+        epoch: 0,
+        resetting: null,
         hasError: false,
         deltaFromCache: false,
         disposed: false,
@@ -642,22 +672,19 @@ export const allTimeHistoryStore = {
       session.faultHooks = faultHooks;
     }
 
-    session.subscribers.add(cb);
+    const activeSession = session;
+    const subscriber: Subscriber = (...args) => cb(...args);
+    session.subscribers.add(subscriber);
 
-    if (session.hydratedFromStore && session.meta.backfillComplete) {
-      // Zero Firestore reads on warm period switch.
-      cb(sortExpensesDesc(session.rows.values()), session.hasError, session.deltaFromCache);
-      attachDeltaListeners(session);
-    } else {
-      void runBackfill(session);
+    if (session.hydratedFromStore) {
+      subscriber(sortExpensesDesc(session.rows.values()), session.hasError,
+        !session.meta.backfillComplete || session.deltaFromCache);
     }
+    void runBackfill(session);
 
     return () => {
-      if (!session) return;
-      session.subscribers.delete(cb);
-      if (session.subscribers.size === 0) {
-        detachListeners(session);
-      }
+      if (!activeSession.subscribers.delete(subscriber)) return;
+      if (!activeSession.subscribers.size) detachListeners(activeSession);
     };
   },
 
@@ -671,9 +698,8 @@ export const allTimeHistoryStore = {
   /** Forces a fresh bounded rescan for `uid` (manual recovery / refresh action). */
   async refresh(uid: string): Promise<void> {
     const session = sessions.get(uid);
-    if (!session || session.disposed) return;
-    const gen = await readCurrentGeneration(session.db, uid);
-    await invalidateAndRescan(session, gen);
+    if (!session || !hasDemand(session)) return;
+    await invalidateAndRescan(session, session.meta.recoveryGeneration);
   },
 
   /** Clears all in-memory and persisted All-Time history for `uid`. */
