@@ -10,6 +10,7 @@ import {
   orderBy,
   query,
   startAfter,
+  waitForPendingWrites,
   where,
   type DocumentData,
   type QuerySnapshot,
@@ -305,6 +306,7 @@ interface HistorySession {
   hydratedFromStore: boolean;
   backfillRunning: boolean;
   epoch: number;
+  scanGeneration: number;
   generationReadEpoch: number;
   resetting: Promise<unknown> | null;
   persistenceTail: Promise<void>;
@@ -487,99 +489,124 @@ function attachDeltaListeners(session: HistorySession): void {
   const expCol = collection(session.db, 'users', session.uid, EXPENSES_COLLECTION);
 
   const ledgerQuery = query(expCol, orderBy(documentId()), limit(ALL_TIME_VERIFICATION_LIMIT + 1));
-  const exact = !session.overVerificationLimit && session.rows.size <= ALL_TIME_VERIFICATION_LIMIT;
-  if (exact) {
-    if (!session.unsubDelta) {
-      let persistedSnapshot = false;
-      session.unsubDelta = onSnapshot(ledgerQuery, { includeMetadataChanges: true }, snap => {
-        if (!current()) return;
-        if (session.overVerificationLimit) {
+  if (session.rows.size > ALL_TIME_VERIFICATION_LIMIT) session.overVerificationLimit = true;
+  if (!session.unsubPrefix) {
+    let persistedSnapshot = false;
+    let snapshotGeneration = 0;
+    let lastConfirmedSize = 0;
+    session.unsubPrefix = onSnapshot(ledgerQuery, { includeMetadataChanges: true }, async snap => {
+      if (!current()) return;
+      const snapshot = ++snapshotGeneration;
+      if (!snap.metadata.fromCache && !snap.metadata.hasPendingWrites
+        && snap.size <= ALL_TIME_VERIFICATION_LIMIT) {
+        if (session.verified && snap.size < lastConfirmedSize) {
+          session.verified = false;
+          session.receivedSnapshot = false;
+          emit(session);
+        }
+        try {
+          // A local hard delete can leave no pending document in the result.
+          // Fence submitted local writes before promoting or persisting this target.
+          await waitForPendingWrites(session.db);
+        } catch {
+          return; // Authentication changed before SDK acknowledgement.
+        }
+        if (!current() || snapshot !== snapshotGeneration) return;
+        lastConfirmedSize = snap.size;
+      }
+      if (session.overVerificationLimit) {
+        if (snap.metadata.fromCache || snap.metadata.hasPendingWrites || snap.size > ALL_TIME_VERIFICATION_LIMIT) {
           applyLegacyPrefix(session, snap);
           return;
         }
-        session.deltaFromCache = snap.metadata.fromCache;
-        session.receivedSnapshot = true;
-        session.hasPendingWrites = snap.metadata.hasPendingWrites;
-        session.hasError = false;
-        session.verified = false;
-        session.pendingRows.clear();
-        if (snap.metadata.hasPendingWrites) {
-          persistedSnapshot = false;
-          for (const entry of snap.docs) {
-            if (!entry.metadata.hasPendingWrites) continue;
-            const data = entry.data();
-            session.pendingRows.set(entry.id, data.deleted === true ? null
-              : { ...(data as Expense), id: entry.id, hasPendingWrites: true });
-          }
-        }
-        // The SDK cache may contain only a subset of the ledger. Keep the
-        // hydrated corpus until the server confirms coverage.
-        if (snap.metadata.fromCache || (snap.size > ALL_TIME_VERIFICATION_LIMIT && snap.metadata.hasPendingWrites)) {
-          emit(session);
-          return;
-        }
-        const rows = new Map<string, Expense>();
-        let watermarkUpdatedAt = 0;
-        let hasLegacyRowsWithoutUpdatedAt = false;
+        // This is a new exhaustive result. Old page promises and queued
+        // approximation callbacks must not overwrite it.
+        session.scanGeneration++;
+        session.overVerificationLimit = false;
+        session.unsubDelta?.();
+        session.unsubDeleted?.();
+        session.unsubDelta = null;
+        session.unsubDeleted = null;
+        persistedSnapshot = false;
+      }
+      session.deltaFromCache = snap.metadata.fromCache;
+      session.receivedSnapshot = true;
+      session.hasPendingWrites = snap.metadata.hasPendingWrites;
+      session.hasError = false;
+      session.verified = false;
+      session.pendingRows.clear();
+      if (snap.metadata.hasPendingWrites) {
+        persistedSnapshot = false;
         for (const entry of snap.docs) {
+          if (!entry.metadata.hasPendingWrites) continue;
           const data = entry.data();
-          if (typeof data.updatedAt === 'number') watermarkUpdatedAt = Math.max(watermarkUpdatedAt, data.updatedAt);
-          else if (data.deleted !== true) hasLegacyRowsWithoutUpdatedAt = true;
-          if (entry.metadata.hasPendingWrites) {
-            const previous = session.rows.get(entry.id);
-            if (previous) rows.set(entry.id, previous);
-          } else if (data.deleted !== true) {
-            rows.set(entry.id, { ...(data as Expense), id: entry.id });
-          }
+          session.pendingRows.set(entry.id, data.deleted === true ? null
+            : { ...(data as Expense), id: entry.id, hasPendingWrites: true });
         }
-        if (snap.size > ALL_TIME_VERIFICATION_LIMIT) {
-          session.overVerificationLimit = true;
-          session.receivedSnapshot = false;
-          if (hasLegacyRowsWithoutUpdatedAt) {
-            session.unsubPrefix = session.unsubDelta;
-            session.legacyPrefixIds = new Set(snap.docs.map(row => row.id));
-          } else {
-            session.unsubDelta?.();
-          }
-          session.unsubDelta = null;
-          // Reuse the server-confirmed ID prefix as page zero. The remaining
-          // pages are provisional because older writers can change that prefix.
-          session.rows = rows;
-          session.meta = {
-            ...session.meta, backfillAfterId: snap.docs[snap.size - 1].id,
-            backfillComplete: false, verificationLimitExceeded: true, watermarkUpdatedAt, hasLegacyRowsWithoutUpdatedAt,
-          };
-          void savePage(session, Array.from(rows.values()), [], true);
-          emit(session);
-          void runBackfill(session);
-          return;
+      }
+      // The SDK cache may contain only a subset of the ledger. Keep the
+      // hydrated corpus until the server confirms coverage.
+      if (snap.metadata.fromCache || (snap.size > ALL_TIME_VERIFICATION_LIMIT && snap.metadata.hasPendingWrites)) {
+        emit(session);
+        return;
+      }
+      const rows = new Map<string, Expense>();
+      let watermarkUpdatedAt = 0;
+      let hasLegacyRowsWithoutUpdatedAt = false;
+      for (const entry of snap.docs) {
+        const data = entry.data();
+        if (typeof data.updatedAt === 'number') watermarkUpdatedAt = Math.max(watermarkUpdatedAt, data.updatedAt);
+        else if (data.deleted !== true) hasLegacyRowsWithoutUpdatedAt = true;
+        if (entry.metadata.hasPendingWrites) {
+          const previous = session.rows.get(entry.id);
+          if (previous) rows.set(entry.id, previous);
+        } else if (data.deleted !== true) {
+          rows.set(entry.id, { ...(data as Expense), id: entry.id });
         }
+      }
+      if (snap.size > ALL_TIME_VERIFICATION_LIMIT) {
+        session.overVerificationLimit = true;
+        session.receivedSnapshot = false;
+        session.legacyPrefixIds = new Set(snap.docs.map(row => row.id));
+        // Reuse the server-confirmed ID prefix as page zero. The remaining
+        // pages are provisional because older writers can change that prefix.
         session.rows = rows;
-        session.verified = true;
-        if (!snap.metadata.hasPendingWrites) {
-          session.meta = {
-            ...session.meta, backfillAfterId: null, backfillComplete: true,
-            verificationLimitExceeded: false, watermarkUpdatedAt, hasLegacyRowsWithoutUpdatedAt,
-          };
-          const changes = snap.docChanges({ includeMetadataChanges: true });
-          if (!persistedSnapshot || changes.length) {
-            const upserts = persistedSnapshot
-              ? changes.flatMap(({ doc }) => session.rows.get(doc.id) ?? [])
-              : Array.from(session.rows.values());
-            const deletes = persistedSnapshot ? changes.filter(({ doc }) => !session.rows.has(doc.id)).map(({ doc }) => doc.id) : [];
-            void savePage(session, upserts, deletes, !persistedSnapshot);
-            persistedSnapshot = true;
-          }
+        session.meta = {
+          ...session.meta, backfillAfterId: snap.docs[snap.size - 1].id,
+          backfillComplete: false, verificationLimitExceeded: true, watermarkUpdatedAt, hasLegacyRowsWithoutUpdatedAt,
+        };
+        void savePage(session, Array.from(rows.values()), [], true);
+        emit(session);
+        void runBackfill(session);
+        return;
+      }
+      session.rows = rows;
+      session.verified = true;
+      if (!snap.metadata.hasPendingWrites) {
+        session.meta = {
+          ...session.meta, backfillAfterId: null, backfillComplete: true,
+          verificationLimitExceeded: false, watermarkUpdatedAt, hasLegacyRowsWithoutUpdatedAt,
+        };
+        const changes = snap.docChanges({ includeMetadataChanges: true });
+        if (!persistedSnapshot || changes.length) {
+          const upserts = persistedSnapshot
+            ? changes.flatMap(({ doc }) => session.rows.get(doc.id) ?? [])
+            : Array.from(session.rows.values());
+          const deletes = persistedSnapshot ? changes.filter(({ doc }) => !session.rows.has(doc.id)).map(({ doc }) => doc.id) : [];
+          void savePage(session, upserts, deletes, !persistedSnapshot);
+          persistedSnapshot = true;
         }
-        emit(session);
-      }, () => {
-        if (!current() || session.overVerificationLimit) return;
-        session.hasError = true;
-        session.deltaFromCache = true;
-        emit(session);
-      });
-    }
-  } else if (!session.unsubDelta) {
+      }
+      emit(session);
+    }, () => {
+      if (!current() || session.overVerificationLimit) return;
+      session.hasError = true;
+      session.deltaFromCache = true;
+      emit(session);
+    });
+  }
+
+  if (session.overVerificationLimit && !session.unsubDelta) {
     const deltaQuery = query(
       expCol,
       where('updatedAt', '>=', session.meta.watermarkUpdatedAt),
@@ -589,7 +616,7 @@ function attachDeltaListeners(session: HistorySession): void {
       deltaQuery,
       { includeMetadataChanges: true },
       snap => {
-        if (!current()) return;
+        if (!current() || !session.overVerificationLimit) return;
         session.deltaFromCache = snap.metadata.fromCache;
         session.receivedSnapshot = true;
         session.hasPendingWrites = snap.metadata.hasPendingWrites;
@@ -629,7 +656,7 @@ function attachDeltaListeners(session: HistorySession): void {
         emit(session);
       },
       () => {
-        if (!current()) return;
+        if (!current() || !session.overVerificationLimit) return;
         session.hasError = true;
         session.deltaFromCache = true;
         emit(session);
@@ -637,21 +664,13 @@ function attachDeltaListeners(session: HistorySession): void {
     );
   }
 
-  if (!exact && session.meta.hasLegacyRowsWithoutUpdatedAt && !session.unsubPrefix) {
-    session.unsubPrefix = onSnapshot(ledgerQuery, { includeMetadataChanges: true }, snap => {
-      if (current()) applyLegacyPrefix(session, snap);
-    }, () => {
-      // This bounded legacy target enriches the preview without verifying it.
-    });
-  }
-
-  if (!exact && !session.unsubDeleted) {
+  if (session.overVerificationLimit && !session.unsubDeleted) {
     const deletedQuery = query(expCol, where('deleted', '==', true));
     session.unsubDeleted = onSnapshot(
       deletedQuery,
       { includeMetadataChanges: true },
       snap => {
-        if (!current()) return;
+        if (!current() || !session.overVerificationLimit) return;
         const removed: string[] = [];
         for (const d of snap.docs) {
           if (session.rows.delete(d.id)) removed.push(d.id);
@@ -723,7 +742,8 @@ async function runBackfill(session: HistorySession): Promise<void> {
     return;
   }
   const epoch = session.epoch;
-  const current = () => isCurrent(session, epoch);
+  const generation = session.scanGeneration;
+  const current = () => isCurrent(session, epoch) && session.scanGeneration === generation;
   session.backfillRunning = true;
   try {
     if (!session.hydratedFromStore) {
@@ -766,6 +786,7 @@ async function runBackfill(session: HistorySession): Promise<void> {
     const expCol = collection(session.db, 'users', session.uid, EXPENSES_COLLECTION);
     const pageSize = session.faultHooks?.pageSize ?? ALL_TIME_BACKFILL_PAGE_SIZE;
     let pageIndex = 0;
+    let emittedPreview = session.rows.size > 0;
 
     while (!session.meta.backfillComplete && current()) {
       if (useAuthStore.getState().user?.uid !== session.uid) return;
@@ -819,7 +840,10 @@ async function runBackfill(session: HistorySession): Promise<void> {
       } else {
         await savePage(session, upserts, deletes);
       }
-      emit(session);
+      if (!emittedPreview || complete) {
+        emit(session);
+        emittedPreview = session.rows.size > 0;
+      }
       pageIndex += 1;
     }
 
@@ -834,7 +858,8 @@ async function runBackfill(session: HistorySession): Promise<void> {
     session.backfillRunning = false;
     // A remount or recovery invalidation can supersede an in-flight one-shot
     // request. Start its replacement only when that request has settled.
-    if (hasDemand(session) && session.epoch !== epoch) void runBackfill(session);
+    if (hasDemand(session) && (session.epoch !== epoch
+      || (session.scanGeneration !== generation && !session.meta.backfillComplete))) void runBackfill(session);
   }
 }
 
@@ -881,6 +906,7 @@ export const allTimeHistoryStore = {
         hydratedFromStore: false,
         backfillRunning: false,
         epoch: 0,
+        scanGeneration: 0,
         generationReadEpoch: -1,
         resetting: null,
         persistenceTail: Promise.resolve(),

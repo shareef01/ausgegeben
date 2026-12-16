@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import { collection, disableNetwork, doc, enableNetwork, getDocsFromServer, setDoc, updateDoc, waitForPendingWrites, writeBatch } from 'firebase/firestore';
-import { enforcedFirestore, resetEnforcedHarness, rulesEnv, startEnforcedHarness, stopEnforcedHarness, TEST_UID } from './enforcedHarness';
+import { collection, deleteDoc, disableNetwork, doc, enableNetwork, getDocsFromServer, setDoc, updateDoc, waitForPendingWrites, writeBatch } from 'firebase/firestore';
+import { enforcedFirestore, recreateEnforcedFirestore, resetEnforcedHarness, rulesEnv, startEnforcedHarness, stopEnforcedHarness, TEST_UID } from './enforcedHarness';
 import { allTimeHistoryStore as history, createMemoryHistoryPersistence, setHistoryPersistenceForTests } from '@/services/allTimeHistoryStore';
 import { useAuthStore } from '@/services/authStore';
 import { executeReplace, rollbackReplace } from '@/services/backupReplace';
@@ -253,4 +253,77 @@ it('drops verification during Replace and reconciles the terminal rollback gener
   } finally {
     unsubscribe();
   }
+});
+
+it('crosses 499, 500, 501 and 502 documents in both directions without verifying a capped target', async () => {
+  await rulesEnv().withSecurityRulesDisabled(async context => {
+    const db = context.firestore() as unknown as Firestore;
+    const batch = writeBatch(db);
+    for (let i = 0; i < 499; i++) {
+      const entry = row(1, now);
+      const payload = i % 2 === 0 ? entry : {
+        amount: entry.amount, categoryId: entry.categoryId, dateMillis: entry.dateMillis,
+        note: entry.note, transactionType: entry.transactionType,
+      };
+      batch.set(doc(expenses(db), `seed-${String(i).padStart(3, '0')}`), payload);
+    }
+    await batch.commit();
+  });
+  const snapshots: { rows: Expense[]; verified: boolean }[] = [];
+  const stop = history.subscribe(TEST_UID, (rows, _error, _incomplete, status) => {
+    snapshots.push({ rows, verified: status.verified });
+  });
+  const expectLedger = async (documents: number, cents: number, verified: boolean) => {
+    const server = await getDocsFromServer(expenses(second));
+    expect(server.size).toBe(documents);
+    const authoritative = info(server.docs.filter(item => item.data().deleted !== true)
+      .map(item => ({ id: item.id, amount: item.data().amount })));
+    expect(authoritative.cents).toBe(cents);
+    await vi.waitFor(() => {
+      const view = snapshots.at(-1)!;
+      expect(view.verified).toBe(verified);
+      expect(info(view.rows)).toEqual(authoritative);
+    }, { timeout: 5000 });
+  };
+  try {
+    await expectLedger(499, 49_900, true);
+    for (const [index, id] of ['a-add', 'b-add', 'c-add'].entries()) {
+      await setDoc(doc(expenses(second), id), row(2, now));
+      await expectLedger(500 + index, 50_100 + index * 200, index === 0);
+    }
+    await updateDoc(doc(expenses(second), 'a-add'), { amount: 3 });
+    await expectLedger(502, 50_600, false);
+    await expenseRepository.deleteExpense('a-add');
+    await expectLedger(502, 50_300, false); // A tombstone still uses a slot in the bounded query.
+    await deleteDoc(doc(expenses(second), 'a-add'));
+    await expectLedger(501, 50_300, false);
+    await expenseRepository.deleteExpense('b-add');
+    await expectLedger(501, 50_100, false);
+    await deleteDoc(doc(expenses(second), 'b-add'));
+    await expectLedger(500, 50_100, true);
+    await expenseRepository.deleteExpense('c-add');
+    await deleteDoc(doc(expenses(second), 'c-add'));
+    await expectLedger(499, 49_900, true);
+  } finally {
+    stop();
+  }
+});
+
+it('rejects offline exports even when active history contains the full ledger', async () => {
+  await recreateEnforcedFirestore();
+  await setDoc(doc(expenses(second), 'server-row'), row(12.34, now));
+  const live = await hydrate();
+  const local = enforcedFirestore();
+  await disableNetwork(local);
+  try {
+    await expect(expenseRepository.getAllExpensesCapped()).rejects.toThrow();
+    await expect(expenseRepository.getAllExpensesForBackup()).rejects.toThrow();
+  } finally {
+    await enableNetwork(local);
+    live.unsubscribe();
+  }
+  expect(info((await expenseRepository.getAllExpensesCapped()).items))
+    .toEqual({ ids: ['server-row'], cents: 1234 });
+  expect(info(await expenseRepository.getAllExpensesForBackup()))
+    .toEqual({ ids: ['server-row'], cents: 1234 });
 });

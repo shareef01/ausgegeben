@@ -410,3 +410,79 @@ test('revocation recovers when a trusted IndexedDB transaction was already commi
   // would itself wait behind the delete request.
   await expect.poll(() => peer.evaluate(async name => (await indexedDB.databases()).some(db => db.name === name), DB)).toBe(false);
 });
+
+test('another account can sign out without erasing a dormant edit submitted after an SDK flush began', async ({ baseURL }, testInfo) => {
+  const other = 'dormant-other@example.test';
+  await createVerifiedUser(other, password);
+  const profile = testInfo.outputPath('dormant-profile');
+  const launch = () => chromium.launchPersistentContext(profile, {
+    baseURL, ...(process.env.PW_CHROMIUM ? { executablePath: process.env.PW_CHROMIUM } : {}),
+  });
+  const first = await launch();
+  try {
+    await first.addInitScript(key => localStorage.setItem(key, 'true'), TRUSTED_DEVICE_KEY);
+    const page = await first.newPage();
+    await signIn(page, email, password);
+    expect(await openHistory(page, true)).toEqual(['synthetic-row']);
+    const pending = await page.evaluate(async () => {
+      const firebasePath = '/src/services/firebase.ts';
+      const journalPath = '/src/services/expenseSubmissionJournal.ts';
+      const { getFirebaseAuth, getFirebaseFirestore } = await import(firebasePath);
+      const { beginExpenseSubmission } = await import(journalPath);
+      const db = getFirebaseFirestore();
+      const uid = getFirebaseAuth().currentUser.uid;
+      const sdkUrl = performance.getEntriesByType('resource').map(e => e.name).find(e => e.includes('/firebase_firestore.js'))!;
+      const { disableNetwork, doc, onSnapshot, updateDoc, waitForPendingWrites } = await import(sdkUrl);
+      const ref = doc(db, 'users', uid, 'expenses', 'synthetic-row');
+      await beginExpenseSubmission(uid);
+      await disableNetwork(db);
+      const earlierFlush = waitForPendingWrites(db);
+      const locallyQueued = new Promise<boolean>(resolve => {
+        const stop = onSnapshot(ref, { includeMetadataChanges: true }, (snap: { metadata: { hasPendingWrites: boolean } }) => {
+          if (snap.metadata.hasPendingWrites) { stop(); resolve(true); }
+        });
+      });
+      void updateDoc(ref, { amount: 45.67 });
+      await earlierFlush;
+      return locallyQueued;
+    });
+    expect(pending).toBe(true);
+  } finally {
+    await first.close();
+  }
+  const restarted = await launch();
+  try {
+    const page = await restarted.newPage();
+    await signIn(page, other, password);
+    expect(await openHistory(page)).toEqual([]);
+    expect(await page.evaluate(async () => {
+      const firebasePath = '/src/services/firebase.ts';
+      return (await import(firebasePath)).isFirestoreCachePersistent();
+    })).toBe(false);
+    await page.getByRole('button', { name: en.navSettings }).click();
+    await page.getByRole('button', { name: en.settingsSignOut, exact: true }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: en.settingsSignOut }).click();
+    await expect(page.getByText(en.settingsFirestoreStorageRetained)).toBeVisible();
+
+    await signIn(page, email, password);
+    await page.getByRole('button', { name: en.navSettings }).click();
+    const reloaded = page.waitForEvent('framenavigated', frame => frame === page.mainFrame());
+    await page.getByRole('checkbox', { name: en.settingsTrustedDevice }).click();
+    await reloaded;
+    await page.locator('#app-main').waitFor();
+    const result = await page.evaluate(async () => {
+      const firebasePath = '/src/services/firebase.ts';
+      const { getFirebaseAuth, getFirebaseFirestore } = await import(firebasePath);
+      const db = getFirebaseFirestore();
+      const uid = getFirebaseAuth().currentUser.uid;
+      const sdkUrl = performance.getEntriesByType('resource').map(e => e.name).find(e => e.includes('/firebase_firestore.js'))!;
+      const { doc, getDocFromServer, waitForPendingWrites } = await import(sdkUrl);
+      await waitForPendingWrites(db);
+      const snapshot = await getDocFromServer(doc(db, 'users', uid, 'expenses', 'synthetic-row'));
+      return Math.round(snapshot.data().amount * 100);
+    });
+    expect(result).toBe(4567);
+  } finally {
+    await restarted.close();
+  }
+});

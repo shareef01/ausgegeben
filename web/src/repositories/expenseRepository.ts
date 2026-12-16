@@ -17,7 +17,7 @@ import { fromMinorUnits, toMinorUnits } from '@/utils/money';
 import { KeyedSingleFlight } from '@/utils/keyedSingleFlight';
 import { reconcilePendingExpenseSubmissions } from '@/services/expenseSubmissionJournal';
 import { allTimeHistoryStore, type HistoryStatus } from '@/services/allTimeHistoryStore';
-import { trackQueuedWrite } from '@/services/queuedWrites';
+import { trackInFlightWrite, trackQueuedWrite } from '@/services/queuedWrites';
 import { expenseRecoveryGeneration, expenseWriteFence } from '@/services/restoreOperation';
 import {
   ACCOUNT_DELETION_DOC,
@@ -120,33 +120,12 @@ const DEFAULT_CATEGORIES: (t: (k: any) => string) => Omit<Category, 'id'>[] = (t
 
 const ensureSeededFlights = new KeyedSingleFlight<string>();
 
-/**
- * Shared result of the all-time scan.
- *
- * The TTL is a floor on how often the most expensive query in the app can run,
- * not a staleness policy: every local write clears the cache outright, so the
- * only thing the window can hide is a change made on another device — which the
- * all-time path never observed anyway, since it is a one-shot fetch with no
- * listener behind it.
- */
-const ALL_EXPENSES_CACHE_MS = 30_000;
-let allExpensesCache:
-  | { uid: string; max: number; at: number; result: { items: Expense[]; truncated: boolean } }
-  | null = null;
 let allExpensesInFlight:
   | { uid: string; max: number; promise: Promise<{ items: Expense[]; truncated: boolean }> }
   | null = null;
 
-function readAllExpensesCache(userId: string, max: number) {
-  if (!allExpensesCache) return null;
-  if (allExpensesCache.uid !== userId || allExpensesCache.max !== max) return null;
-  if (now() - allExpensesCache.at > ALL_EXPENSES_CACHE_MS) return null;
-  return allExpensesCache.result;
-}
-
 /** Any write invalidates the scan; sign-out must not leak one account's rows into the next. */
 export function invalidateAllExpensesCache() {
-  allExpensesCache = null;
   allExpensesInFlight = null;
 }
 
@@ -410,13 +389,15 @@ const QUEUED_WRITE_GRACE_MS = 4_000;
  * still throws, keeping online errors such as permission-denied visible to the caller.
  */
 async function settleOrQueue(ack: Promise<void>, graceMs = isKnownOffline() ? 0 : QUEUED_WRITE_GRACE_MS): Promise<'synced' | 'queued'> {
+  const owner = uid();
+  trackInFlightWrite(ack);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const queued = new Promise<'queued'>((resolve) => {
     timer = setTimeout(() => resolve('queued'), graceMs);
   });
   try {
     const outcome = await Promise.race([ack.then(() => 'synced' as const), queued]);
-    if (outcome === 'queued') trackQueuedWrite(ack);
+    if (outcome === 'queued' && owner === uid()) trackQueuedWrite(ack);
     return outcome;
   } finally {
     clearTimeout(timer);
@@ -474,12 +455,6 @@ export const expenseRepository = {
     const u = uid();
     if (!u) return { items: [], truncated: false };
 
-    const verified = allTimeHistoryStore.getCompleteCorpus(u);
-    if (verified && max >= 5_000) return { items: verified, truncated: false };
-
-    const cached = readAllExpensesCache(u, max);
-    if (cached) return cached;
-
     // Share one network round-trip between concurrent callers rather than
     // letting each mounted view start its own.
     if (allExpensesInFlight && allExpensesInFlight.uid === u && allExpensesInFlight.max === max) {
@@ -487,7 +462,9 @@ export const expenseRepository = {
     }
 
     const promise = (async () => {
-      const snap = await getDocs(query(expCol(u), orderBy('dateMillis', 'desc'), limit(max + 1)));
+      const snap = await getDocsFromServer(query(expCol(u), orderBy('dateMillis', 'desc'), limit(max + 1)));
+      if (uid() !== u) throw new Error('AUTH_ACCOUNT_CHANGED');
+      if (snap.metadata.hasPendingWrites) throw new Error('EXPENSE_EXPORT_PENDING_WRITES');
       const truncated = snap.docs.length > max;
       const docs = truncated ? snap.docs.slice(0, max) : snap.docs;
       if (truncated) {
@@ -496,7 +473,8 @@ export const expenseRepository = {
       const result = {
         items: docs
           .map((d) => ({ ...d.data(), id: d.id } as Expense))
-          .filter((e) => e.deleted !== true),
+          .filter((e) => e.deleted !== true)
+          .sort((a, b) => b.dateMillis - a.dateMillis || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)),
         truncated,
       };
       return result;
@@ -504,11 +482,7 @@ export const expenseRepository = {
 
     allExpensesInFlight = { uid: u, max, promise };
     try {
-      const result = await promise;
-      if (allExpensesInFlight?.promise === promise) {
-        allExpensesCache = { uid: u, max, at: now(), result };
-      }
-      return result;
+      return await promise;
     } finally {
       if (allExpensesInFlight?.promise === promise) allExpensesInFlight = null;
     }
@@ -812,9 +786,11 @@ export const expenseRepository = {
     let lastDoc: QueryDocumentSnapshot | null = null;
     while (true) {
       const q: Query<DocumentData> = lastDoc
-        ? query(expCol(u), orderBy('dateMillis', 'desc'), startAfter(lastDoc), limit(pageSize))
-        : query(expCol(u), orderBy('dateMillis', 'desc'), limit(pageSize));
+        ? query(expCol(u), orderBy(documentId()), startAfter(lastDoc), limit(pageSize))
+        : query(expCol(u), orderBy(documentId()), limit(pageSize));
       const snap = await getDocsFromServer(q);
+      if (uid() !== u) throw new Error('AUTH_ACCOUNT_CHANGED');
+      if (snap.metadata.hasPendingWrites) throw new Error('EXPENSE_EXPORT_PENDING_WRITES');
       if (snap.empty) break;
       for (const d of snap.docs) {
         const data = d.data();

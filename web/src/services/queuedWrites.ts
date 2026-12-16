@@ -55,6 +55,18 @@ function adjustPending(delta: number): void {
 
 }
 
+/** Install the unload guard as soon as the SDK write is submitted. */
+export function trackInFlightWrite(ack: Promise<unknown>): void {
+  if (outstandingWrites.has(ack)) return;
+  outstandingWrites.add(ack);
+  syncUnloadGuard();
+  const settle = () => {
+    outstandingWrites.delete(ack);
+    syncUnloadGuard();
+  };
+  void ack.then(settle, settle);
+}
+
 /**
  * Track a write that is queued locally until `ack` settles. A later rejection (rules
  * refusing it once the connection returns, for example) is shown to the user: the SDK
@@ -63,13 +75,7 @@ function adjustPending(delta: number): void {
  */
 export function trackQueuedWrite(ack: Promise<unknown>): void {
   const generation = queueGeneration;
-  outstandingWrites.add(ack);
-  syncUnloadGuard();
-  const settle = () => {
-    outstandingWrites.delete(ack);
-    syncUnloadGuard();
-  };
-  void ack.then(settle, settle);
+  trackInFlightWrite(ack);
   adjustPending(1);
   ack.then(
     () => {
@@ -86,7 +92,6 @@ export function trackQueuedWrite(ack: Promise<unknown>): void {
 
 /** True while at least one write is waiting for the server. */
 export function hasQueuedWrites(): boolean {
-
   return outstandingWrites.size > 0;
 }
 

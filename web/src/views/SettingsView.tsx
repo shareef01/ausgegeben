@@ -87,7 +87,7 @@ export function SettingsView({ onManageCategories, isOnline = true, pendingChang
   const [showSignOutConfirm, setShowSignOutConfirm] = useState(false);
   const [showDeleteAccountConfirm, setShowDeleteAccountConfirm] = useState(false);
   const [showExportTruncatedConfirm, setShowExportTruncatedConfirm] = useState(false);
-  const [pendingExportCsv, setPendingExportCsv] = useState<string | null>(null);
+  const [pendingExportCsv, setPendingExportCsv] = useState<{ csv: string; owner: string } | null>(null);
   const backupState = useSettingsBackup();
   const [deletingAccount, setDeletingAccount] = useState(false);
   const [deletePassword, setDeletePassword] = useState('');
@@ -191,12 +191,15 @@ export function SettingsView({ onManageCategories, isOnline = true, pendingChang
   };
 
   const exportData = async () => {
+    const owner = useAuthStore.getState().user?.uid;
+    if (!owner) return;
     try {
       const { items: expenses, truncated } = await expenseRepository.getAllExpensesCapped(5_000);
-      const categories = await expenseRepository.getAllCategories();
+      const categories = await expenseRepository.getAllCategoriesFromServer();
+      if (useAuthStore.getState().user?.uid !== owner) throw new Error('AUTH_ACCOUNT_CHANGED');
       const csv = exportCsv(expenses, categories, t('recordUnknownCategory'));
       if (truncated) {
-        setPendingExportCsv(csv);
+        setPendingExportCsv({ csv, owner });
         setShowExportTruncatedConfirm(true);
         return;
       }
@@ -524,10 +527,12 @@ export function SettingsView({ onManageCategories, isOnline = true, pendingChang
         cancelLabel={t('actionCancel')}
         destructive={false}
         onConfirm={() => {
-          const csv = pendingExportCsv;
+          const exportSnapshot = pendingExportCsv;
           setShowExportTruncatedConfirm(false);
           setPendingExportCsv(null);
-          if (csv) downloadCsv(csv, true);
+          if (exportSnapshot && useAuthStore.getState().user?.uid === exportSnapshot.owner) {
+            downloadCsv(exportSnapshot.csv, true);
+          }
         }}
         onCancel={() => {
           setShowExportTruncatedConfirm(false);
