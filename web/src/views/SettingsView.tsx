@@ -118,7 +118,7 @@ export function SettingsView({ onManageCategories, isOnline = true, pendingChang
   }, []);
 
   async function changeTrustedDevice(enabled: boolean): Promise<void> {
-    if (hasQueuedWrites()) {
+    if (enabled && hasQueuedWrites()) {
       useToastStore.getState().show(t('settingsTrustedDevicePendingWrites'));
       return;
     }
