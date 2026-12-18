@@ -197,6 +197,39 @@ test('reconciles an evicted legacy row when the observed range expands', async (
     .toEqual([expected, expected]);
 });
 
+for (const restart of [false, true]) {
+  test(`reconciles an unobserved legacy ID when coverage expands (restart: ${restart})`, async ({ page }) => {
+    test.setTimeout(60_000);
+    const ids = Array.from({ length: 503 }, (_, index) => rowId(index));
+    const rows = ids.map(id => ({ id, updatedAt: null }));
+    await seedUncategorized();
+    await commit(rows.slice(0, 400));
+    await commit(rows.slice(400));
+    await seedScopedTrust(page, owner);
+    await signIn(page, email, password, restart);
+    await observe(page);
+    await expect.poll(() => persisted(page), { timeout: 20_000 }).toEqual(ids);
+
+    if (restart) {
+      await commit([{ id: '-01', updatedAt: null }]);
+      await expect.poll(() => persisted(page)).toEqual(['-01', ...ids]);
+      await page.reload();
+      await observe(page);
+      await expect.poll(() => live(page)).toMatchObject({
+        ids: ['-01', ...ids], coverageComplete: true, fromCache: false, verified: false,
+      });
+    }
+
+    const omitted = rowId(restart ? 500 : 501);
+    await commit([], [omitted]);
+    await commit([], [restart ? '-01' : rowId(0)]);
+    const expected = ids.filter(id => id !== omitted && (restart || id !== rowId(0)));
+    await expect.poll(async () => Promise.all([(await live(page))?.ids, persisted(page)]))
+      .toEqual([expected, expected]);
+    expect(await live(page)).toMatchObject({ verified: false, coverageComplete: true });
+  });
+}
+
 test('ownerless and incomplete grants never authorize another account', async ({ page }) => {
   await page.addInitScript(key => {
     if (sessionStorage.getItem('legacy-seeded')) return;

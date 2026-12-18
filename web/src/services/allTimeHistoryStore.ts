@@ -323,7 +323,6 @@ interface HistorySession {
   unsubPrefix: Unsubscribe | null;
   legacyPrefixIds: Set<string> | null;
   legacyPrefixBoundary: string | null;
-  evictedLegacyIds: Set<string>;
   unsubRecovery: Unsubscribe | null;
   faultHooks?: AllTimeHistoryFaultHooks;
 }
@@ -463,20 +462,13 @@ function applyLegacyPrefix(
   const deletes = new Set<string>();
   const ids = new Set(snap.docs.map(row => row.id));
   const boundary = snap.docs[snap.size - 1].id;
-  const previous = session.legacyPrefixIds;
-  if (session.legacyPrefixBoundary === null || sortsAfter(boundary, session.legacyPrefixBoundary)) {
-    for (const id of session.evictedLegacyIds) {
-      if (sortsAfter(id, boundary)) continue;
-      session.evictedLegacyIds.delete(id);
-      if (!ids.has(id)) deletes.add(id);
-    }
-  }
-  for (const id of previous ?? session.rows.keys()) {
-    if (ids.has(id)) continue;
-    if (!sortsAfter(id, boundary)) deletes.add(id);
-    // Keep evidence from earlier confirmed windows until a later window
-    // covers the ID again. Initial hydration can include the entire corpus.
-    else if (previous && session.rows.has(id)) session.evictedLegacyIds.add(id);
+  const previousBoundary = session.legacyPrefixBoundary;
+  const expands = previousBoundary !== null && sortsAfter(boundary, previousBoundary);
+  // An expanded window can prove the absence of an ID learned only from
+  // backfill or hydration. Stable and contracting windows use the bounded set.
+  const known = expands ? session.rows.keys() : session.legacyPrefixIds ?? session.rows.keys();
+  for (const id of known) {
+    if (!ids.has(id) && !sortsAfter(id, boundary)) deletes.add(id);
   }
   session.legacyPrefixIds = ids;
   session.legacyPrefixBoundary = boundary;
@@ -522,8 +514,8 @@ function attachDeltaListeners(session: HistorySession): void {
         }
       }
       const removesFromPrefix = !exhaustive && session.overVerificationLimit && (() => {
-        if (session.evictedLegacyIds.size && session.legacyPrefixBoundary !== null
-          && sortsAfter(snap.docs[snap.size - 1].id, session.legacyPrefixBoundary)) return true;
+        const boundary = session.legacyPrefixBoundary;
+        if (boundary === null ? session.rows.size > 0 : sortsAfter(snap.docs[snap.size - 1].id, boundary)) return true;
         if (snap.docChanges().some(change => change.type === 'removed')) return true;
         const observed = session.legacyPrefixIds;
         if (!observed || !deferredPrefixChanges.size) return false;
@@ -558,7 +550,6 @@ function attachDeltaListeners(session: HistorySession): void {
         session.overVerificationLimit = false;
         session.legacyPrefixIds = null;
         session.legacyPrefixBoundary = null;
-        session.evictedLegacyIds.clear();
         session.unsubDelta?.();
         session.unsubDeleted?.();
         session.unsubDelta = null;
@@ -787,7 +778,6 @@ async function invalidateAndRescan(session: HistorySession, nextGeneration: stri
   session.overVerificationLimit = false;
   session.legacyPrefixIds = null;
   session.legacyPrefixBoundary = null;
-  session.evictedLegacyIds.clear();
   session.rows.clear();
   session.pendingRows.clear();
   session.hasError = false;
@@ -997,7 +987,6 @@ export const allTimeHistoryStore = {
         unsubPrefix: null,
         legacyPrefixIds: null,
         legacyPrefixBoundary: null,
-        evictedLegacyIds: new Set(),
         unsubRecovery: null,
         faultHooks,
       };
