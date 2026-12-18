@@ -40,7 +40,7 @@ import packageJson from '../../package.json';
 import { useCssProps } from '@/utils/cssVars';
 import { applyErrorReportingPreference } from '@/services/errorSink';
 import { readErrorReportingEnabled, writeErrorReportingEnabled } from '@/services/errorReportPreference';
-import { FirestoreStorageRetainedError, isPersistentStorageEnabled, PERSISTENT_STORAGE_KEY, setPersistentStorageEnabled } from '@/services/firebase';
+import { finishFirestoreRevocation, FirestoreStorageRetainedError, isPersistentStorageEnabled, PERSISTENT_STORAGE_KEY, setPersistentStorageEnabled } from '@/services/firebase';
 import { hasQueuedWrites } from '@/services/queuedWrites';
 import { handleRadioGroupKeyDown, radioTabIndex } from '@/utils/radioGroupKeys';
 
@@ -125,7 +125,7 @@ export function SettingsView({ onManageCategories, isOnline = true, pendingChang
     setStorageChangePending(true);
     try {
       await setPersistentStorageEnabled(enabled);
-      if (!hasQueuedWrites()) window.location.reload();
+      if (enabled && !hasQueuedWrites()) window.location.reload();
     } catch (error) {
       setPersistentStorage(isPersistentStorageEnabled());
       if (error instanceof FirestoreStorageRetainedError) return;
@@ -135,6 +135,8 @@ export function SettingsView({ onManageCategories, isOnline = true, pendingChang
         () => void changeTrustedDevice(enabled),
       );
     } finally {
+      setPersistentStorage(isPersistentStorageEnabled());
+      if (!enabled) void finishFirestoreRevocation();
       setStorageChangePending(false);
     }
   }

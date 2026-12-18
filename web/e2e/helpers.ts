@@ -10,7 +10,7 @@ export const FIRESTORE_EMULATOR = `http://${process.env.FIRESTORE_EMULATOR_HOST 
 
 /** Create a user directly against the Auth emulator's REST API, pre-verified so the
  * app's write paths (gated on `emailVerified`) work without an email round-trip. */
-export async function createVerifiedUser(email: string, password: string): Promise<void> {
+export async function createVerifiedUser(email: string, password: string): Promise<string> {
   const signUpRes = await fetch(
     `${AUTH_EMULATOR}/identitytoolkit.googleapis.com/v1/accounts:signUp?key=${API_KEY}`,
     {
@@ -34,6 +34,7 @@ export async function createVerifiedUser(email: string, password: string): Promi
   if (!updateRes.ok) {
     throw new Error(`createVerifiedUser: emailVerified update failed: ${await updateRes.text()}`);
   }
+  return signUpJson.localId;
 }
 
 /** Wipe every emulator account between tests so email addresses can be reused. */
@@ -94,3 +95,14 @@ export async function readLocalStorage(page: Page, key: string): Promise<string 
 }
 
 export const TRUSTED_DEVICE_KEY = 'ausgegeben-trusted-device-persistence';
+
+/** Seed an already authorized profile using all fields of the previous grant format. */
+export function seedScopedTrust(page: Page, uid: string): Promise<void> {
+  return page.addInitScript(owner => {
+    if (sessionStorage.getItem('test-trust-seeded')) return;
+    localStorage.setItem('ausgegeben-history-storage-consent', 'synthetic-grant');
+    localStorage.setItem('ausgegeben-trusted-device-owner', owner);
+    localStorage.setItem('ausgegeben-trusted-device-persistence', 'true');
+    sessionStorage.setItem('test-trust-seeded', 'true');
+  }, uid).then(() => undefined);
+}

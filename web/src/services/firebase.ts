@@ -1,4 +1,4 @@
-import { hasQueuedWrites } from '@/services/queuedWrites';
+import { hasQueuedWrites, waitForTrackedWrites } from '@/services/queuedWrites';
 import { initializeApp, type FirebaseApp } from 'firebase/app';
 import {
   browserLocalPersistence,
@@ -60,6 +60,8 @@ const PERSISTENT_STORAGE_OWNER_KEY = 'ausgegeben-trusted-device-owner';
 const FIRESTORE_STORAGE_RETAINED_KEY = 'ausgegeben-firestore-storage-retained';
 const FIRESTORE_STORAGE_RETAINED_EVENT = 'ausgegeben:firestore-storage-retained';
 let firestoreOwner: string | null = null;
+let firestoreConsent: string | null = null;
+let revocationTransition: Promise<void> | null = null;
 let firestoreStorageRetained = false;
 
 /**
@@ -232,8 +234,8 @@ export function getAuthPersistenceHierarchy(isPersistent = isPersistentAuthEnabl
     : [browserSessionPersistence, inMemoryPersistence];
 }
 
-export function resetFirebaseAuthForTests(): void {
-  auth = null;
+export function resetFirebaseAuthForTests(instance: Auth | null = null): void {
+  auth = instance;
 }
 
 export function getFirebaseAuth(): Auth | null {
@@ -280,14 +282,8 @@ export function getFirebaseFirestore(): Firestore | null {
     // Must be the FIRST call that touches Firestore for this app instance:
     // initializeFirestore throws if getFirestore() was already called for `app`.
     firestoreOwner = uid;
-    firestoreCachePersistent = uid !== null && isPersistentStorageEnabled();
-    if (firestoreCachePersistent) {
-      try {
-        localStorage.setItem(PERSISTENT_STORAGE_OWNER_KEY, uid!);
-      } catch {
-        firestoreCachePersistent = false;
-      }
-    }
+    firestoreConsent = getHistoryStorageConsent();
+    firestoreCachePersistent = uid !== null && firestoreConsent !== null;
     firestore = sdk.initializeFirestore(firebaseApp, {
       localCache: firestoreCachePersistent
         ? sdk.persistentLocalCache({ tabManager: sdk.persistentMultipleTabManager() })
@@ -385,48 +381,83 @@ export function isFirestoreCachePersistent(): boolean {
   return firestore !== null && firestoreCachePersistent;
 }
 
-export function hasDeviceStorageGrant(): boolean {
+function readStorageGrant(): { owner: string; id: string } | null {
   try {
-    return localStorage.getItem(PERSISTENT_STORAGE_KEY) === 'true';
+    const value = localStorage.getItem(PERSISTENT_STORAGE_KEY);
+    if (!value) return null;
+    // Previously issued grants are valid only when both the owner and grant
+    // token were written. A historical boolean alone cannot identify its owner.
+    const grant = value === 'true'
+      ? { owner: localStorage.getItem(PERSISTENT_STORAGE_OWNER_KEY), id: localStorage.getItem(HISTORY_CONSENT_KEY) }
+      : JSON.parse(value);
+    return grant && typeof grant.owner === 'string' && grant.owner.length > 0
+      && typeof grant.id === 'string' && grant.id.length > 0 ? grant : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
+export function hasDeviceStorageGrant(): boolean {
+  return readStorageGrant() !== null;
+}
+
 export function isPersistentStorageEnabled(): boolean {
-  try {
-    const owner = localStorage.getItem(PERSISTENT_STORAGE_OWNER_KEY);
-    return hasDeviceStorageGrant() && (owner === null || auth?.currentUser?.uid === owner);
-  } catch {
-    return false;
-  }
+  return getHistoryStorageConsent() !== null;
 }
 
 /** Capture the grant so an older asynchronous history session cannot write after re-consent. */
 export function getHistoryStorageConsent(): string | null {
-  try {
-    if (!isPersistentStorageEnabled()) return null;
-    return localStorage.getItem(HISTORY_CONSENT_KEY) ?? 'legacy';
-  } catch {
-    return null;
+  const grant = readStorageGrant();
+  return grant && auth?.currentUser?.uid === grant.owner ? grant.id : null;
+}
+
+export function hasPendingFirestoreRevocation(): boolean {
+  return isFirestoreCachePersistent() && firestoreOwner === auth?.currentUser?.uid
+    && firestoreConsent !== getHistoryStorageConsent();
+}
+
+/** Restart listeners with memory storage after this tab's active write fences settle. */
+export function finishFirestoreRevocation(): Promise<void> {
+  const online = () => navigator.onLine !== false;
+  if (!hasPendingFirestoreRevocation() || !firestore || !firestoreSdk || !online()) {
+    return Promise.resolve();
   }
+  if (revocationTransition) return revocationTransition;
+  const sdk = firestoreSdk;
+  const active = firestore;
+  const needsRestart = () => firestore === active && hasPendingFirestoreRevocation();
+  revocationTransition = (async () => {
+    try {
+      while (needsRestart() && online()) {
+        await Promise.all([sdk.waitForPendingWrites(active), waitForTrackedWrites()]);
+        if (needsRestart() && !hasQueuedWrites() && online()) {
+          window.location.reload();
+          return;
+        }
+      }
+    } catch {
+      // The SDK rejects its acknowledgement fence on auth changes. A later
+      // focus/reconnect or an explicit retry can reassess the current instance.
+    } finally {
+      revocationTransition = null;
+    }
+  })();
+  return revocationTransition;
 }
 
 export async function setPersistentStorageEnabled(enabled: boolean): Promise<void> {
   const { purgeUntrustedAllTimeHistory } = await import('@/services/allTimeHistoryStore');
   if (enabled && !isPersistentStorageEnabled()) await purgeUntrustedAllTimeHistory();
   try {
-    if (enabled) {
-      if (!isPersistentStorageEnabled()) {
-        const grantId = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
-        localStorage.setItem(HISTORY_CONSENT_KEY, grantId);
-        const uid = auth?.currentUser?.uid;
-        if (uid) localStorage.setItem(PERSISTENT_STORAGE_OWNER_KEY, uid);
-      }
-      localStorage.setItem(PERSISTENT_STORAGE_KEY, 'true');
-    } else {
+    if (enabled && !isPersistentStorageEnabled()) {
+      const owner = auth?.currentUser?.uid;
+      if (!owner) throw new Error('storage_consent_requires_account');
+      const id = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+      localStorage.setItem(PERSISTENT_STORAGE_KEY, JSON.stringify({ owner, id }));
+    } else if (!enabled) {
       localStorage.removeItem(PERSISTENT_STORAGE_KEY);
       localStorage.removeItem(PERSISTENT_STORAGE_OWNER_KEY);
+      localStorage.removeItem(HISTORY_CONSENT_KEY);
     }
   } catch {
     throw new Error('persistent_storage_preference_failed');
@@ -456,6 +487,7 @@ export function resetPersistentStorageEnabled(): boolean {
   try {
     localStorage.removeItem(PERSISTENT_STORAGE_KEY);
     localStorage.removeItem(PERSISTENT_STORAGE_OWNER_KEY);
+    localStorage.removeItem(HISTORY_CONSENT_KEY);
     return true;
   } catch {
     // Ignore storage quota or access errors; the caller reports failure.

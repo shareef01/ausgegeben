@@ -1,10 +1,11 @@
 import { chromium, expect, test, type Page } from '@playwright/test';
 import { en } from '../src/i18n/en';
-import { FIRESTORE_EMULATOR, createVerifiedUser, resetAuthEmulator, resetFirestoreEmulator, signIn, TRUSTED_DEVICE_KEY } from './helpers';
+import { FIRESTORE_EMULATOR, createVerifiedUser, resetAuthEmulator, resetFirestoreEmulator, seedScopedTrust, signIn, TRUSTED_DEVICE_KEY } from './helpers';
 
 const DB = 'ausgegeben-all-time-history-v1';
 const email = 'history-privacy@example.test';
 const password = 'Synthetic-password-42';
+let owner: string;
 
 async function openHistory(page: Page, seed = false, expectOfflineCache = false) {
   await page.locator('#app-main').waitFor();
@@ -72,7 +73,7 @@ async function persistedIds(page: Page): Promise<string[] | null> {
 test.beforeEach(async () => {
   await resetAuthEmulator();
   await resetFirestoreEmulator();
-  await createVerifiedUser(email, password);
+  owner = await createVerifiedUser(email, password);
 });
 
 test('fresh untrusted history stays in memory across visits', async ({ page }) => {
@@ -85,12 +86,7 @@ test('fresh untrusted history stays in memory across visits', async ({ page }) =
 });
 
 test('trusted history survives reload, then legacy data is purged on untrusted startup', async ({ page }) => {
-  await page.addInitScript(key => {
-    if (!sessionStorage.getItem('trust-seeded')) {
-      localStorage.setItem(key, 'true');
-      sessionStorage.setItem('trust-seeded', 'true');
-    }
-  }, TRUSTED_DEVICE_KEY);
+  await seedScopedTrust(page, owner);
   await signIn(page, email, password);
   expect(await openHistory(page, true)).toEqual(['synthetic-row']);
   await expect.poll(() => persistedIds(page)).toEqual(['synthetic-row']);
@@ -106,7 +102,7 @@ test('revocation and re-consent cannot revive the old grant of a paused peer', a
   // after revocation because it has no SDK disk cache that needs to be closed.
   const peer = await context.newPage();
   await signIn(peer, email, password);
-  await page.addInitScript(key => localStorage.setItem(key, 'true'), TRUSTED_DEVICE_KEY);
+  await seedScopedTrust(page, owner);
   await signIn(page, email, password);
   await openHistory(page, true);
   await expect.poll(() => persistedIds(page)).toEqual(['synthetic-row']);
@@ -176,7 +172,7 @@ test('revocation and re-consent cannot revive the old grant of a paused peer', a
     const { setPersistentStorageEnabled } = await import(firebasePath);
     await setPersistentStorageEnabled(true);
   });
-  await expect.poll(() => page.evaluate(key => localStorage.getItem(key), TRUSTED_DEVICE_KEY)).toBe('true');
+  await expect.poll(() => page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? 'null')?.owner, TRUSTED_DEVICE_KEY)).toBe(owner);
   const freshRows = await peer.evaluate(async () => {
     const { resume, refreshed } = (window as unknown as {
       historyPrivacyHarness: { resume: () => void; refreshed: Promise<string[]> };
@@ -240,8 +236,8 @@ test('trusted history loads after a browser process restart with Firestore unrea
   });
   const original = await launch();
   try {
-    await original.addInitScript(key => localStorage.setItem(key, 'true'), TRUSTED_DEVICE_KEY);
     const page = await original.newPage();
+    await seedScopedTrust(page, owner);
     await signIn(page, email, password, true);
     expect(await openHistory(page, true)).toEqual(['synthetic-row']);
     await expect.poll(() => persistedIds(page)).toEqual(['synthetic-row']);
@@ -277,7 +273,7 @@ test('revocation preserves pending Firestore writes and the submission journal i
   await signIn(page, email, password);
   await openHistory(page, true);
   const peer = await context.newPage();
-  await peer.addInitScript(key => localStorage.setItem(key, 'true'), TRUSTED_DEVICE_KEY);
+  await seedScopedTrust(peer, owner);
   await signIn(peer, email, password);
   await openHistory(peer);
   await expect.poll(() => persistedIds(peer)).toEqual(['synthetic-row']);
@@ -312,7 +308,7 @@ test('revocation preserves pending Firestore writes and the submission journal i
         reconnect: async () => {
           await enableNetwork(db);
           await ack;
-          return Math.round((await getDocFromServer(expense)).data().amount * 100);
+          return true;
         },
       },
     });
@@ -322,8 +318,9 @@ test('revocation preserves pending Firestore writes and the submission journal i
   await page.getByRole('button', { name: en.navSettings }).click();
   await page.getByRole('checkbox', { name: en.settingsTrustedDevice }).click();
   await expect(page.getByText(en.settingsFirestoreStorageRetained)).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByRole('checkbox', { name: en.settingsTrustedDevice })).not.toBeChecked();
+  await expect(peer.getByText(en.settingsStorageRevocationPending)).toBeVisible();
   expect(await persistedIds(page)).toBeNull();
+  const peerReload = peer.waitForEvent('framenavigated', frame => frame === peer.mainFrame());
   const result = await peer.evaluate(async () => {
     const { pending, reconnect } = (window as unknown as {
       offlineHistoryHarness: { pending: () => Promise<boolean>; reconnect: () => Promise<number> };
@@ -342,9 +339,17 @@ test('revocation preserves pending Firestore writes and the submission journal i
         tx.onabort = () => { db.close(); reject(tx.error); };
       };
     });
-    return { queued, journalRows, serverCents: await reconnect() };
+    void reconnect();
+    return { queued, journalRows };
   });
-  expect(result).toEqual({ queued: true, journalRows: 1, serverCents: 567 });
+  expect(result).toEqual({ queued: true, journalRows: 1 });
+  await peerReload;
+  await peer.locator('#app-main').waitFor();
+  expect(await peer.evaluate(async () => {
+    const path = '/src/services/firebase.ts';
+    return (await import(path)).isFirestoreCachePersistent();
+  })).toBe(false);
+  expect(await openHistory(peer)).toContain('offline-row');
 });
 
 test('Insights reconciles detached history from 1,234¢ to 1,801¢ and refreshes the shared ledger', async ({ context, page }) => {
@@ -387,7 +392,7 @@ test('Insights reconciles detached history from 1,234¢ to 1,801¢ and refreshes
 });
 
 test('revocation recovers when a trusted IndexedDB transaction was already committing', async ({ context, page }) => {
-  await page.addInitScript(key => localStorage.setItem(key, 'true'), TRUSTED_DEVICE_KEY);
+  await seedScopedTrust(page, owner);
   await signIn(page, email, password);
   const peer = await context.newPage();
   await peer.goto('/');
@@ -420,8 +425,8 @@ test('another account can sign out without erasing a dormant edit submitted afte
   });
   const first = await launch();
   try {
-    await first.addInitScript(key => localStorage.setItem(key, 'true'), TRUSTED_DEVICE_KEY);
     const page = await first.newPage();
+    await seedScopedTrust(page, owner);
     await signIn(page, email, password);
     expect(await openHistory(page, true)).toEqual(['synthetic-row']);
     const pending = await page.evaluate(async () => {

@@ -78,7 +78,7 @@ test.describe('AUTH-1: trusted-device persistence does not leak across accounts'
     await page.locator('#app-main').waitFor({ state: 'attached', timeout: 15_000 });
 
     // 3: IndexedDB now holds a persistent Firestore cache for User A.
-    expect(await readLocalStorage(page, TRUSTED_DEVICE_KEY)).toBe('true');
+    expect(JSON.parse((await readLocalStorage(page, TRUSTED_DEVICE_KEY))!).owner).toBeTruthy();
     expect(await firestoreIndexedDbExists(page)).toBe(true);
 
     // 4: User A signs out.
@@ -119,7 +119,7 @@ test.describe('AUTH-1: trusted-device persistence does not leak across accounts'
     await page.getByRole('checkbox', { name: en.settingsTrustedDevice }).click();
     await page.locator('#app-main').waitFor({ state: 'attached', timeout: 15_000 });
 
-    expect(await readLocalStorage(page, TRUSTED_DEVICE_KEY)).toBe('true');
+    expect(JSON.parse((await readLocalStorage(page, TRUSTED_DEVICE_KEY))!).owner).toBeTruthy();
     expect(await firestoreIndexedDbExists(page)).toBe(true);
   });
 });

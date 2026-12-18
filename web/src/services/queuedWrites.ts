@@ -95,6 +95,11 @@ export function hasQueuedWrites(): boolean {
   return outstandingWrites.size > 0;
 }
 
+/** Capture the app writes already submitted, including other auth generations. */
+export async function waitForTrackedWrites(): Promise<void> {
+  await Promise.allSettled(outstandingWrites);
+}
+
 function resetQueue(): void {
   queueGeneration++;
   useQueuedWritesStore.setState({ pending: 0 });

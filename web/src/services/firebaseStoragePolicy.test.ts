@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  getHistoryStorageConsent,
   isPersistentStorageEnabled,
+  PERSISTENT_STORAGE_KEY,
+  resetFirebaseAuthForTests,
   resetPersistentStorageEnabled,
   setPersistentStorageEnabled,
 } from './firebase';
@@ -10,6 +13,7 @@ describe('trusted-device storage policy', () => {
 
   beforeEach(() => {
     values.clear();
+    resetFirebaseAuthForTests({ currentUser: { uid: 'test-owner' } } as import('firebase/auth').Auth);
     vi.stubGlobal('localStorage', {
       getItem: (key: string) => values.get(key) ?? null,
       setItem: (key: string, value: string) => values.set(key, value),
@@ -17,7 +21,7 @@ describe('trusted-device storage policy', () => {
     });
   });
 
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => { resetFirebaseAuthForTests(); vi.unstubAllGlobals(); });
 
   it('defaults financial persistence off', () => {
     expect(isPersistentStorageEnabled()).toBe(false);
@@ -38,6 +42,19 @@ describe('trusted-device storage policy', () => {
 
     resetPersistentStorageEnabled();
 
+    expect(isPersistentStorageEnabled()).toBe(false);
+  });
+
+  it('requires explicit consent when owner or token is missing', async () => {
+    values.set(PERSISTENT_STORAGE_KEY, 'true');
+    values.set('ausgegeben-trusted-device-owner', 'test-owner');
+    expect(getHistoryStorageConsent()).toBeNull();
+    values.delete('ausgegeben-trusted-device-owner');
+    values.set('ausgegeben-history-storage-consent', 'partial');
+    expect(getHistoryStorageConsent()).toBeNull();
+    await setPersistentStorageEnabled(true);
+    expect(JSON.parse(values.get(PERSISTENT_STORAGE_KEY)!)).toMatchObject({ owner: 'test-owner' });
+    resetFirebaseAuthForTests({ currentUser: { uid: 'other-owner' } } as import('firebase/auth').Auth);
     expect(isPersistentStorageEnabled()).toBe(false);
   });
 

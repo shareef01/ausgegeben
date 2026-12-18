@@ -93,13 +93,12 @@ describe('authService persistence integration', () => {
   // AUTH-1: a "trusted device" flag left on after sign-out silently opts whoever signs
   // in next on this browser into durable, on-disk Firestore caching.
   it('resets the trusted-device storage preference on signOut', async () => {
-    await firebaseServices.setPersistentStorageEnabled(true);
-    expect(firebaseServices.isPersistentStorageEnabled()).toBe(true);
+    storageValues.set(firebaseServices.PERSISTENT_STORAGE_KEY, JSON.stringify({ owner: 'u1', id: 'grant' }));
     vi.spyOn(firebaseServices, 'getFirebaseAuth').mockReturnValue({ currentUser: { uid: 'u1' } } as any);
 
     await authService.signOut();
 
-    expect(firebaseServices.isPersistentStorageEnabled()).toBe(false);
+    expect(storageValues.has(firebaseServices.PERSISTENT_STORAGE_KEY)).toBe(false);
   });
 
   it('attempts every local wipe when the Firestore cache is blocked, then reports failure', async () => {

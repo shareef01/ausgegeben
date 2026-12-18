@@ -191,14 +191,15 @@ test('another account signing out never deletes a trusted-device tab’s writes 
   const emailA = `flush-a-${test.info().workerIndex}@example.com`;
   const emailB = `flush-b-${test.info().workerIndex}@example.com`;
   await createVerifiedUser(emailA, PASSWORD);
-  await createVerifiedUser(emailB, PASSWORD);
+  const ownerB = await createVerifiedUser(emailB, PASSWORD);
   const tabA = await context.newPage();
   await signIn(tabA, emailA, PASSWORD);
   // B keeps its Firestore cache and write queue on disk (trusted device), the cache every
   // tab of the origin shares. A stays session-only, so both can be signed in side by side.
   const tabB = await context.newPage();
   await tabB.goto('/');
-  await tabB.evaluate((key) => window.localStorage.setItem(key, 'true'), TRUSTED_DEVICE_KEY);
+  await tabB.evaluate(({ key, owner }) => localStorage.setItem(key, JSON.stringify({ owner, id: 'synthetic-grant' })),
+    { key: TRUSTED_DEVICE_KEY, owner: ownerB });
   await signIn(tabB, emailB, PASSWORD);
   const b = await uidForEmail(emailB);
   await expect.poll(() => currentUid(tabB), { timeout: 15_000 }).toBe(b);

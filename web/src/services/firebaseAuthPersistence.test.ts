@@ -4,6 +4,7 @@ import {
   getAuthPersistenceHierarchy,
   isPersistentAuthEnabled,
   isPersistentStorageEnabled,
+  resetFirebaseAuthForTests,
   setAuthPersistenceTarget,
   setPersistentAuthEnabled,
   setPersistentStorageEnabled,
@@ -15,6 +16,7 @@ describe('Firebase Auth persistence policy & shared-device privacy', () => {
 
   beforeEach(() => {
     store.clear();
+    resetFirebaseAuthForTests({ currentUser: { uid: 'test-owner' } } as import('firebase/auth').Auth);
     vi.stubGlobal('localStorage', {
       getItem: (key: string) => store.get(key) ?? null,
       setItem: (key: string, value: string) => store.set(key, value),
@@ -27,6 +29,7 @@ describe('Firebase Auth persistence policy & shared-device privacy', () => {
   });
 
   afterEach(() => {
+    resetFirebaseAuthForTests();
     vi.unstubAllGlobals();
   });
 
