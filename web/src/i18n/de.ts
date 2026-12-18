@@ -245,7 +245,7 @@ export const de: Record<TranslationKey, string> = {
   settingsSignedInAs: 'angemeldet als {email}',
   settingsSignOut: 'abmelden',
   settingsFirestoreStorageRetained: 'Firestore-Daten bleiben auf diesem Gerät, um offene Änderungen zu schützen.',
-  settingsStorageRevocationPending: 'Dieser Tab nutzt während der Synchronisierung weiterhin dauerhaften Firestore-Speicher. Danach lädt er neu, um die Einstellung anzuwenden. Verbinde diesen Tab wieder, falls er offline ist.',
+  settingsStorageRevocationPending: 'Dieser Tab nutzt während der Synchronisierung weiterhin dauerhaften Firestore-Speicher. Nach der Synchronisierung und dem Abschluss offener Bearbeitungen lädt der Tab neu. Verbinde diesen Tab wieder, falls er offline ist.',
   settingsHistoryCleanupFailed: 'Der gespeicherte Verlauf konnte nicht von diesem Gerät gelöscht werden. Schließe andere App-Tabs und lade die Seite neu, um es erneut zu versuchen.',
   settingsTrustedDeviceCleanupFailed: 'Der lokale Finanzcache konnte nicht gelöscht werden. Verbinde Offline-App-Tabs wieder und versuche es erneut.',
   settingsLocalCleanupFailed: 'Abgemeldet. Einige lokale Daten wurden behalten.',

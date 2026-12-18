@@ -43,6 +43,7 @@ export function isChunkLoadError(error: unknown): boolean {
 let reloadImpl: () => void = () => window.location.reload();
 let unsubscribeWrites: (() => void) | null = null;
 let criticalOperations = 0;
+const criticalOperationWaiters = new Set<() => void>();
 
 /**
  * Mark an in-flight critical operation (restore, rollback, account deletion, sign-out,
@@ -56,12 +57,21 @@ export function beginCriticalOperation(): () => void {
     if (released) return;
     released = true;
     criticalOperations = Math.max(0, criticalOperations - 1);
+    if (!criticalOperations) {
+      for (const resolve of criticalOperationWaiters) resolve();
+      criticalOperationWaiters.clear();
+    }
     maybeCompleteDeferredReload();
   };
 }
 
 export function hasCriticalOperations(): boolean {
   return criticalOperations > 0;
+}
+
+export function waitForCriticalOperations(): Promise<void> {
+  if (!hasCriticalOperations()) return Promise.resolve();
+  return new Promise(resolve => criticalOperationWaiters.add(resolve));
 }
 
 function canReloadNow(): boolean {

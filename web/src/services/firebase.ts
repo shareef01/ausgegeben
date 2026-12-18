@@ -1,4 +1,5 @@
 import { hasQueuedWrites, waitForTrackedWrites } from '@/services/queuedWrites';
+import { hasCriticalOperations, waitForCriticalOperations } from '@/services/staleBuild';
 import { initializeApp, type FirebaseApp } from 'firebase/app';
 import {
   browserLocalPersistence,
@@ -429,8 +430,8 @@ export function finishFirestoreRevocation(): Promise<void> {
   revocationTransition = (async () => {
     try {
       while (needsRestart() && online()) {
-        await Promise.all([sdk.waitForPendingWrites(active), waitForTrackedWrites()]);
-        if (needsRestart() && !hasQueuedWrites() && online()) {
+        await Promise.all([sdk.waitForPendingWrites(active), waitForTrackedWrites(), waitForCriticalOperations()]);
+        if (needsRestart() && !hasQueuedWrites() && !hasCriticalOperations() && online()) {
           window.location.reload();
           return;
         }

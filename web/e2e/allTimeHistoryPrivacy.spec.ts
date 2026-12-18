@@ -320,6 +320,12 @@ test('revocation preserves pending Firestore writes and the submission journal i
   await expect(page.getByText(en.settingsFirestoreStorageRetained)).toBeVisible({ timeout: 15_000 });
   await expect(peer.getByText(en.settingsStorageRevocationPending)).toBeVisible();
   expect(await persistedIds(page)).toBeNull();
+  // A submitted write can settle while a draft or restore still needs the tab.
+  await peer.evaluate(async () => {
+    const path = '/src/services/staleBuild.ts';
+    const { beginCriticalOperation } = await import(path);
+    Object.assign(window, { releaseTestCriticalOperation: beginCriticalOperation() });
+  });
   const peerReload = peer.waitForEvent('framenavigated', frame => frame === peer.mainFrame());
   const result = await peer.evaluate(async () => {
     const { pending, reconnect } = (window as unknown as {
@@ -339,10 +345,12 @@ test('revocation preserves pending Firestore writes and the submission journal i
         tx.onabort = () => { db.close(); reject(tx.error); };
       };
     });
-    void reconnect();
+    await reconnect();
     return { queued, journalRows };
   });
   expect(result).toEqual({ queued: true, journalRows: 1 });
+  await expect(peer.getByText(en.settingsStorageRevocationPending)).toBeVisible();
+  await peer.evaluate(() => (Reflect.get(window, 'releaseTestCriticalOperation') as () => void)());
   await peerReload;
   await peer.locator('#app-main').waitFor();
   expect(await peer.evaluate(async () => {

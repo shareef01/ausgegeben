@@ -245,7 +245,7 @@ export const en = {
   settingsSignedInAs: 'signed in as {email}',
   settingsSignOut: 'sign out',
   settingsFirestoreStorageRetained: 'Firestore data remains on this device to protect unsynced writes.',
-  settingsStorageRevocationPending: 'This tab still uses durable Firestore storage while changes sync. Once they finish, the tab reloads to apply the new setting. Reconnect this tab if it is offline.',
+  settingsStorageRevocationPending: 'This tab still uses durable Firestore storage while changes sync. The tab reloads to apply the setting after sync and any open edits finish. Reconnect this tab if it is offline.',
   settingsHistoryCleanupFailed: 'All Time history could not be cleared from this device. Close other app tabs and reload to retry.',
   settingsTrustedDeviceCleanupFailed: 'The local financial cache could not be cleared. Reconnect any offline app tabs and retry.',
   settingsLocalCleanupFailed: 'Signed out. Some local data was retained.',
