@@ -594,7 +594,11 @@ class PreferenceManager @Inject constructor(
         }
         if (pending.isEmpty()) return
 
-        val resolved = PendingExpenseJournal.resolvedForRemoval(pending, System.currentTimeMillis(), exists)
+        // The owner can return after the SDK has been offline for longer than the
+        // legacy bookkeeping TTL. A negative server read cannot rule out its queue.
+        val resolved = PendingExpenseJournal.resolvedForRemoval(
+            pending, System.currentTimeMillis(), expireUnconfirmed = owner == null, exists = exists,
+        )
         if (resolved.isEmpty()) return
 
         context.dataStore.edit { preferences ->

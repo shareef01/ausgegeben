@@ -959,7 +959,7 @@ class AddExpenseViewModelTest {
         }
 
         override suspend fun reconcilePendingExpenseSubmissions(exists: suspend (String) -> Boolean) {
-            val resolved = PendingExpenseJournal.resolvedForRemoval(journal, System.currentTimeMillis(), exists)
+            val resolved = PendingExpenseJournal.resolvedForRemoval(journal, System.currentTimeMillis(), exists = exists)
             if (resolved.isNotEmpty()) {
                 val resolvedIds = resolved.map { it.operationId }.toSet()
                 journal = journal.filterNot { it.operationId in resolvedIds }

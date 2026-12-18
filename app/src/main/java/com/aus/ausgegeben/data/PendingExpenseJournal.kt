@@ -67,6 +67,7 @@ object PendingExpenseJournal {
     suspend fun resolvedForRemoval(
         entries: Collection<PendingExpenseOperation>,
         nowMs: Long,
+        expireUnconfirmed: Boolean = true,
         exists: suspend (String) -> Boolean,
     ): List<PendingExpenseOperation> = entries.filter { entry ->
         val alreadyWritten = try {
@@ -76,6 +77,6 @@ object PendingExpenseJournal {
         } catch (_: Exception) {
             false
         }
-        alreadyWritten || nowMs - entry.createdAt > ENTRY_TTL_MS
+        alreadyWritten || (expireUnconfirmed && nowMs - entry.createdAt > ENTRY_TTL_MS)
     }
 }
