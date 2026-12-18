@@ -533,7 +533,7 @@ fun SettingsScreen(
             confirmLabel = stringResource(R.string.settings_sign_out),
             onConfirm = {
                 showSignOutConfirm = false
-                authViewModel.signOut(onFailure = onShowMessage)
+                authViewModel.signOut { message -> message?.let(onShowMessage) }
             },
             title = {
                 Text(

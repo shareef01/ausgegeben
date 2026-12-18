@@ -24,7 +24,7 @@ interface TransactionPreferences {
      * submission never overwrites an earlier one that has not resolved yet. Default
      * keeps narrow test fakes source-compatible.
      */
-    suspend fun beginExpenseSubmission(): String = UUID.randomUUID().toString()
+    suspend fun beginExpenseSubmission(ownerUid: String? = null): String = UUID.randomUUID().toString()
 
     /** Forget a submission's bookkeeping once its outcome is known. */
     suspend fun completeExpenseSubmission(operationId: String) = Unit

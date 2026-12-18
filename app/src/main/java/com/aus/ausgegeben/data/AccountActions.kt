@@ -11,5 +11,5 @@ interface AccountActions {
     suspend fun deleteAllUserData(): Result<Unit>
 
     /** Clears account preferences after cloud deletion and reports retained SDK storage. */
-    suspend fun clearAccountLocalState(): Result<Unit>
+    suspend fun clearAccountLocalState(deletedUid: String): Result<Unit>
 }

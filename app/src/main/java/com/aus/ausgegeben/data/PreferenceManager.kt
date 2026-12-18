@@ -61,6 +61,7 @@ class PreferenceManager @Inject constructor(
          * data, only opaque ciphertexts.
          */
         val PENDING_EXPENSE_OPERATIONS = stringSetPreferencesKey("pending_expense_operations_enc")
+        val PENDING_EXPENSE_OWNER = stringPreferencesKey("pending_expense_owner_key")
         // Legacy single-slot journal keys (pre-DATA-2); migrated into the set above on
         // the first journal access so an upgraded install keeps its pending state.
         val PENDING_EXPENSE_OPERATION_ID = stringPreferencesKey("pending_expense_operation_id_enc")
@@ -381,11 +382,11 @@ class PreferenceManager @Inject constructor(
         crypto.seal("$operationId$ENTRY_FIELD_SEPARATOR$createdAt")
 
     private fun MutablePreferences.putPendingExpenseEntries(entries: List<PendingExpenseOperation>) {
-        if (entries.isEmpty()) {
-            remove(PreferencesKeys.PENDING_EXPENSE_OPERATIONS)
-        } else {
-            this[PreferencesKeys.PENDING_EXPENSE_OPERATIONS] = entries.map { it.sealJournalEntry() }.toSet()
-        }
+        val unreadable = (this[PreferencesKeys.PENDING_EXPENSE_OPERATIONS] ?: emptySet())
+            .filter { it.openJournalEntry() == null }
+        val raw = (unreadable + entries.map { it.sealJournalEntry() }).toSet()
+        if (raw.isEmpty()) remove(PreferencesKeys.PENDING_EXPENSE_OPERATIONS)
+        else this[PreferencesKeys.PENDING_EXPENSE_OPERATIONS] = raw
     }
 
     /** The legacy single-slot entry, if one is still present and readable. */
@@ -401,15 +402,12 @@ class PreferenceManager @Inject constructor(
 
     /**
      * Normalize journal storage inside an edit: fold the legacy single-slot entry into
-     * the multi-entry set (preserving its original createdAt) and drop corrupted
-     * members — an entry that cannot be decrypted can never be reconciled, and keeping
-     * it would make every later read silently re-observe it. Returns the current
-     * entries after normalization.
+     * the multi-entry set while preserving its original createdAt. Unreadable
+     * ciphertext is retained because a keystore failure may be temporary.
      */
     private fun MutablePreferences.normalizePendingExpenseJournal(): List<PendingExpenseOperation> {
         val raw = this[PreferencesKeys.PENDING_EXPENSE_OPERATIONS] ?: emptySet()
         val entries = raw.mapNotNull { it.openJournalEntry() }
-        if (entries.size != raw.size) putPendingExpenseEntries(entries)
 
         val legacy = legacyPendingExpenseEntry()
         if (legacy != null) {
@@ -428,27 +426,93 @@ class PreferenceManager @Inject constructor(
         return stringSetPreferencesKey("pending_expense_owner_" + digest.joinToString("") { "%02x".format(it) })
     }
 
+    private fun Preferences.activeJournalOwner(): String? =
+        this[PreferencesKeys.PENDING_EXPENSE_OWNER]
+            ?: crypto.open(this[PreferencesKeys.PREFERENCES_BOUND_UID])?.let { archivedJournalKey(it).name }
+
+    private fun MutablePreferences.clearActiveJournal() {
+        remove(PreferencesKeys.PENDING_EXPENSE_OPERATIONS)
+        remove(PreferencesKeys.PENDING_EXPENSE_OPERATION_ID)
+        remove(PreferencesKeys.PENDING_EXPENSE_CREATED_AT)
+        remove(PreferencesKeys.PENDING_EXPENSE_OWNER)
+    }
+
+    private fun MutablePreferences.parkActiveJournal(key: Preferences.Key<Set<String>>) {
+        normalizePendingExpenseJournal()
+        val raw = this[PreferencesKeys.PENDING_EXPENSE_OPERATIONS].orEmpty()
+        if (raw.isNotEmpty()) this[key] = this[key].orEmpty() + raw
+        // Preserve an unreadable legacy single slot until it can be decoded.
+        if (this[PreferencesKeys.PENDING_EXPENSE_OPERATION_ID] != null) {
+            val legacyKey = stringSetPreferencesKey(key.name + "_legacy")
+            val id = checkNotNull(this[PreferencesKeys.PENDING_EXPENSE_OPERATION_ID])
+            val createdAt = this[PreferencesKeys.PENDING_EXPENSE_CREATED_AT].orEmpty()
+            this[legacyKey] = this[legacyKey].orEmpty() + (id + ENTRY_FIELD_SEPARATOR + createdAt)
+        }
+        clearActiveJournal()
+    }
+
     /** Move unresolved bookkeeping away from the next account's active journal. */
     suspend fun archiveExpenseJournal(uid: String) {
         context.dataStore.edit { preferences ->
-            val entries = preferences.normalizePendingExpenseJournal()
-            if (entries.isNotEmpty()) {
-                val key = archivedJournalKey(uid)
-                preferences[key] = (preferences[key] ?: emptySet()) + entries.map { it.sealJournalEntry() }
-                preferences.putPendingExpenseEntries(emptyList())
-            }
+            val owner = preferences.activeJournalOwner() ?: archivedJournalKey(uid).name
+            preferences.parkActiveJournal(stringSetPreferencesKey(owner))
         }
+    }
+
+    private fun MutablePreferences.selectJournalOwner(key: Preferences.Key<Set<String>>) {
+        val formerOwner = activeJournalOwner()
+        if (formerOwner != null && formerOwner != key.name) {
+            parkActiveJournal(stringSetPreferencesKey(formerOwner))
+        }
+        this[PreferencesKeys.PENDING_EXPENSE_OWNER] = key.name
     }
 
     suspend fun restoreExpenseJournal(uid: String) {
         context.dataStore.edit { preferences ->
             val key = archivedJournalKey(uid)
-            val archived = preferences[key] ?: return@edit
-            val entries = preferences.normalizePendingExpenseJournal()
-            preferences.putPendingExpenseEntries(
-                (entries + archived.mapNotNull { it.openJournalEntry() }).distinctBy { it.operationId },
-            )
+            preferences.selectJournalOwner(key)
+
+            val archived = preferences[key].orEmpty()
+            val unreadable = mutableSetOf<String>()
+            val recovered = archived.mapNotNull { raw ->
+                raw.openJournalEntry() ?: run { unreadable.add(raw); null }
+            }
+            if (recovered.isNotEmpty()) {
+                val entries = preferences.normalizePendingExpenseJournal()
+                preferences.putPendingExpenseEntries((entries + recovered).distinctBy { it.operationId })
+            }
+            if (unreadable.isEmpty()) preferences.remove(key) else preferences[key] = unreadable
+
+            val legacyKey = stringSetPreferencesKey(key.name + "_legacy")
+            val unreadableLegacy = mutableSetOf<String>()
+            val recoveredLegacy = preferences[legacyKey].orEmpty().mapNotNull { raw ->
+                val fields = raw.split(ENTRY_FIELD_SEPARATOR, limit = 2)
+                val id = crypto.open(fields.first())
+                if (id.isNullOrBlank() || fields.size != 2) {
+                    unreadableLegacy.add(raw)
+                    null
+                } else {
+                    val createdAt = crypto.open(fields[1])?.toLongOrNull() ?: System.currentTimeMillis()
+                    PendingExpenseOperation(id, createdAt)
+                }
+            }
+            if (recoveredLegacy.isNotEmpty()) {
+                val entries = preferences.normalizePendingExpenseJournal()
+                preferences.putPendingExpenseEntries((entries + recoveredLegacy).distinctBy { it.operationId })
+            }
+            if (unreadableLegacy.isEmpty()) preferences.remove(legacyKey)
+            else preferences[legacyKey] = unreadableLegacy
+        }
+    }
+
+    /** Account deletion can happen before the owner's archive has been restored. */
+    suspend fun clearExpenseJournal(uid: String) {
+        context.dataStore.edit { preferences ->
+            val key = archivedJournalKey(uid)
             preferences.remove(key)
+            preferences.remove(stringSetPreferencesKey(key.name + "_legacy"))
+            val owner = preferences.activeJournalOwner()
+            if (owner == null || owner == key.name) preferences.clearActiveJournal()
         }
     }
 
@@ -467,10 +531,11 @@ class PreferenceManager @Inject constructor(
      * A. A single-slot journal would make A unreconcilable the moment B began, even
      * though A's write may have already landed (or may land later).
      */
-    override suspend fun beginExpenseSubmission(): String {
+    override suspend fun beginExpenseSubmission(ownerUid: String?): String {
         val operationId = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
         context.dataStore.edit { preferences ->
+            ownerUid?.let { preferences.selectJournalOwner(archivedJournalKey(it)) }
             val entries = preferences.normalizePendingExpenseJournal()
             preferences.putPendingExpenseEntries(
                 PendingExpenseJournal.append(entries, PendingExpenseOperation(operationId, now)),
@@ -509,8 +574,13 @@ class PreferenceManager @Inject constructor(
      * and can never be matched against — let alone collapsed into — a leftover entry
      * from here.
      */
-    override suspend fun reconcilePendingExpenseSubmissions(exists: suspend (String) -> Boolean) {
+    override suspend fun reconcilePendingExpenseSubmissions(exists: suspend (String) -> Boolean) =
+        reconcileExpenseJournal(null, exists)
+
+    suspend fun reconcileExpenseJournal(uid: String?, exists: suspend (String) -> Boolean) {
+        val owner = uid?.let { archivedJournalKey(it).name }
         val snapshot = dataFlow().first()
+        if (owner != null && snapshot.activeJournalOwner() != owner) return
         // Enumerate from the snapshot, folding in a legacy single-slot entry that no
         // edit has migrated yet, so an upgraded install's first reconciliation still
         // sees and resolves it.
@@ -528,6 +598,7 @@ class PreferenceManager @Inject constructor(
         if (resolved.isEmpty()) return
 
         context.dataStore.edit { preferences ->
+            if (owner != null && preferences.activeJournalOwner() != owner) return@edit
             val current = preferences.normalizePendingExpenseJournal()
             val updated = current.filterNot { entry ->
                 resolved.any { it.operationId == entry.operationId }
@@ -640,9 +711,7 @@ class PreferenceManager @Inject constructor(
             // The whole pending-submission journal — new multi-entry set and any
             // legacy single-slot leftovers (DATA-2).
             if (!retainJournal) {
-                preferences.remove(PreferencesKeys.PENDING_EXPENSE_OPERATIONS)
-                preferences.remove(PreferencesKeys.PENDING_EXPENSE_OPERATION_ID)
-                preferences.remove(PreferencesKeys.PENDING_EXPENSE_CREATED_AT)
+                preferences.clearActiveJournal()
             }
         }
         // See STOR-1: a CSV export is app-private cache, not DataStore, but this is the

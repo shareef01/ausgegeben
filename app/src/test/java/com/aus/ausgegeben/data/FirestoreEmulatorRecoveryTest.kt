@@ -806,8 +806,8 @@ class FirestoreEmulatorRecoveryTest {
                 assertTrue(editedRef.get(Source.CACHE).await().exists())
                 repository.updateExpense(expense("Offline edit").copy(id = editedId)).getOrThrow()
                 repository.deleteRecordExpense(expense("").copy(id = deletedId), uid).getOrThrow()
-                val blocked = runCatching { authRepository.signOut() }.exceptionOrNull()
-                assertTrue(blocked is com.aus.ausgegeben.data.auth.PendingWritesOnSignOutException)
+                val blocked = authRepository.signOut()
+                assertEquals(com.aus.ausgegeben.data.auth.SignOutResult.AuthenticationActive(writesPending = true), blocked)
                 assertEquals(userAUid, firebaseAuth.currentUser?.uid)
                 assertTrue(db === firestoreClient.get())
                 assertEquals(listOf(operationId), pendingJournalIds())
@@ -826,8 +826,8 @@ class FirestoreEmulatorRecoveryTest {
         }
 
         // A completed sign-out preserves SDK storage and parks the owner's journal.
-        val retained = runCatching { authRepository.signOut() }.exceptionOrNull()
-        assertTrue(retained is FirestoreStorageRetainedException)
+        val retained = authRepository.signOut()
+        assertEquals(com.aus.ausgegeben.data.auth.SignOutResult.StorageRetained, retained)
         assertTrue("The offline queue remains on the existing SDK instance", db === firestoreClient.get())
         assertTrue("The next account starts with a separate active journal", pendingJournalIds().isEmpty())
 

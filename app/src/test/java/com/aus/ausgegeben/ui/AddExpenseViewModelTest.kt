@@ -945,7 +945,7 @@ class AddExpenseViewModelTest {
             analyticsPeriod.value = storageKey
         }
 
-        override suspend fun beginExpenseSubmission(): String {
+        override suspend fun beginExpenseSubmission(ownerUid: String?): String {
             val operationId = UUID.randomUUID().toString()
             journal = PendingExpenseJournal.append(
                 journal,

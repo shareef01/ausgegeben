@@ -315,8 +315,13 @@ class AddExpenseViewModel @Inject constructor(
                         // between the write landing and this journal entry being cleared
                         // is reconciled (not resubmitted) on next sign-in; see
                         // AppRepository.ensureSeeded().
-                        val operationId = preferenceManager.beginExpenseSubmission()
-                        val result = expenseActions.insertExpense(expense, operationId)
+                        val owner = expenseActions.currentRecordAccountId
+                        val operationId = preferenceManager.beginExpenseSubmission(owner)
+                        val result = if (owner == null || expenseActions.currentRecordAccountId == owner) {
+                            expenseActions.insertExpense(expense, operationId)
+                        } else {
+                            Result.failure(IllegalStateException("AUTH_ACCOUNT_CHANGED"))
+                        }
                         excludeIdForBudget = result.getOrNull().orEmpty()
                         saveError = result.exceptionOrNull()
                         if (saveError == null) {

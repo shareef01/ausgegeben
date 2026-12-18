@@ -183,6 +183,8 @@
     <string name="settings_delete_account_password">Enter your password to confirm</string>
     <string name="settings_delete_account_too_many_attempts">Too many attempts. Try again later.</string>
     <string name="settings_cloud_deleted_local_data_retained">Account deleted. Firestore data was retained to protect other pending operations.</string>
+    <string name="settings_sign_out_failed">Sign-out could not finish. You are still signed in. Try again.</string>
+    <string name="settings_sign_out_cleanup_incomplete">Signed out. Some local account data could not be cleared.</string>
     <string name="settings_local_cleanup_failed">Signed out. Firestore data was retained to protect unsynced operations.</string>
     <string name="settings_sync_now">Sync now</string>
     <string name="settings_last_synced">Last synced %1$s</string>

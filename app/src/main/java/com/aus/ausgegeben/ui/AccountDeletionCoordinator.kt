@@ -62,6 +62,8 @@ class AccountDeletionCoordinator(
     suspend fun deleteAccount(password: String): DeleteAccountOutcome {
         _state.update { it.copy(deleting = true) }
         try {
+            val deletedUid = auth.currentAccountUid()
+                ?: return DeleteAccountOutcome.Closed(AccountDeletionToast.FAILED)
             val reauth = auth.reauthenticate(password)
             if (reauth.isFailure) {
                 return when (reauth.exceptionOrNull()?.message) {
@@ -71,6 +73,9 @@ class AccountDeletionCoordinator(
                     else -> DeleteAccountOutcome.Closed(AccountDeletionToast.FAILED)
                 }
             }
+            if (auth.currentAccountUid() != deletedUid) {
+                return DeleteAccountOutcome.Closed(AccountDeletionToast.FAILED)
+            }
             val marked = account.markAccountDeletionPending()
             if (marked.isFailure) {
                 return DeleteAccountOutcome.Closed(AccountDeletionToast.INCOMPLETE)
@@ -79,19 +84,21 @@ class AccountDeletionCoordinator(
 
             // All Firestore operations are server-acknowledged. An interruption leaves the
             // permanent marker in place and a later reauthenticated attempt resumes safely.
+            if (auth.currentAccountUid() != deletedUid) {
+                return DeleteAccountOutcome.Closed(AccountDeletionToast.INCOMPLETE)
+            }
             val wiped = account.deleteAllUserData()
             if (wiped.isFailure) {
                 return DeleteAccountOutcome.Closed(AccountDeletionToast.INCOMPLETE)
             }
-            val deleted = auth.deleteAccount()
+            val deleted = auth.deleteAccount(deletedUid)
             var localCleanupFailed = false
             if (deleted.isSuccess) {
                 // Deleting the Auth identity transitions authState -> null immediately,
                 // which can unmount SettingsScreen and cancel its composition scope.
-                // Run local erasure in NonCancellable so prefs, reminders, and the
-                // Firestore offline cache are always wiped once the cloud account is gone.
+                // The captured UID still identifies the journal after Firebase clears Auth.
                 localCleanupFailed = withContext(NonCancellable) {
-                    account.clearAccountLocalState().isFailure
+                    account.clearAccountLocalState(deletedUid).isFailure
                 }
             }
             return deleted.fold(

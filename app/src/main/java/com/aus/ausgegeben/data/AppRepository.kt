@@ -288,25 +288,20 @@ class AppRepository @Inject constructor(
         ).await()
     }
 
-    /**
-     * Same two steps [AuthRepository.signOut] performs, callable on the deletion path.
-     * A failure is returned separately from cloud/Auth deletion so the UI can truthfully
-     * report that the account is gone while local financial cache removal is unconfirmed.
-     */
-    override suspend fun clearAccountLocalState(): Result<Unit> {
+    override suspend fun clearAccountLocalState(deletedUid: String): Result<Unit> {
         var firstFailure: Throwable? = null
-        val previousUid = uid()
         runSuspendCatching {
-            com.aus.ausgegeben.notification.ReminderScheduler.cancel(appContext)
+            preferenceManager.clearExpenseJournal(deletedUid)
+        }.onFailure { firstFailure = it }
+        runSuspendCatching {
+            recurringRepository.clearIssuesForOwner(deletedUid)
         }.onFailure { if (firstFailure == null) firstFailure = it }
-        if (previousUid != null) {
+        if (uid() == null) {
             runSuspendCatching {
-                recurringRepository.clearIssuesForOwner(previousUid)
+                com.aus.ausgegeben.notification.ReminderScheduler.cancel(appContext)
+                preferenceManager.clearAccountLocalState(retainJournal = true)
             }.onFailure { if (firstFailure == null) firstFailure = it }
         }
-        runSuspendCatching {
-            preferenceManager.clearAccountLocalState()
-        }.onFailure { if (firstFailure == null) firstFailure = it }
         return Result.failure(firstFailure ?: FirestoreStorageRetainedException())
     }
 
@@ -334,8 +329,12 @@ class AppRepository @Inject constructor(
             // that already succeeded, never collide with a later, unrelated submission.
             // See DATA-1.
             runSuspendCatching {
-                preferenceManager.restoreExpenseJournal(u)
-                preferenceManager.reconcilePendingExpenseSubmissions { operationId ->
+                firestoreClient.withExpenseWriteLock {
+                    if (uid() != u) return@withExpenseWriteLock
+                    preferenceManager.restoreExpenseJournal(u)
+                }
+                preferenceManager.reconcileExpenseJournal(u) { operationId ->
+                    if (uid() != u) throw IllegalStateException("AUTH_ACCOUNT_CHANGED")
                     expDoc(u, expenseDocumentId(operationId)).get(Source.SERVER).await().exists()
                 }
             }.onFailure { e -> Log.w(TAG, "pending submission reconciliation failed", e) }
