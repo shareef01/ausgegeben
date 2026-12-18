@@ -363,6 +363,16 @@ class FirestoreEmulatorRecoveryTest {
         "http://$FIRESTORE_HOST/v1/projects/$projectId/databases/(default)/documents" +
             "/users/$uid/expenses" + (documentId?.let { "/$it" } ?: "")
 
+    private fun seedExpenseFields(id: String, fields: JSONObject, fieldMask: List<String>? = null) {
+        val name = "projects/$projectId/databases/(default)/documents/users/$uid/expenses/$id"
+        val write = JSONObject().put("update", JSONObject().put("name", name).put("fields", fields))
+        if (fieldMask != null) write.put("updateMask", JSONObject().put("fieldPaths", JSONArray(fieldMask)))
+        httpOkOrThrow(
+            "POST", "http://$FIRESTORE_HOST/v1/projects/$projectId/databases/(default)/documents:commit",
+            JSONObject().put("writes", JSONArray().put(write)).toString(), mapOf("Authorization" to "Bearer owner"),
+        )
+    }
+
     /**
      * Remote expense documents straight from the emulator REST API (no SDK cache).
      * The read carries the signed-in user's ID token because the emulator enforces
@@ -1191,8 +1201,7 @@ class FirestoreEmulatorRecoveryTest {
             .put("categoryId", JSONObject().put("stringValue", categoryId))
             .put("note", JSONObject().put("stringValue", "Synthetic historical entry"))
             .put("transactionType", JSONObject().put("stringValue", "expense"))
-        httpOkOrThrow("PATCH", expenseUrl(id), JSONObject().put("fields", fields).toString(),
-            mapOf("Authorization" to "Bearer owner"))
+        seedExpenseFields(id, fields)
         val before = expenseRef(id).get(Source.SERVER).await().data
         val failure = repository.executeReplace(backupOf(backupExpense(id, "Replacement")), uid)
         assertTrue(failure.exceptionOrNull()?.message.orEmpty().startsWith("SNAPSHOT_UNSUPPORTED_EXPENSE: $id"))
@@ -1207,11 +1216,11 @@ class FirestoreEmulatorRecoveryTest {
             ReplacePlanner.ReplaceFaultHooks(beforeIo = { _, step ->
                 if (step == "verify-replace") {
                     val fields = JSONObject().put("amount", JSONObject().put("integerValue", "999"))
-                    httpOkOrThrow("PATCH", expenseUrl(id) + "?updateMask.fieldPaths=amount",
-                        JSONObject().put("fields", fields).toString(), mapOf("Authorization" to "Bearer owner"))
+                    seedExpenseFields(id, fields, listOf("amount"))
                 }
             }))
-        assertTrue(failure.exceptionOrNull()?.message.orEmpty().startsWith("REPLACE_VERIFICATION_FAILED"))
+        assertTrue(failure.exceptionOrNull().toString(),
+            failure.exceptionOrNull()?.message.orEmpty().startsWith("REPLACE_VERIFICATION_FAILED"))
         val operation = checkNotNull(repository.getRestoreOperation(uid))
         assertEquals(ReplacePlanner.RestorePhase.FAILED_RECOVERABLE, operation.phase)
         assertEquals(ReplacePlanner.RestorePhase.VERIFYING, operation.failedFromPhase)

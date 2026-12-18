@@ -276,7 +276,9 @@ export async function captureSafetySnapshot(
     chunkCount: cursor.expenseChunks, receiptChunkCount: cursor.receiptChunks,
     totalExpenses: cursor.expenseRows, totalReceipts: cursor.receiptRows, totalCategories: categories.length,
   };
-  if (operation.captureCheckpoint) await assertSnapshotSourceCounts(uid, result);
+  // A local delete can hide a document from an SDK query without marking any
+  // surviving result as pending. The server aggregate skips local overlays.
+  await assertSnapshotSourceCounts(uid, result);
   await commit(undefined, tx => tx.update(meta, { ...result }), result);
   return result;
 }

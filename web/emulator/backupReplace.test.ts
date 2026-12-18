@@ -251,6 +251,20 @@ describe('backupReplace on real Firestore emulator with rules enforced', () => {
     expect((await getDoc(doc(enforcedFirestore(), path))).data()).toEqual(original);
   });
 
+  it('refuses to seal a fresh capture that omitted a server expense', async () => {
+    const backup = createTestBackup({ numExpenses: 1 });
+    const original = { ...backup.expenses[0], note: 'Source row missing from the capture query' };
+    const path = `users/${TEST_UID}/expenses/${original.id}`;
+    await expect(executeReplace(backup, TEST_UID, {
+      async afterCapturePage(cursor) {
+        if (cursor.stage !== 'receipts') return;
+        await rulesEnv().withSecurityRulesDisabled(async ctx => { await ctx.firestore().doc(path).set(original); });
+      },
+    })).rejects.toThrow('SNAPSHOT_SOURCE_COUNT_MISMATCH');
+    expect(await getRestoreOperation(TEST_UID)).toMatchObject({ phase: 'ROLLED_BACK' });
+    expect((await getDoc(doc(enforcedFirestore(), path))).data()).toEqual(original);
+  });
+
   it('refuses a changed file before taking a lease and resumes reordered equivalent input', async () => {
     const backup = createTestBackup({ numExpenses: 12 });
     await expect(executeReplace(backup, TEST_UID, { failDuringVerification: true }))

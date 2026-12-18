@@ -1204,9 +1204,8 @@ internal class BackupRestoreRepository(
             faults?.afterCapturePage?.invoke(cursor)
         }
         val result = ReplacePlanner.SnapshotMeta(expenseChunks, cursor.expenseRows, categories.size, receiptChunks, cursor.receiptRows)
-        if (operation.captureCheckpoint != null) {
-            assertSnapshotSourceCounts(u, result.totalExpenses, result.totalReceipts)
-        }
+        // The server aggregate includes documents hidden by local pending deletes.
+        assertSnapshotSourceCounts(u, result.totalExpenses, result.totalReceipts)
         commit(null, result) { tx -> tx.update(metaRef, mapOf(
             "chunkCount" to expenseChunks, "receiptChunkCount" to receiptChunks, "totalExpenses" to result.totalExpenses,
             "totalReceipts" to cursor.receiptRows, "totalCategories" to result.totalCategories,
