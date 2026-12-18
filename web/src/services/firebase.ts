@@ -483,8 +483,10 @@ export async function setPersistentStorageEnabled(enabled: boolean): Promise<voi
  * next on a shared browser — see AUTH-1. Does not itself clear the Firestore cache;
  * callers assess retained storage separately via clearLocalFirestoreCache().
  */
-export function resetPersistentStorageEnabled(): boolean {
+export function resetPersistentStorageEnabled(endingUid?: string): boolean {
   try {
+    const grant = readStorageGrant();
+    if (endingUid && grant && grant.owner !== endingUid) return true;
     localStorage.removeItem(PERSISTENT_STORAGE_KEY);
     localStorage.removeItem(PERSISTENT_STORAGE_OWNER_KEY);
     localStorage.removeItem(HISTORY_CONSENT_KEY);

@@ -58,6 +58,14 @@ describe('trusted-device storage policy', () => {
     expect(isPersistentStorageEnabled()).toBe(false);
   });
 
+  it('keeps another owner’s grant during local account cleanup', async () => {
+    await setPersistentStorageEnabled(true);
+    expect(resetPersistentStorageEnabled('other-owner')).toBe(true);
+    expect(isPersistentStorageEnabled()).toBe(true);
+    expect(resetPersistentStorageEnabled('test-owner')).toBe(true);
+    expect(isPersistentStorageEnabled()).toBe(false);
+  });
+
   it('resetPersistentStorageEnabled never throws, even if storage access fails', () => {
     vi.stubGlobal('localStorage', {
       getItem: () => { throw new Error('storage disabled'); },

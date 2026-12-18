@@ -75,7 +75,7 @@ export interface LocalCleanupDeps {
   clearOnboardingFlag: (uid: string) => boolean;
   clearResidualAuthStorage: (uid?: string) => boolean;
   disableAuthPersistence: () => boolean;
-  disableStoragePreference: () => boolean;
+  disableStoragePreference: (uid: string) => boolean;
   clearFirestoreCache: () => Promise<void>;
   readPending: () => PendingLocalCleanup | null;
   writePending: (pending: PendingLocalCleanup) => boolean;
@@ -146,7 +146,7 @@ const defaultDeps: LocalCleanupDeps = {
   // Returning false here means storage itself refused the write; that is not proof the
   // flag is gone, so cleanup reports it as a failed step instead of assuming success.
   disableAuthPersistence: () => setPersistentAuthEnabled(false),
-  disableStoragePreference: () => resetPersistentStorageEnabled(),
+  disableStoragePreference: (uid) => resetPersistentStorageEnabled(uid),
   clearFirestoreCache: () => clearLocalFirestoreCache(),
   readPending: () => readPendingFromStorage(),
   writePending: (pending) => writePendingToStorage(pending),
@@ -235,7 +235,7 @@ async function runStep(
       if (!deps.disableAuthPersistence()) throw new Error('auth_persistence_not_reset');
       return;
     case 'storage-preference':
-      if (!deps.disableStoragePreference()) throw new Error('storage_preference_not_reset');
+      if (!deps.disableStoragePreference(options.uid)) throw new Error('storage_preference_not_reset');
       return;
   }
 }

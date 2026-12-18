@@ -26,11 +26,16 @@ async function commit(upserts: Array<{ id: string; deleted?: boolean; updatedAt?
     } } })),
     ...deletes.map(id => ({ delete: prefix + id })),
   ];
-  const response = await fetch(`${FIRESTORE_EMULATOR}/v1/projects/${PROJECT_ID}/databases/(default)/documents:commit`, {
-    method: 'POST', headers: { authorization: 'Bearer owner', 'content-type': 'application/json' },
-    body: JSON.stringify({ writes }),
-  });
-  expect(response.ok, await response.text()).toBe(true);
+  // The emulator can abort an admin write while a client transaction holds
+  // the lock. Fixture writes are idempotent, so safely retry that response.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const response = await fetch(`${FIRESTORE_EMULATOR}/v1/projects/${PROJECT_ID}/databases/(default)/documents:commit`, {
+      method: 'POST', headers: { authorization: 'Bearer owner', 'content-type': 'application/json' },
+      body: JSON.stringify({ writes }),
+    });
+    if (response.ok) return;
+    if (response.status !== 409 || attempt === 2) throw new Error(await response.text());
+  }
 }
 
 async function observe(page: Page) {
