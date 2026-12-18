@@ -177,12 +177,30 @@ test('ownerless and incomplete grants never authorize another account', async ({
   await page.locator('#app-main').waitFor();
   expect(await persistent()).toBe(false);
 
+  const other = 'another-durability-owner@example.test';
+  const otherUid = await createVerifiedUser(other, password);
+  await page.getByRole('button', { name: en.navSettings }).click();
+  await page.getByRole('button', { name: en.settingsSignOut, exact: true }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: en.settingsSignOut }).click();
+  await page.locator('#auth-email').waitFor();
+  await page.evaluate(({ key, owner }) => {
+    localStorage.setItem('ausgegeben-trusted-device-owner', owner);
+    localStorage.removeItem('ausgegeben-history-storage-consent');
+    localStorage.setItem(key, 'true');
+  }, { key: TRUSTED_DEVICE_KEY, owner });
+  await signIn(page, other, password, true);
+  expect(await persistent()).toBe(false);
+  await page.reload();
+  await page.locator('#app-main').waitFor();
+  expect(await persistent()).toBe(false);
+
   await page.getByRole('button', { name: en.navSettings }).click();
   const navigation = page.waitForEvent('framenavigated', frame => frame === page.mainFrame());
   await page.getByRole('checkbox', { name: en.settingsTrustedDevice }).click();
   await navigation;
   await page.locator('#app-main').waitFor();
   expect(await persistent()).toBe(true);
+  expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)!).owner, TRUSTED_DEVICE_KEY)).toBe(otherUid);
 });
 
 test('a drained revocation reloads before subsequent writes can become durable', async ({ page }) => {
@@ -230,7 +248,11 @@ test('a drained revocation reloads before subsequent writes can become durable',
   }, { key: TRUSTED_DEVICE_KEY, owner });
   await page.route(`**://${FIRESTORE_EMULATOR.replace('http://', '')}/**`, route => route.abort());
   await page.reload();
-  await page.locator('#app-main').waitFor();
+  const app = page.locator('#app-main');
+  const continueOffline = page.getByRole('button', { name: en.prefsContinueOffline });
+  await app.or(continueOffline).waitFor();
+  if (await continueOffline.isVisible()) await continueOffline.click();
+  await app.waitFor();
   expect(await readSdk(rowId(1), true)).toEqual({ durable: true, present: true });
   expect(await readSdk(newId, true)).toEqual({ durable: true, present: false });
 });
