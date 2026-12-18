@@ -15,12 +15,12 @@ test.beforeEach(async () => {
   owner = await createVerifiedUser(email, password);
 });
 
-async function commit(upserts: Array<{ id: string; deleted?: boolean; updatedAt?: number }>, deletes: string[] = []) {
+async function commit(upserts: Array<{ id: string; deleted?: boolean; updatedAt?: number | null }>, deletes: string[] = []) {
   const prefix = `projects/${PROJECT_ID}/databases/(default)/documents/users/${owner}/expenses/`;
   const writes = [
     ...upserts.map(({ id, deleted, updatedAt }) => ({ update: { name: prefix + id, fields: {
       amount: { doubleValue: 1.01 }, dateMillis: { integerValue: String(revision) },
-      updatedAt: { integerValue: String(updatedAt ?? revision) }, note: { stringValue: 'Synthetic' },
+      ...(updatedAt === null ? {} : { updatedAt: { integerValue: String(updatedAt ?? revision) } }), note: { stringValue: 'Synthetic' },
       categoryId: { stringValue: '0' }, transactionType: { stringValue: 'expense' },
       deleted: { booleanValue: deleted ?? false },
     } } })),
@@ -54,6 +54,17 @@ async function observe(page: Page) {
 
 const live = (page: Page) => page.evaluate(() => Reflect.get(window, 'testHistory'));
 
+async function seedUncategorized() {
+  const response = await fetch(`${FIRESTORE_EMULATOR}/v1/projects/${PROJECT_ID}/databases/(default)/documents/users/${owner}/categories/0`,
+    { method: 'PATCH', headers: { authorization: 'Bearer owner', 'content-type': 'application/json' },
+      body: JSON.stringify({ fields: {
+        name: { stringValue: 'Uncategorized' }, iconName: { stringValue: 'shopping_bag' },
+        colorInt: { integerValue: '-16777216' }, sortOrder: { integerValue: '0' },
+        transactionType: { stringValue: 'expense' }, updatedAt: { integerValue: String(revision) },
+      } }) });
+  if (!response.ok) throw new Error(await response.text());
+}
+
 async function persisted(page: Page): Promise<string[]> {
   return page.evaluate(async name => {
     if (!(await indexedDB.databases()).some(entry => entry.name === name)) return [];
@@ -79,6 +90,7 @@ test('persists proven prefix deletions, keeps evictions, and reopens the checkpo
     baseURL, ...(process.env.PW_CHROMIUM ? { executablePath: process.env.PW_CHROMIUM } : {}),
   });
   const expected = Array.from({ length: 502 }, (_, index) => rowId(index));
+  await seedUncategorized();
   await commit(expected.slice(0, 400).map(id => ({ id })));
   await commit(expected.slice(400).map(id => ({ id })));
   let context = await launch();
@@ -163,6 +175,26 @@ test('persists proven prefix deletions, keeps evictions, and reopens the checkpo
   } finally {
     await context.close();
   }
+});
+
+test('reconciles an evicted legacy row when the observed range expands', async ({ page }) => {
+  const ids = Array.from({ length: 503 }, (_, index) => rowId(index));
+  const rows = ids.map(id => ({ id, updatedAt: null }));
+  await seedUncategorized();
+  await commit(rows.slice(0, 400));
+  await commit(rows.slice(400));
+  await seedScopedTrust(page, owner);
+  await signIn(page, email, password);
+  await observe(page);
+  await expect.poll(() => persisted(page), { timeout: 20_000 }).toEqual(ids);
+
+  await commit([{ id: '-01', updatedAt: null }, { id: '-02', updatedAt: null }]);
+  await expect.poll(() => persisted(page)).toEqual(['-01', '-02', ...ids]);
+  await commit([], [rowId(500)]);
+  await commit([], ['-01', '-02']);
+  const expected = ids.filter(id => id !== rowId(500));
+  await expect.poll(async () => Promise.all([(await live(page))?.ids, persisted(page)]))
+    .toEqual([expected, expected]);
 });
 
 test('ownerless and incomplete grants never authorize another account', async ({ page }) => {
