@@ -1229,6 +1229,30 @@ class FirestoreEmulatorRecoveryTest {
     }
 
     @Test
+    fun rel19_directRollbackRefusesIncompleteUntouchedSnapshot() = runRecoveryTest {
+        val id = "omitted-original"
+        val backup = backupOf(backupExpense(id, "Replacement"))
+        val capture = repository.executeReplace(backup, uid, ReplacePlanner.ReplaceFaultHooks(failAfterSnapshot = true))
+        assertEquals("FAULT_INJECTED_AFTER_SNAPSHOT", capture.exceptionOrNull()?.message)
+        val fields = JSONObject()
+            .put("amount", JSONObject().put("integerValue", "0"))
+            .put("dateMillis", JSONObject().put("integerValue", "1700000000000"))
+            .put("categoryId", JSONObject().put("stringValue", categoryId))
+            .put("note", JSONObject().put("stringValue", "Historical synthetic original"))
+            .put("transactionType", JSONObject().put("stringValue", "expense"))
+            .put("deleted", JSONObject().put("booleanValue", true))
+        seedExpenseFields(id, fields)
+        val original = expenseRef(id).get(Source.SERVER).await().data
+        val operation = checkNotNull(repository.getRestoreOperation(uid))
+        assertEquals("FAULT_INJECTED_AFTER_SNAPSHOT", operation.error)
+        val result = repository.rollbackReplace(operation, uid)
+        assertEquals(original, expenseRef(id).get(Source.SERVER).await().data)
+        assertTrue(result.exceptionOrNull().toString(),
+            result.exceptionOrNull()?.message.orEmpty().startsWith("SNAPSHOT_SOURCE_COUNT_MISMATCH:"))
+        assertEquals(operation, repository.getRestoreOperation(uid))
+    }
+
+    @Test
     fun rel13_captureAndMergeResumeWithServerCursors() = runRecoveryTest {
         val replace = backupOf(backupExpense("replacement", "Replacement"))
         val originalIds = (0..300).map { "original-$it" }

@@ -832,10 +832,15 @@ internal class BackupRestoreRepository(
         fingerprint: String,
         expectedOperationId: String? = null,
         legacyFingerprint: String? = null,
+        beforeRollbackClaim: (suspend (ReplacePlanner.RestoreOperationDoc) -> Unit)? = null,
     ): ReplacePlanner.RestoreOperationDoc {
         val opRef = restoreOpDoc(expectedUid)
         // Honor SDK offline mode before starting a transaction.
-        opRef.get(Source.SERVER).await()
+        val observed = parseRestoreOperation(opRef.get(Source.SERVER).await(), expectedUid)
+        if (observed != null && beforeRollbackClaim != null) {
+            check(observed.operationId == expectedOperationId) { "SNAPSHOT_OPERATION_MISMATCH" }
+            beforeRollbackClaim(observed)
+        }
         return firestore.runTransaction { tx ->
             val snap = tx.get(opRef)
             val now = System.currentTimeMillis()
@@ -882,6 +887,12 @@ internal class BackupRestoreRepository(
             if (targetPhase == ReplacePlanner.RestorePhase.ROLLING_BACK) {
                 check(existingOp?.snapshotMeta != null) { "SNAPSHOT_NOT_FOUND" }
             }
+            if (beforeRollbackClaim != null) {
+                // A sealed ledger mutation and its journal update commit together.
+                check(observed != null && existingOp != null && observed.operationId == existingOp.operationId &&
+                    observed.updatedAt == existingOp.updatedAt && observed.phase == existingOp.phase &&
+                    observed.progress?.fencingToken == existingOp.progress?.fencingToken) { "RESTORE_OPERATION_CHANGED" }
+            }
             val claimed = ReplacePlanner.RestoreOperationDoc(
                 operationId = operationId,
                 ownerUid = expectedUid,
@@ -893,7 +904,7 @@ internal class BackupRestoreRepository(
                 captureCheckpoint = existingOp?.captureCheckpoint.takeIf { isResume },
                 expenseCheckpoint = existingOp?.expenseCheckpoint?.takeIf {
                     isResume && existingOp.snapshotMeta != null && existingOp.backupFingerprint == fingerprint &&
-                        it.direction == if (targetPhase == ReplacePlanner.RestorePhase.PREPARING) "replace" else "rollback"
+                        (targetPhase == ReplacePlanner.RestorePhase.ROLLING_BACK || it.direction == "replace")
                 },
                 progress = ReplacePlanner.RestoreJournalProgress(
                     step = ReplacePlanner.CAPTURING_SNAPSHOT.takeIf {
@@ -1005,9 +1016,11 @@ internal class BackupRestoreRepository(
         return data - setOf("deleteFence", "writeFence") + mapOf("id" to doc.id, "updatedAt" to (revision ?: now))
     }
 
-    private suspend fun assertSnapshotSourceCounts(u: String, expenses: Int, receipts: Int?) {
-        val expenseCount = expCol(u).count().get(com.google.firebase.firestore.AggregateSource.SERVER).await().count
-        check(expenseCount == expenses.toLong()) { "SNAPSHOT_SOURCE_COUNT_MISMATCH: expenses" }
+    private suspend fun assertSnapshotSourceCounts(u: String, expenses: Int?, receipts: Int?) {
+        if (expenses != null) {
+            val count = expCol(u).count().get(com.google.firebase.firestore.AggregateSource.SERVER).await().count
+            check(count == expenses.toLong()) { "SNAPSHOT_SOURCE_COUNT_MISMATCH: expenses" }
+        }
         if (receipts != null) {
             val source = expCol(u).parent!!.collection(FirestorePaths.OCCURRENCES_COLLECTION)
             val count = source.count().get(com.google.firebase.firestore.AggregateSource.SERVER).await().count
@@ -1728,19 +1741,34 @@ internal class BackupRestoreRepository(
                 return@runSuspendCatching
             }
             check(operation.initiatorPlatform == "android") { "RESTORE_ORIGIN_PLATFORM_REQUIRED" }
-            val snapshot = if (operation.expenseCheckpoint?.let { it.direction == "rollback" && it.stage == "done" } == true) {
-                null
-            } else {
-                faultHooks?.beforeIo?.invoke("read", "rollback-snapshot")
-                readSafetySnapshot(expectedUid, operation.snapshotMeta).also {
-                    check(it.operationId == operation.operationId) { "SNAPSHOT_OPERATION_MISMATCH" }
-                    OccurrenceReceipt.requireIdentities(it.recurringReceipts.orEmpty())
-                }
-            }
+            var checkedSnapshot: SnapshotData? = null
             val rollback = acquireRecoveryLease(
                 expectedUid, currentClientId, true, ReplacePlanner.RestorePhase.ROLLING_BACK,
                 operation.backupFingerprint, operation.operationId,
-            )
+            ) { previous ->
+                val checkpoint = previous.expenseCheckpoint
+                if (checkpoint?.direction == "rollback" && checkpoint.stage == "done") return@acquireRecoveryLease
+                faultHooks?.beforeIo?.invoke("read", "rollback-snapshot")
+                val snapshot = readSafetySnapshot(expectedUid, previous.snapshotMeta)
+                check(snapshot.operationId == previous.operationId) { "SNAPSHOT_OPERATION_MISMATCH" }
+                OccurrenceReceipt.requireIdentities(snapshot.recurringReceipts.orEmpty())
+                val phase = if (previous.phase == ReplacePlanner.RestorePhase.FAILED_RECOVERABLE)
+                    previous.failedFromPhase else previous.phase
+                val legacyMutation = phase == ReplacePlanner.RestorePhase.ROLLING_BACK ||
+                    phase == ReplacePlanner.RestorePhase.VERIFYING ||
+                    previous.progress?.step in setOf("expenses_delete", "expenses_upsert", "preferences")
+                if (previous.snapshotMeta != null && phase != ReplacePlanner.RestorePhase.ROLLING_BACK) {
+                    val checkReceipts = (checkpoint == null && !legacyMutation) ||
+                        (checkpoint?.direction == "replace" && checkpoint.stage != "done")
+                    assertSnapshotSourceCounts(
+                        expectedUid,
+                        snapshot.expenses.size.takeIf { checkpoint == null && !legacyMutation },
+                        snapshot.recurringReceipts?.size.takeIf { checkReceipts && snapshot.recurringTemplates != null },
+                    )
+                }
+                checkedSnapshot = snapshot
+            }
+            val snapshot = checkedSnapshot
             claimed = rollback
             lastOpUpdatedAt = rollback.updatedAt
             val fencingToken = checkNotNull(rollback.progress?.fencingToken)
@@ -1845,7 +1873,8 @@ internal class BackupRestoreRepository(
                             "id" to e.id,
                         ) + snapshot.expenseLegacyFields[e.id].orEmpty())
                     },
-                    rollback.expenseCheckpoint, { step, _ -> fenceUpdate(step) }, faultHooks,
+                    rollback.expenseCheckpoint?.takeIf { it.direction == "rollback" },
+                    { step, _ -> fenceUpdate(step) }, faultHooks,
                 )
 
             }

@@ -42,6 +42,7 @@ TESTS = (
     "rel16_allTimeHistoryResumesBackfillAndTracksDeltasAndReplace",
     "rel17_unsupportedHistoricalExpenseStopsBeforeOverwrite",
     "rel18_verificationRejectsWrongAmountBeforeCompletion",
+    "rel19_directRollbackRefusesIncompleteUntouchedSnapshot",
 )
 REPORT = f"TEST-{TEST_CLASS}.xml"
 

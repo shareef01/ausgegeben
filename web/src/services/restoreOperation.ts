@@ -122,11 +122,16 @@ export async function acquireRecoveryLease(
     fingerprint: string;
     legacyFingerprint?: string;
     operationId?: string;
+    beforeRollbackClaim?: (previous: RestoreOperationDoc) => Promise<void>;
   },
 ): Promise<RestoreOperationDoc> {
   const ref = doc(db, 'users', userId, META_COLLECTION, RESTORE_OPERATION_DOC);
   // Honor SDK offline mode before starting a transaction.
-  await getDocFromServer(ref);
+  const observed = (await getDocFromServer(ref)).data() as RestoreOperationDoc | undefined;
+  if (claim.beforeRollbackClaim && observed) {
+    if (observed.operationId !== claim.operationId) throw new Error('SNAPSHOT_OPERATION_MISMATCH');
+    await claim.beforeRollbackClaim(observed);
+  }
   return await runTransaction(db, async (tx) => {
     const snap = await tx.get(ref);
     const now = Date.now();
@@ -170,6 +175,13 @@ export async function acquireRecoveryLease(
     if (isResume && existingOp?.initiatorPlatform && existingOp.initiatorPlatform !== claim.platform) {
       throw new Error('RESTORE_ORIGIN_PLATFORM_REQUIRED');
     }
+    // The source is frozen while sealed. A recovery commit after validation
+    // also advances the journal, so the proof must belong to this version.
+    if (claim.beforeRollbackClaim && (!observed || !existingOp ||
+      observed.operationId !== existingOp.operationId || observed.updatedAt !== existingOp.updatedAt ||
+      observed.phase !== existingOp.phase || observed.progress?.fencingToken !== existingOp.progress?.fencingToken)) {
+      throw new Error('RESTORE_OPERATION_CHANGED');
+    }
     const operation: RestoreOperationDoc = {
       operationId,
       ownerUid: userId,
@@ -182,8 +194,8 @@ export async function acquireRecoveryLease(
       ...(isResume && existingOp?.snapshotMeta ? { snapshotMeta: existingOp.snapshotMeta } : {}),
       ...(isResume && existingOp?.captureCheckpoint ? { captureCheckpoint: existingOp.captureCheckpoint } : {}),
       ...(isResume && existingOp?.snapshotMeta && existingOp.backupFingerprint === claim.fingerprint &&
-        existingOp.expenseCheckpoint?.direction ===
-        (claim.phase === 'PREPARING' ? 'replace' : 'rollback')
+        (claim.phase === 'ROLLING_BACK' || existingOp.expenseCheckpoint?.direction === 'replace') &&
+        existingOp.expenseCheckpoint
         ? { expenseCheckpoint: existingOp.expenseCheckpoint } : {}),
       progress: {
         leaseHolder: holderId,

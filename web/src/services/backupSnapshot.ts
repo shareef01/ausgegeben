@@ -91,11 +91,13 @@ function captureExpense(id: string, data: Record<string, unknown>, now: number, 
 
 export async function assertSnapshotSourceCounts(
   uid: string,
-  expected: { totalExpenses: number; totalReceipts?: number },
+  expected: { totalExpenses?: number; totalReceipts?: number },
 ) {
   const db = getFirebaseFirestore()!;
-  const expenses = await getCountFromServer(collection(db, 'users', uid, EXPENSES_COLLECTION));
-  if (expenses.data().count !== expected.totalExpenses) throw new Error('SNAPSHOT_SOURCE_COUNT_MISMATCH: expenses');
+  if (expected.totalExpenses !== undefined) {
+    const expenses = await getCountFromServer(collection(db, 'users', uid, EXPENSES_COLLECTION));
+    if (expenses.data().count !== expected.totalExpenses) throw new Error('SNAPSHOT_SOURCE_COUNT_MISMATCH: expenses');
+  }
   if (expected.totalReceipts === undefined) return;
   const receipts = await getCountFromServer(collection(db, 'users', uid, OCCURRENCES_COLLECTION));
   if (receipts.data().count !== expected.totalReceipts) throw new Error('SNAPSHOT_SOURCE_COUNT_MISMATCH: recurring receipts');

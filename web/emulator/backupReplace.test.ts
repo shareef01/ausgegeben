@@ -251,6 +251,51 @@ describe('backupReplace on real Firestore emulator with rules enforced', () => {
     expect((await getDoc(doc(enforcedFirestore(), path))).data()).toEqual(original);
   });
 
+  it.each(['same-ID', 'legacy-only', 'soft-deleted', 'receipt'] as const)(
+    'refuses direct rollback of an unmodified ledger with an omitted %s row',
+    async (kind) => {
+      const backup = createTestBackup({ numExpenses: 1 });
+      const existing = { ...backup.expenses[0], id: 'existing', note: 'Captured original', updatedAt: 1000 };
+      const col = `users/${TEST_UID}/expenses`;
+      const db = enforcedFirestore();
+      await setDoc(doc(db, 'users', TEST_UID, 'categories', backup.categories[0].id), {
+        ...backup.categories[0], updatedAt: 1000,
+      });
+      await setDoc(doc(db, col, existing.id), existing);
+      await expect(executeReplace(backup, TEST_UID, { failAfterSnapshot: true }))
+        .rejects.toThrow('FAULT_INJECTED_AFTER_SNAPSHOT');
+      const missing = {
+        ...backup.expenses[0], id: kind === 'same-ID' ? backup.expenses[0].id : 'omitted',
+        amount: kind === 'legacy-only' ? 0 : 17.21, note: 'Omitted original',
+        ...(kind === 'soft-deleted' ? { deleted: true } : {}),
+      };
+      const { occurrenceKey, receiptId } = await import('@/services/recurrence');
+      const { expenseDocumentId } = await import('@/utils/idempotency');
+      const templateId = '697b91dc-93bc-409e-8dce-a781997acf98';
+      const scheduledDate = '2026-01-01';
+      const receiptPath = `users/${TEST_UID}/recurringOccurrences/${receiptId(templateId, scheduledDate)}`;
+      const receipt = {
+        templateId, scheduledDate, expenseId: await expenseDocumentId(occurrenceKey(templateId, scheduledDate)),
+        createdAt: 1700000000000,
+      };
+      await rulesEnv().withSecurityRulesDisabled(async ctx => {
+        if (kind === 'receipt') await ctx.firestore().doc(receiptPath).set(receipt);
+        else await ctx.firestore().doc(`${col}/${missing.id}`).set(missing);
+      });
+      await recreateEnforcedFirestore();
+      const restarted = enforcedFirestore();
+      const operation = (await getRestoreOperation(TEST_UID))!;
+      expect(operation).toMatchObject({ error: 'FAULT_INJECTED_AFTER_SNAPSHOT', snapshotMeta: { totalExpenses: 1 } });
+      const outcome = await rollbackReplace(operation, TEST_UID).catch(error => error);
+      const ledger = await getDocs(collection(restarted, col));
+      expect(ledger.docs.map(row => row.data())).toEqual(kind === 'receipt' ? [existing] : [existing, missing]);
+      if (kind === 'receipt') expect((await getDoc(doc(restarted, receiptPath))).data()).toEqual(receipt);
+      expect(outcome).toBeInstanceOf(Error);
+      expect(outcome.message).toMatch(/^SNAPSHOT_SOURCE_COUNT_MISMATCH:/);
+      expect(await getRestoreOperation(TEST_UID)).toEqual(operation);
+    },
+  );
+
   it('refuses to seal a fresh capture that omitted a server expense', async () => {
     const backup = createTestBackup({ numExpenses: 1 });
     const original = { ...backup.expenses[0], note: 'Source row missing from the capture query' };
@@ -263,6 +308,26 @@ describe('backupReplace on real Firestore emulator with rules enforced', () => {
     })).rejects.toThrow('SNAPSHOT_SOURCE_COUNT_MISMATCH');
     expect(await getRestoreOperation(TEST_UID)).toMatchObject({ phase: 'ROLLED_BACK' });
     expect((await getDoc(doc(enforcedFirestore(), path))).data()).toEqual(original);
+  });
+
+  it('uses the server expense checkpoint when rollback is selected from an older journal view', async () => {
+    const backup = createTestBackup({ numExpenses: 1 });
+    const db = enforcedFirestore();
+    const category = backup.categories[0];
+    await setDoc(doc(db, 'users', TEST_UID, 'categories', category.id), { ...category, updatedAt: 1000 });
+    const original = {
+      ...backup.expenses[0], id: 'legacy-original', amount: 27.1, note: 'Original in rollback', updatedAt: 1000,
+    };
+    const ref = doc(db, 'users', TEST_UID, 'expenses', original.id);
+    await setDoc(ref, original);
+    await expect(executeReplace(backup, TEST_UID, { failAfterSnapshot: true })).rejects.toThrow('FAULT_INJECTED_AFTER_SNAPSHOT');
+    const selected = (await getRestoreOperation(TEST_UID))!;
+    expect(selected.expenseCheckpoint).toBeUndefined();
+    await expect(resumeReplace(selected, backup, TEST_UID, { failAfterExpenseDeleteBatch: 1 }))
+      .rejects.toThrow('FAULT_INJECTED_AFTER_EXPENSE_DELETE_BATCH');
+    expect((await getDoc(ref)).exists()).toBe(false);
+    await rollbackReplace(selected, TEST_UID);
+    expect((await getDoc(ref)).data()).toEqual({ ...original, updatedAt: expect.any(Number) });
   });
 
   it('refuses a changed file before taking a lease and resumes reordered equivalent input', async () => {

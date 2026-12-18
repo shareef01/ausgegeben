@@ -888,18 +888,36 @@ export async function rollbackReplace(
     if (operation.initiatorPlatform && operation.initiatorPlatform !== 'web') {
       throw new Error('RESTORE_ORIGIN_PLATFORM_REQUIRED');
     }
-    let snapshot: Awaited<ReturnType<typeof readSafetySnapshot>> | undefined;
-    if (operation.expenseCheckpoint?.direction !== 'rollback' || operation.expenseCheckpoint.stage !== 'done') {
-      await faultHooks?.beforeIo?.('read', 'rollback-snapshot');
-      snapshot = await readSafetySnapshot(expectedUid, operation.snapshotMeta);
-      if (snapshot.operationId !== operation.operationId) throw new Error('SNAPSHOT_OPERATION_MISMATCH');
-      if (snapshot.recurringReceipts) await assertReceiptIdentities(snapshot.recurringReceipts);
-    }
-
+    const validated: { snapshot?: Awaited<ReturnType<typeof readSafetySnapshot>> } = {};
     claimed = await acquireRecoveryLease(db, expectedUid, currentTabId, true, {
       phase: 'ROLLING_BACK', platform: 'web', fingerprint: operation.backupFingerprint,
       operationId: operation.operationId,
+      async beforeRollbackClaim(previous) {
+        const checkpoint = previous.expenseCheckpoint;
+        if (checkpoint?.direction === 'rollback' && checkpoint.stage === 'done') return;
+        await faultHooks?.beforeIo?.('read', 'rollback-snapshot');
+        const snapshot = await readSafetySnapshot(expectedUid, previous.snapshotMeta);
+        if (snapshot.operationId !== previous.operationId) throw new Error('SNAPSHOT_OPERATION_MISMATCH');
+        if (snapshot.recurringReceipts) await assertReceiptIdentities(snapshot.recurringReceipts);
+        const phase = previous.phase === 'FAILED_RECOVERABLE' ? previous.failedFromPhase : previous.phase;
+        // Older active rollbacks and verification can already have changed the
+        // ledger without a modern cursor. Replace writes a cursor with its first
+        // expense batch, and it does not touch receipts until expenses are done.
+        const legacyMutation = phase === 'ROLLING_BACK' || phase === 'VERIFYING' ||
+          ['expenses_delete', 'expenses_upsert', 'preferences'].some(step => step === previous.progress?.step);
+        if (previous.snapshotMeta && phase !== 'ROLLING_BACK') {
+          const checkReceipts = !checkpoint && !legacyMutation ||
+            (checkpoint?.direction === 'replace' && checkpoint.stage !== 'done');
+          await assertSnapshotSourceCounts(expectedUid, {
+            totalExpenses: !checkpoint && !legacyMutation ? snapshot.expenses.length : undefined,
+            totalReceipts: checkReceipts && snapshot.recurringTemplates
+              ? snapshot.recurringReceipts?.length : undefined,
+          });
+        }
+        validated.snapshot = snapshot;
+      },
     });
+    const snapshot = validated.snapshot;
     operation = claimed;
     fencingToken = claimed.progress!.fencingToken!;
     lastOpUpdatedAt = claimed.updatedAt;
@@ -1031,7 +1049,8 @@ export async function rollbackReplace(
             ...(e.receiptImagePath != null ? { receiptImagePath: e.receiptImagePath } : {}),
           },
         })),
-        operation.expenseCheckpoint, makeFence, faultHooks,
+        operation.expenseCheckpoint?.direction === 'rollback' ? operation.expenseCheckpoint : undefined,
+        makeFence, faultHooks,
       );
 
     }
