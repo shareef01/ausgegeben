@@ -521,7 +521,9 @@ export const expenseRepository = {
 
   async getAllCategoriesFromServer(): Promise<Category[]> {
     const userId = uid(); if (!userId) return [];
-    const snap = await getDocsFromServer(query(catCol(userId), orderBy('sortOrder')));
+    const snap = await getDocsFromServer(catCol(userId));
+    if (uid() !== userId) throw new Error('AUTH_ACCOUNT_CHANGED');
+    if (snap.metadata.hasPendingWrites) throw new Error('CATEGORY_EXPORT_PENDING_WRITES');
     return snap.docs.map(d => ({ ...d.data(), id: d.id } as Category));
   },
 

@@ -75,7 +75,17 @@ class RecurringRepository @Inject constructor(private val client: FirestoreClien
         }
         awaitClose { alive.set(false); subscription.remove() }
     }
-    suspend fun getAll(u: String): List<RecurringTemplate> { owned(u); val snap=templates(u).get(Source.SERVER).await(); owned(u); return snap.documents.mapNotNull { runCatching { RecurringTemplate.from(it.id,it.data!!) }.getOrNull() } }
+    suspend fun getAll(u: String, forBackup: Boolean = false): List<RecurringTemplate> {
+        owned(u)
+        val snap = templates(u).get(Source.SERVER).await()
+        owned(u)
+        check(!forBackup || !snap.metadata.hasPendingWrites()) { "RECURRING_EXPORT_PENDING_WRITES" }
+        return snap.documents.mapNotNull { doc ->
+            val template = runCatching { RecurringTemplate.from(doc.id, doc.data.orEmpty()) }.getOrNull()
+            check(!forBackup || template != null) { "RECURRING_EXPORT_UNSUPPORTED: ${doc.id}" }
+            template
+        }
+    }
     suspend fun save(u: String, template: RecurringTemplate, expectedAt: Long?, now: Long = System.currentTimeMillis()) {
         owned(u); require(template.valid()) { "INVALID_RECURRING_TEMPLATE" }
         val target=templates(u).document(template.id); target.get(Source.SERVER).await()
@@ -225,10 +235,11 @@ class RecurringRepository @Inject constructor(private val client: FirestoreClien
     }
     /** Occurrences quarantined by the most recent reconcile pass (web parity). */
     fun getRecurringIssues(u: String): List<RecurringIssue> = lastIssuesByOwner[u] ?: emptyList()
-    suspend fun getReceipts(u: String): List<OccurrenceReceipt> {
+    suspend fun getReceipts(u: String, forBackup: Boolean = false): List<OccurrenceReceipt> {
         owned(u)
         val snap = db.collection("users").document(u).collection(FirestorePaths.OCCURRENCES_COLLECTION).get(Source.SERVER).await()
         owned(u)
+        check(!forBackup || !snap.metadata.hasPendingWrites()) { "RECURRING_EXPORT_PENDING_WRITES" }
         return snap.documents.map { d ->
             OccurrenceReceipt(
                 id = d.id,

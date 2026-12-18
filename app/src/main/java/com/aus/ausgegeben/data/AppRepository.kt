@@ -775,12 +775,17 @@ class AppRepository @Inject constructor(
         val all = mutableListOf<Expense>()
         var last: DocumentSnapshot? = null
         while (true) {
-            var query = expCol(u).orderBy("dateMillis", Query.Direction.DESCENDING)
+            var query = expCol(u).orderBy(FieldPath.documentId())
             if (last != null) query = query.startAfter(last)
             val snap = query.limit(pageSize).get(Source.SERVER).await()
             check(uid() == u) { "AUTH_ACCOUNT_CHANGED" }
+            check(!snap.metadata.hasPendingWrites()) { "EXPENSE_EXPORT_PENDING_WRITES" }
             if (snap.isEmpty) break
-            snap.documents.mapNotNullTo(all) { doc -> expenseFromDoc(doc)?.takeIf { !it.deleted } }
+            for (doc in snap.documents) {
+                if (doc.get("deleted") == true) continue
+                val expense = expenseFromDoc(doc) ?: error("EXPENSE_EXPORT_UNSUPPORTED: ${doc.id}")
+                all.add(expense)
+            }
             if (snap.size() < pageSize) break
             last = snap.documents.last()
         }
@@ -790,16 +795,27 @@ class AppRepository @Inject constructor(
     /** Categories for a backup, read from the server rather than the listener's first emission. */
     suspend fun getCategoriesForBackup(u: String): List<Category> {
         check(uid() == u) { "AUTH_ACCOUNT_CHANGED" }
-        val snap = catCol(u).orderBy("sortOrder").get(Source.SERVER).await()
+        val snap = catCol(u).get(Source.SERVER).await()
         check(uid() == u) { "AUTH_ACCOUNT_CHANGED" }
-        return snap.documents.mapNotNull { categoryFromDoc(it) }
+        check(!snap.metadata.hasPendingWrites()) { "CATEGORY_EXPORT_PENDING_WRITES" }
+        return snap.documents.map { categoryFromDoc(it) ?: error("CATEGORY_EXPORT_UNSUPPORTED: ${it.id}") }
+    }
+
+    suspend fun getExpensesForCsv(u: String): Pair<List<Expense>, Boolean> {
+        check(uid() == u) { "AUTH_ACCOUNT_CHANGED" }
+        val snap = expCol(u).orderBy("dateMillis", Query.Direction.DESCENDING)
+            .limit(ALL_EXPENSES_CAP + 1).get(Source.SERVER).await()
+        check(uid() == u) { "AUTH_ACCOUNT_CHANGED" }
+        check(!snap.metadata.hasPendingWrites()) { "EXPENSE_EXPORT_PENDING_WRITES" }
+        val rows = snap.documents.take(ALL_EXPENSES_CAP.toInt()).mapNotNull { expenseFromDoc(it)?.takeUnless(Expense::deleted) }
+        return rows to (snap.size() > ALL_EXPENSES_CAP.toInt())
     }
 
     suspend fun getRecurringBackupSection(u: String): RecurringBackupSection {
         check(uid() == u) { "AUTH_ACCOUNT_CHANGED" }
         return RecurringBackupSection(
-            templates = recurringRepository.getAll(u),
-            receipts = recurringRepository.getReceipts(u),
+            templates = recurringRepository.getAll(u, forBackup = true),
+            receipts = recurringRepository.getReceipts(u, forBackup = true),
         )
     }
 
@@ -813,10 +829,11 @@ class AppRepository @Inject constructor(
         d.id, d.getDouble("monthlyLimit") ?: 0.0,
         (d.getLong("warningThresholdPercent") ?: 80).toInt(), d.getLong("updatedAt") ?: 0,
     )
-    suspend fun getCategoryBudgets(u: String): List<com.aus.ausgegeben.data.entity.CategoryBudget> {
+    suspend fun getCategoryBudgets(u: String, forBackup: Boolean = false): List<com.aus.ausgegeben.data.entity.CategoryBudget> {
         check(uid() == u) { "AUTH_ACCOUNT_CHANGED" }
         val snapshot = budgetCol(u).get(Source.SERVER).await()
         check(uid() == u) { "AUTH_ACCOUNT_CHANGED" }
+        check(!forBackup || !snapshot.metadata.hasPendingWrites()) { "BUDGET_EXPORT_PENDING_WRITES" }
         return snapshot.documents.map(::budgetFromDoc)
     }
     override val categoryBudgets: Flow<BudgetSnapshot> = perUserFlow(BudgetSnapshot()) { u ->

@@ -7,7 +7,7 @@ import { toSyncedPreferences } from '@/services/preferencesSync';
 import { expenseRepository } from '@/repositories/expenseRepository';
 import { categoryBudgetRepository } from '@/services/categoryBudgets';
 import { recurringRepository } from '@/services/recurringRepository';
-import { createBackup, type AusgegebenBackup, type BackupSummary } from '@/services/backupFormat';
+import { createBackup, validateBackup, type AusgegebenBackup, type BackupSummary } from '@/services/backupFormat';
 import { readAndValidateBackupFile, restoreBackup } from '@/services/backupRestore';
 import {
   executeReplace,
@@ -97,9 +97,9 @@ export function useSettingsBackup() {
     try {
       const expenses = await expenseRepository.getAllExpensesForBackup();
       const categories = await expenseRepository.getAllCategoriesFromServer();
-      const categoryBudgets = await categoryBudgetRepository.getAll(exportUid);
-      const recurringTemplates = await recurringRepository.getAll(exportUid);
-      const recurringReceipts = await recurringRepository.getAllReceipts(exportUid);
+      const categoryBudgets = await categoryBudgetRepository.getAll(exportUid, true);
+      const recurringTemplates = await recurringRepository.getAll(exportUid, true);
+      const recurringReceipts = await recurringRepository.getAllReceipts(exportUid, true);
       if (useAuthStore.getState().user?.uid !== exportUid) throw new Error('AUTH_ACCOUNT_CHANGED');
       const backup = createBackup({
         categoryBudgets,
@@ -118,6 +118,7 @@ export function useSettingsBackup() {
         expenses,
         appVersion: packageJson.version,
       });
+      if (!validateBackup(backup).valid) throw new Error('BACKUP_EXPORT_UNSUPPORTED_DATA');
       downloadBackup(backup, false);
     } catch {
       useToastStore.getState().show(t('settingsExportFailed'));

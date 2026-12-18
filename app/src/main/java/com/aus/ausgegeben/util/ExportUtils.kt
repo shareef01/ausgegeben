@@ -34,18 +34,15 @@ object ExportUtils {
     ): Result {
         return withContext(Dispatchers.IO) {
             try {
-                val expenses = withTimeoutOrNull(EXPORT_TIMEOUT_MS) {
-                    repository.allExpenses.first()
+                val owner = repository.currentRecordAccountId ?: return@withContext Result(success = false)
+                val (expenses, truncated) = withTimeoutOrNull(EXPORT_TIMEOUT_MS) {
+                    repository.getExpensesForCsv(owner)
                 } ?: return@withContext Result(success = false)
-                // Read after collecting, so the listener has already reported whether it
-                // hit the cap. expenses.size can't tell a complete cap-sized result apart
-                // from a truncated one.
-                val truncated = repository.dataTruncated.value
                 if (truncated && !allowTruncated) {
                     return@withContext Result(success = false, truncated = true, needsConfirm = true)
                 }
                 val categories = withTimeoutOrNull(EXPORT_TIMEOUT_MS) {
-                    repository.allCategories.first()
+                    repository.getCategoriesForBackup(owner)
                 } ?: return@withContext Result(success = false)
                 val categoryById = categories.associateBy { it.id }
                 val dateFormat = SimpleDateFormat("yyyy-MM-dd,HH:mm", Locale.US)
@@ -67,6 +64,7 @@ object ExportUtils {
                     ).joinToString(",") { csvEscape(it) }
                 }
 
+                check(repository.currentRecordAccountId == owner) { "AUTH_ACCOUNT_CHANGED" }
                 val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
                 // Drop anything a previous export left behind before writing. The file
                 // name is fixed and nothing ever deleted it, so a full copy of the user's
@@ -94,6 +92,7 @@ object ExportUtils {
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 withContext(Dispatchers.Main) {
+                    check(repository.currentRecordAccountId == owner) { "AUTH_ACCOUNT_CHANGED" }
                     context.startActivity(
                         Intent.createChooser(intent, context.getString(R.string.settings_export_csv))
                     )
@@ -148,9 +147,10 @@ object ExportUtils {
                     categories = categories,
                     expenses = expenses,
                     appVersion = com.aus.ausgegeben.BuildConfig.VERSION_NAME,
-                    categoryBudgets = repository.getCategoryBudgets(backupUid),
+                    categoryBudgets = repository.getCategoryBudgets(backupUid, forBackup = true),
                     recurring = repository.getRecurringBackupSection(backupUid),
                 )
+                check(BackupFormat.validateBackupJson(json).valid) { "BACKUP_EXPORT_UNSUPPORTED_DATA" }
 
                 check(repository.currentRecordAccountId == backupUid) { "AUTH_ACCOUNT_CHANGED" }
                 val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
