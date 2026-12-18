@@ -441,45 +441,48 @@ function savePage(session: HistorySession, upserts: Expense[], deletes: string[]
 
 function sortsAfter(id: string, boundary: string): boolean {
   // Firestore compares IDs by UTF-8 bytes, equivalent to Unicode scalar order.
-  const left = Array.from(id);
-  const right = Array.from(boundary);
-  for (let i = 0; i < Math.min(left.length, right.length); i++) {
-    if (left[i] !== right[i]) return left[i].codePointAt(0)! > right[i].codePointAt(0)!;
+  for (let index = 0; index < Math.min(id.length, boundary.length);) {
+    const left = id.codePointAt(index)!;
+    const right = boundary.codePointAt(index)!;
+    if (left !== right) return left > right;
+    index += left > 0xffff ? 2 : 1;
   }
-  return left.length > right.length;
+  return id.length > boundary.length;
 }
 
-function applyLegacyPrefix(session: HistorySession, snap: QuerySnapshot<DocumentData>): void {
-  if (snap.metadata.fromCache) return;
+function applyLegacyPrefix(
+  session: HistorySession,
+  snap: QuerySnapshot<DocumentData>,
+  deferred: Set<string>,
+): void {
+  if (snap.metadata.fromCache || snap.metadata.hasPendingWrites) return;
+
   const upserts: Expense[] = [];
-  const deletes: string[] = [];
-  let removed = false;
-  if (!snap.metadata.hasPendingWrites) {
-    const ids = new Set(snap.docs.map(row => row.id));
-    const boundary = snap.size > ALL_TIME_VERIFICATION_LIMIT ? snap.docs[snap.size - 1].id : null;
-    const previous = boundary ? session.legacyPrefixIds ?? session.rows.keys() : session.rows.keys();
-    for (const id of previous) {
-      // A new earlier ID can push a valid expense out of the bounded target.
-      if (!ids.has(id) && (!boundary || !sortsAfter(id, boundary))) {
-        removed = session.rows.delete(id) || removed;
-      }
-    }
-    session.legacyPrefixIds = ids;
+  const deletes = new Set<string>();
+  const ids = new Set(snap.docs.map(row => row.id));
+  const boundary = snap.docs[snap.size - 1].id;
+  for (const id of session.legacyPrefixIds ?? session.rows.keys()) {
+    // IDs beyond the last observed document can simply have been evicted.
+    if (!ids.has(id) && !sortsAfter(id, boundary)) deletes.add(id);
   }
-  for (const change of snap.docChanges({ includeMetadataChanges: true })) {
-    if (change.type === 'removed' || change.doc.metadata.hasPendingWrites) continue;
-    const { id } = change.doc;
-    const data = change.doc.data();
+  session.legacyPrefixIds = ids;
+  for (const entry of snap.docs) {
+    if (!deferred.has(entry.id)) continue;
+    const data = entry.data();
     if (data.deleted === true) {
-      if (session.rows.delete(id)) deletes.push(id);
+      deletes.add(entry.id);
     } else {
-      const expense = { ...(data as Expense), id };
-      session.rows.set(id, expense);
+      const expense = { ...(data as Expense), id: entry.id };
+      session.rows.set(entry.id, expense);
       upserts.push(expense);
     }
   }
-  if (upserts.length || deletes.length) void savePage(session, upserts, deletes);
-  if (upserts.length || deletes.length || removed) emit(session);
+  deferred.clear();
+  for (const id of deletes) session.rows.delete(id);
+  if (upserts.length || deletes.size) {
+    void savePage(session, upserts, [...deletes]);
+    emit(session);
+  }
 }
 
 function attachDeltaListeners(session: HistorySession): void {
@@ -494,11 +497,25 @@ function attachDeltaListeners(session: HistorySession): void {
     let persistedSnapshot = false;
     let snapshotGeneration = 0;
     let lastConfirmedSize = 0;
+    const deferredPrefixChanges = new Set<string>();
     session.unsubPrefix = onSnapshot(ledgerQuery, { includeMetadataChanges: true }, async snap => {
       if (!current()) return;
       const snapshot = ++snapshotGeneration;
+      const exhaustive = snap.size <= ALL_TIME_VERIFICATION_LIMIT;
+      if (session.overVerificationLimit) {
+        for (const change of snap.docChanges({ includeMetadataChanges: true })) {
+          deferredPrefixChanges.add(change.doc.id);
+        }
+      }
+      const removesFromPrefix = !exhaustive && session.overVerificationLimit && (() => {
+        if (snap.docChanges().some(change => change.type === 'removed')) return true;
+        const observed = session.legacyPrefixIds;
+        if (!observed || !deferredPrefixChanges.size) return false;
+        const ids = new Set(snap.docs.map(row => row.id));
+        return [...deferredPrefixChanges].some(id => observed.has(id) && !ids.has(id));
+      })();
       if (!snap.metadata.fromCache && !snap.metadata.hasPendingWrites
-        && snap.size <= ALL_TIME_VERIFICATION_LIMIT) {
+        && (exhaustive || removesFromPrefix)) {
         if (session.verified && snap.size < lastConfirmedSize) {
           session.verified = false;
           session.receivedSnapshot = false;
@@ -516,7 +533,7 @@ function attachDeltaListeners(session: HistorySession): void {
       }
       if (session.overVerificationLimit) {
         if (snap.metadata.fromCache || snap.metadata.hasPendingWrites || snap.size > ALL_TIME_VERIFICATION_LIMIT) {
-          applyLegacyPrefix(session, snap);
+          applyLegacyPrefix(session, snap, deferredPrefixChanges);
           return;
         }
         // This is a new exhaustive result. Old page promises and queued
@@ -612,46 +629,80 @@ function attachDeltaListeners(session: HistorySession): void {
       where('updatedAt', '>=', session.meta.watermarkUpdatedAt),
       orderBy('updatedAt', 'asc'),
     );
+    const previousDeltaIds = new Set<string>();
+    const pendingRemovals = new Set<string>();
+    let deltaSnapshot = 0;
     session.unsubDelta = onSnapshot(
       deltaQuery,
       { includeMetadataChanges: true },
       snap => {
         if (!current() || !session.overVerificationLimit) return;
+        const sequence = ++deltaSnapshot;
         session.deltaFromCache = snap.metadata.fromCache;
         session.receivedSnapshot = true;
         session.hasPendingWrites = snap.metadata.hasPendingWrites;
         session.hasError = false;
-        const upserts: Expense[] = [];
-        const deletes: string[] = [];
-        let maxUpdated = session.meta.watermarkUpdatedAt;
-        for (const change of snap.docChanges()) {
-          if (change.type === 'removed') {
-            if (session.rows.delete(change.doc.id)) deletes.push(change.doc.id);
-          }
+        session.pendingRows.clear();
+        for (const entry of snap.docs) {
+          if (!entry.metadata.hasPendingWrites) continue;
+          const data = entry.data();
+          session.pendingRows.set(entry.id, data.deleted === true ? null
+            : { ...(data as Expense), id: entry.id, hasPendingWrites: true });
         }
-        for (const d of snap.docs) {
-          const data = d.data();
-          const updatedAt = typeof data.updatedAt === 'number' ? data.updatedAt : 0;
-          if (!d.metadata.hasPendingWrites && updatedAt > maxUpdated) {
-            maxUpdated = updatedAt;
+        if (!snap.metadata.fromCache && !snap.metadata.hasPendingWrites) {
+          const upserts: Expense[] = [];
+          const deletes: string[] = [];
+          let maxUpdated = session.meta.watermarkUpdatedAt;
+          const ids = new Set(snap.docs.map(entry => entry.id));
+          for (const id of previousDeltaIds) {
+            if (!ids.has(id)) pendingRemovals.add(id);
           }
-          if (data.deleted === true) {
-            if (session.rows.delete(d.id)) deletes.push(d.id);
-          } else {
-            const expense: Expense = {
-              ...(data as Expense),
-              id: d.id,
-              ...(d.metadata.hasPendingWrites ? { hasPendingWrites: true } : {}),
-            };
-            session.rows.set(d.id, expense);
-            if (!d.metadata.hasPendingWrites) upserts.push(expense);
+          previousDeltaIds.clear();
+          for (const entry of snap.docs) {
+            pendingRemovals.delete(entry.id);
+            previousDeltaIds.add(entry.id);
+            const data = entry.data();
+            if (typeof data.updatedAt === 'number') maxUpdated = Math.max(maxUpdated, data.updatedAt);
+            if (data.deleted === true) {
+              session.rows.delete(entry.id);
+              deletes.push(entry.id);
+            } else {
+              const expense = { ...(data as Expense), id: entry.id };
+              session.rows.set(entry.id, expense);
+              upserts.push(expense);
+            }
           }
-        }
-        if (maxUpdated > session.meta.watermarkUpdatedAt) {
-          session.meta = { ...session.meta, watermarkUpdatedAt: maxUpdated };
-        }
-        if (!snap.metadata.fromCache && !snap.metadata.hasPendingWrites && (upserts.length || deletes.length)) {
-          void savePage(session, upserts, deletes);
+          if (maxUpdated > session.meta.watermarkUpdatedAt) {
+            session.meta = { ...session.meta, watermarkUpdatedAt: maxUpdated };
+          }
+          if (upserts.length || deletes.length) void savePage(session, upserts, deletes);
+
+          // A delta target can lose a document because its revision moved below
+          // the query floor. Only an acknowledged point read proves hard deletion.
+          for (const id of pendingRemovals) {
+            if (!session.rows.has(id)) {
+              pendingRemovals.delete(id);
+              continue;
+            }
+            void waitForPendingWrites(session.db).then(() => {
+              if (sequence !== deltaSnapshot || !current() || !session.overVerificationLimit) return;
+              return getDocFromServer(doc(expCol, id)).then(result => {
+                if (sequence !== deltaSnapshot || !current() || !session.overVerificationLimit
+                  || result.metadata.hasPendingWrites) return;
+                pendingRemovals.delete(id);
+                const data = result.data();
+                if (!data || data.deleted === true) {
+                  session.rows.delete(id);
+                  void savePage(session, [], [id]);
+                } else {
+                  const expense = { ...(data as Expense), id };
+                  session.rows.set(id, expense);
+                  void savePage(session, [expense], []);
+                }
+                emit(session);
+              });
+            }).catch(() => { /* Keep the last confirmed row for a later snapshot. */ });
+          }
         }
         emit(session);
       },
@@ -670,13 +721,14 @@ function attachDeltaListeners(session: HistorySession): void {
       deletedQuery,
       { includeMetadataChanges: true },
       snap => {
-        if (!current() || !session.overVerificationLimit) return;
+        if (!current() || !session.overVerificationLimit
+          || snap.metadata.fromCache || snap.metadata.hasPendingWrites) return;
         const removed: string[] = [];
-        for (const d of snap.docs) {
-          if (session.rows.delete(d.id)) removed.push(d.id);
+        for (const entry of snap.docs) {
+          if (session.rows.delete(entry.id)) removed.push(entry.id);
         }
         if (removed.length > 0) {
-          if (!snap.metadata.fromCache && !snap.metadata.hasPendingWrites) void savePage(session, [], removed);
+          void savePage(session, [], removed);
           emit(session);
         }
       },
