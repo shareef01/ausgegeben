@@ -1183,6 +1183,43 @@ class FirestoreEmulatorRecoveryTest {
     }
 
     @Test
+    fun rel17_unsupportedHistoricalExpenseStopsBeforeOverwrite() = runRecoveryTest {
+        val id = "historical-expense"
+        val fields = JSONObject()
+            .put("amount", JSONObject().put("integerValue", "0"))
+            .put("dateMillis", JSONObject().put("integerValue", "1700000000000"))
+            .put("categoryId", JSONObject().put("stringValue", categoryId))
+            .put("note", JSONObject().put("stringValue", "Synthetic historical entry"))
+            .put("transactionType", JSONObject().put("stringValue", "expense"))
+        httpOkOrThrow("PATCH", expenseUrl(id), JSONObject().put("fields", fields).toString(),
+            mapOf("Authorization" to "Bearer owner"))
+        val before = expenseRef(id).get(Source.SERVER).await().data
+        val failure = repository.executeReplace(backupOf(backupExpense(id, "Replacement")), uid)
+        assertTrue(failure.exceptionOrNull()?.message.orEmpty().startsWith("SNAPSHOT_UNSUPPORTED_EXPENSE: $id"))
+        assertEquals(ReplacePlanner.RestorePhase.ROLLED_BACK, repository.getRestoreOperation(uid)?.phase)
+        assertEquals(before, expenseRef(id).get(Source.SERVER).await().data)
+    }
+
+    @Test
+    fun rel18_verificationRejectsWrongAmountBeforeCompletion() = runRecoveryTest {
+        val id = "verification-expense"
+        val failure = repository.executeReplace(backupOf(backupExpense(id, "Intended")), uid,
+            ReplacePlanner.ReplaceFaultHooks(beforeIo = { _, step ->
+                if (step == "verify-replace") {
+                    val fields = JSONObject().put("amount", JSONObject().put("integerValue", "999"))
+                    httpOkOrThrow("PATCH", expenseUrl(id) + "?updateMask.fieldPaths=amount",
+                        JSONObject().put("fields", fields).toString(), mapOf("Authorization" to "Bearer owner"))
+                }
+            }))
+        assertTrue(failure.exceptionOrNull()?.message.orEmpty().startsWith("REPLACE_VERIFICATION_FAILED"))
+        val operation = checkNotNull(repository.getRestoreOperation(uid))
+        assertEquals(ReplacePlanner.RestorePhase.FAILED_RECOVERABLE, operation.phase)
+        assertEquals(ReplacePlanner.RestorePhase.VERIFYING, operation.failedFromPhase)
+        assertTrue(repository.rollbackReplace(operation, uid).isSuccess)
+        assertFalse(expenseRef(id).get(Source.SERVER).await().exists())
+    }
+
+    @Test
     fun rel13_captureAndMergeResumeWithServerCursors() = runRecoveryTest {
         val replace = backupOf(backupExpense("replacement", "Replacement"))
         val originalIds = (0..300).map { "original-$it" }

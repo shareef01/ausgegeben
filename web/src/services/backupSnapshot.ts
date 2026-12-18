@@ -13,6 +13,7 @@ import {
   getDoc,
   getDocFromServer,
   getDocsFromServer,
+  getCountFromServer,
   limit,
   query,
   runTransaction,
@@ -27,9 +28,10 @@ import * as safety from '@/services/safetySnapshot';
 import { readSnapshotV2, snapshotFormatVersion } from '@/services/safetySnapshotV2';
 import { EXPENSES_COLLECTION, OCCURRENCES_COLLECTION, META_COLLECTION, RESTORE_OPERATION_DOC, RESTORE_SNAPSHOT_COLLECTION } from '@/repositories/firestorePaths';
 import type { Category, Expense, SyncedPreferences } from '@/models/types';
-import type { CategoryBudget } from '@/services/categoryBudgets';
-import type { RecurringTemplate } from '@/services/recurrence';
-import type { OccurrenceReceipt } from '@/services/recurringBackupSection';
+import { validCategoryBudget, type CategoryBudget } from '@/services/categoryBudgets';
+import { validTemplate, type RecurringTemplate } from '@/services/recurrence';
+import { assertReceiptIdentities, type OccurrenceReceipt } from '@/services/recurringBackupSection';
+import { storedExpenseRevision } from '@/services/restoreExpenseBatch';
 import { MAX_SNAPSHOT_CHUNKS, SNAPSHOT_CHUNK_SIZE, SNAPSHOT_CLEANUP_PAGE_SIZE } from '@/services/restoreLimits';
 import { checkSnapshotPayload, packSnapshotChunks } from '@/services/snapshotChunks';
 import { RECOVERY_LEASE_DURATION_MS, restoreFenceUpdatePayload, type CaptureCheckpoint, type RestoreFence } from '@/services/restoreOperation';
@@ -47,23 +49,56 @@ function expenseSnapshotRow(e: Expense, now: number): Record<string, unknown> {
   };
 }
 
-function expenseFromLedger(id: string, data: Record<string, unknown>): Expense {
-  return {
-    id, amount: Number(data.amount) || 0, dateMillis: Number(data.dateMillis) || 0,
-    categoryId: String(data.categoryId || ''), note: String(data.note || ''),
-    transactionType: (data.transactionType as Expense['transactionType']) || 'expense',
-    updatedAt: Number(data.updatedAt) || undefined,
-    idempotencyKey: data.idempotencyKey ? String(data.idempotencyKey) : undefined,
-    deleted: data.deleted === true ? true : undefined,
-    cloudId: data.cloudId ? String(data.cloudId) : undefined,
-    categoryCloudId: data.categoryCloudId as Expense['categoryCloudId'],
-    receiptImagePath: data.receiptImagePath != null ? String(data.receiptImagePath) : undefined,
-  };
+const expenseFields = new Set([
+  'id', 'amount', 'dateMillis', 'categoryId', 'note', 'transactionType', 'updatedAt',
+  'deleted', 'idempotencyKey', 'cloudId', 'categoryCloudId', 'receiptImagePath', 'deleteFence', 'writeFence',
+]);
+
+function captureExpense(id: string, data: Record<string, unknown>, now: number, categories: Map<string, Category>) {
+  const reject = (field: string): never => { throw new Error(`SNAPSHOT_UNSUPPORTED_EXPENSE: ${id} (${field})`); };
+  for (const field of Object.keys(data)) if (!expenseFields.has(field)) reject(field);
+  const { amount, dateMillis, categoryId, note, transactionType, deleted } = data;
+  if (typeof amount !== 'number' || amount <= 0 || amount >= 1e9 || Math.round(amount * 100) / 100 !== amount) reject('amount');
+  if (typeof dateMillis !== 'number' || !Number.isInteger(dateMillis) || dateMillis < 946684800000 || dateMillis >= 4102444800000) reject('dateMillis');
+  if (typeof categoryId !== 'string' || !categoryId.trim() || categoryId.length >= 64) return reject('categoryId');
+  if (typeof note !== 'string' || note.length > 2000) reject('note');
+  if (transactionType !== 'expense' && transactionType !== 'income' && transactionType !== 'transfer') reject('transactionType');
+  const category = categories.get(categoryId);
+  if (!category || category.deletionState || category.migrationState ||
+    (categoryId !== '0' && category.transactionType !== transactionType)) reject('category reference');
+  if (deleted !== undefined && typeof deleted !== 'boolean') reject('deleted');
+  for (const [field, max] of [['idempotencyKey', 127], ['cloudId', 127], ['receiptImagePath', 511]] as const) {
+    const value = data[field];
+    if (value === undefined || (field === 'receiptImagePath' && value === null)) continue;
+    if (typeof value !== 'string' || value.length > max) reject(field);
+  }
+  const legacyCategory = data.categoryCloudId;
+  if (legacyCategory != null && !(typeof legacyCategory === 'string' && legacyCategory.length < 128) &&
+    !(typeof legacyCategory === 'number' && Number.isFinite(legacyCategory))) reject('categoryCloudId');
+  const revision = storedExpenseRevision(data.updatedAt);
+  if (data.updatedAt !== undefined && (revision === null || revision < 1 || revision > now + 300_000)) reject('updatedAt');
+  const row: Record<string, unknown> = { ...data, id, updatedAt: revision === null ? now : Math.trunc(revision) };
+  delete row.deleteFence;
+  delete row.writeFence;
+  try {
+    safety.expenses({ expenses: [row] }, 'capture');
+  } catch (error) {
+    if (error instanceof safety.InvalidSnapshotError) return reject(error.path.split('.').at(-1) ?? 'payload');
+    throw error;
+  }
+  return row;
 }
 
-function canSnapshotExpense(row: Expense): boolean {
-  return row.amount > 0 && row.amount < 1_000_000_000 && row.dateMillis >= 946684800000 &&
-    row.dateMillis < 4102444800000 && row.categoryId.trim().length > 0 && row.categoryId.length < 64;
+export async function assertSnapshotSourceCounts(
+  uid: string,
+  expected: { totalExpenses: number; totalReceipts?: number },
+) {
+  const db = getFirebaseFirestore()!;
+  const expenses = await getCountFromServer(collection(db, 'users', uid, EXPENSES_COLLECTION));
+  if (expenses.data().count !== expected.totalExpenses) throw new Error('SNAPSHOT_SOURCE_COUNT_MISMATCH: expenses');
+  if (expected.totalReceipts === undefined) return;
+  const receipts = await getCountFromServer(collection(db, 'users', uid, OCCURRENCES_COLLECTION));
+  if (receipts.data().count !== expected.totalReceipts) throw new Error('SNAPSHOT_SOURCE_COUNT_MISMATCH: recurring receipts');
 }
 
 export async function readCaptureBaseline(userId: string, operationId: string) {
@@ -90,6 +125,7 @@ export async function captureSafetySnapshot(
   const meta = doc(chunks, 'meta');
   const base = { operationId: operation.operationId, ownerUid: uid, createdAt: operation.createdAt };
   const empty = { chunkCount: 0, receiptChunkCount: 0, totalExpenses: 0, totalReceipts: 0, totalCategories: categories.length };
+  const categoriesById = new Map(categories.map(row => [row.id, row]));
   const commit = async (checkpoint: CaptureCheckpoint | undefined, write: (tx: Transaction) => void, seal?: SnapshotMeta) => {
     const authority = fence();
     await runTransaction(db, async tx => {
@@ -120,6 +156,35 @@ export async function captureSafetySnapshot(
       })),
     };
     checkSnapshotPayload(payload);
+    for (const budget of budgets) {
+      const category = categoriesById.get(budget.categoryId);
+      if (Object.keys(budget).length !== 4 || !validCategoryBudget(budget) ||
+        Math.round(budget.monthlyLimit * 100) / 100 !== budget.monthlyLimit ||
+        category?.transactionType !== 'expense' || category.migrationState) {
+        throw new Error(`SNAPSHOT_UNSUPPORTED_BUDGET: ${budget.categoryId}`);
+      }
+    }
+    for (const template of templates) {
+      const category = categoriesById.get(template.categoryId);
+      if (Object.keys(template).length !== 15 || !validTemplate(template) ||
+        category?.transactionType !== template.transactionType || category.migrationState) {
+        throw new Error(`SNAPSHOT_UNSUPPORTED_TEMPLATE: ${template.id}`);
+      }
+    }
+    try {
+      safety.categories(payload);
+      safety.budgets(payload);
+      if (preferences) {
+        const parsed = safety.preferences(payload);
+        if (!parsed || Object.keys(preferences).some(key => !Object.hasOwn(parsed, key)) ||
+            (parsed.monthlyBudget != null && Math.round(parsed.monthlyBudget * 100) / 100 !== parsed.monthlyBudget)) {
+          throw new Error('Unsupported preference');
+        }
+      }
+    } catch (error) {
+      const field = error instanceof safety.InvalidSnapshotError ? error.path : 'preferences';
+      throw new Error(`SNAPSHOT_UNSUPPORTED_METADATA: ${field}`);
+    }
     await commit(cursor, tx => tx.set(meta, payload));
   }
   let tail: Record<string, unknown>[] = [];
@@ -143,13 +208,22 @@ export async function captureSafetySnapshot(
     await faults?.beforeCapturePage?.(cursor.stage, cursor.afterId);
     const page: QuerySnapshot<DocumentData> = await getDocsFromServer(query(source, orderBy(documentId()),
       ...(cursor.afterId ? [startAfter(cursor.afterId)] : []), limit(SNAPSHOT_CHUNK_SIZE)));
+    if (page.metadata.hasPendingWrites) throw new Error('SNAPSHOT_SOURCE_PENDING_WRITES');
     const rows = expense
-      ? page.docs.map(row => expenseFromLedger(row.id, row.data())).filter(canSnapshotExpense)
-        .map(row => expenseSnapshotRow(row, operation.createdAt))
+      ? page.docs.map(row => captureExpense(row.id, row.data(), operation.createdAt, categoriesById))
       : page.docs.map(row => {
-        const { templateId, scheduledDate, expenseId, createdAt } = row.data();
-        return { id: row.id, templateId, scheduledDate, expenseId, createdAt };
+        const data = row.data();
+        if (Object.keys(data).length !== 4) throw new Error(`SNAPSHOT_UNSUPPORTED_RECEIPT: ${row.id}`);
+        return { ...data, id: row.id };
       });
+    if (!expense) {
+      try {
+        const receipts = safety.receipts(rows, 'capture');
+        await assertReceiptIdentities(receipts);
+      } catch {
+        throw new Error(`SNAPSHOT_UNSUPPORTED_RECEIPT: after ${cursor.afterId ?? 'start of collection'}`);
+      }
+    }
     if (expense) {
       faults?.onExpenseRead?.(page.size);
       if (capturedIds) for (const row of page.docs) capturedIds.push(row.id);
@@ -202,6 +276,7 @@ export async function captureSafetySnapshot(
     chunkCount: cursor.expenseChunks, receiptChunkCount: cursor.receiptChunks,
     totalExpenses: cursor.expenseRows, totalReceipts: cursor.receiptRows, totalCategories: categories.length,
   };
+  if (operation.captureCheckpoint) await assertSnapshotSourceCounts(uid, result);
   await commit(undefined, tx => tx.update(meta, { ...result }), result);
   return result;
 }

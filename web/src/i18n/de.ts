@@ -441,6 +441,8 @@ export const de: Record<TranslationKey, string> = {
   settingsReplaceSuccess: 'Daten erfolgreich ersetzt',
   settingsReplaceFailed: 'Ersetzen der Daten fehlgeschlagen: {error}',
   settingsSnapshotTooLarge: 'die sicherungskopie ist zu groß. das ersetzen wurde vor jeder änderung deiner einträge gestoppt.',
+  settingsSnapshotUnsupported: 'Die vorhandenen Daten konnten nicht sicher kopiert werden. Bitte wende dich vor einem erneuten Versuch an den Support.',
+  settingsSnapshotIncomplete: 'Die Sicherungskopie ist unvollständig. Bitte lass den Wiederherstellungsvorgang vom Support prüfen, bevor du fortfährst.',
   settingsFirestoreAtCapacity: 'der cloud-speicher hat vorübergehend seine kapazitätsgrenze erreicht. warte und versuche es erneut.',
   settingsReplaceUnresolvedBanner: 'Eine vorherige Backup-Ersetzung wurde nicht abgeschlossen.',
   settingsReplaceQuotaWait: 'Das Ersetzen pausiert, weil das Cloud-Kontingent erschöpft ist. Setze es fort oder stelle die vorherigen Daten wieder her, sobald wieder Kontingent verfügbar ist.',

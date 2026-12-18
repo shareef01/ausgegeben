@@ -244,8 +244,11 @@ export function useSettingsBackup() {
       setPendingReplace(null);
       useToastStore.getState().show(t('settingsReplaceSuccess'));
     } catch (err: unknown) {
-      const msg = err instanceof Error && err.message === 'SNAPSHOT_TOO_LARGE'
+      const code = err instanceof Error ? err.message : '';
+      const msg = code === 'SNAPSHOT_TOO_LARGE'
         ? t('settingsSnapshotTooLarge')
+        : code.startsWith('SNAPSHOT_UNSUPPORTED_') ? t('settingsSnapshotUnsupported')
+        : code.startsWith('SNAPSHOT_SOURCE_COUNT_MISMATCH:') ? t('settingsSnapshotIncomplete')
         : isRestoreQuotaError(err) ? t('settingsFirestoreAtCapacity') : t('backupErrorGeneric');
       useToastStore.getState().show(t('settingsReplaceFailed', { error: msg }));
       setShowReplaceConfirm(false);
@@ -281,7 +284,9 @@ export function useSettingsBackup() {
       useToastStore.getState().show(t(canCancelSnapshotCapture(unresolvedOp)
         ? 'settingsReplaceCancelSuccess' : 'settingsReplaceRollbackSuccess'));
     } catch (err: unknown) {
-      const msg = isRestoreQuotaError(err) ? t('settingsFirestoreAtCapacity') : t('backupErrorGeneric');
+      const msg = err instanceof Error && err.message.startsWith('SNAPSHOT_SOURCE_COUNT_MISMATCH:')
+        ? t('settingsSnapshotIncomplete')
+        : isRestoreQuotaError(err) ? t('settingsFirestoreAtCapacity') : t('backupErrorGeneric');
       useToastStore.getState().show(t('settingsReplaceRollbackFailed', { error: msg }));
       void getRestoreOperation(user.uid).then(op => setUnresolvedOp(op?.dismissed ? null : op));
     } finally {

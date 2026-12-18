@@ -164,6 +164,9 @@ export async function acquireRecoveryLease(
     if (isResume && claim.phase === 'ROLLING_BACK' && !existingOp?.snapshotMeta) {
       throw new Error('SNAPSHOT_NOT_FOUND');
     }
+    if (isResume && existingOp?.error?.startsWith('SNAPSHOT_SOURCE_COUNT_MISMATCH:')) {
+      throw new Error(existingOp.error);
+    }
     if (isResume && existingOp?.initiatorPlatform && existingOp.initiatorPlatform !== claim.platform) {
       throw new Error('RESTORE_ORIGIN_PLATFORM_REQUIRED');
     }

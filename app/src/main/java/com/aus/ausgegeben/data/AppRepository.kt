@@ -97,8 +97,6 @@ class AppRepository @Inject constructor(
             override fun expenseFromDoc(doc: DocumentSnapshot) = this@AppRepository.expenseFromDoc(doc)
             override fun legacyExpenseFields(m: Map<String, Any?>) = this@AppRepository.legacyExpenseFields(m)
             override fun roundAmount(amount: Double) = this@AppRepository.roundAmount(amount)
-            override suspend fun getCategoryBudgets(u: String) = this@AppRepository.getCategoryBudgets(u)
-            override suspend fun getRecurringTemplatesForCapture(u: String) = recurringRepository.getAll(u)
             override suspend fun applyBudgetCollection(
                 u: String,
                 budgets: List<com.aus.ausgegeben.data.entity.CategoryBudget>,

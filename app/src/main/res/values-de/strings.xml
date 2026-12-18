@@ -127,6 +127,8 @@
     <string name="settings_restore_failed">wiederherstellung nicht abgeschlossen. es wurde nichts entfernt, ein erneuter versuch ist sicher.</string>
     <string name="settings_replace_incomplete">Das Ersetzen wurde nicht abgeschlossen. In den Einstellungen findest du die Wiederherstellungsoptionen.</string>
     <string name="settings_snapshot_too_large">Die Sicherungskopie ist zu groß. Das Ersetzen wurde vor jeder Änderung deiner Einträge gestoppt.</string>
+    <string name="settings_snapshot_unsupported">Die vorhandenen Daten konnten nicht sicher kopiert werden. Bitte wende dich vor einem erneuten Versuch an den Support.</string>
+    <string name="settings_snapshot_incomplete">Die Sicherungskopie ist unvollständig. Bitte lass den Wiederherstellungsvorgang vom Support prüfen, bevor du fortfährst.</string>
     <string name="settings_firestore_at_capacity">Der Cloud-Speicher hat vorübergehend seine Kapazitätsgrenze erreicht. Warte und versuche es erneut.</string>
     <string name="settings_restore_category_busy">eine kategorie aus dieser sicherung wird gerade gelöscht oder geändert. bitte gleich noch einmal versuchen.</string>
     <string name="settings_replace_backup">aktuelle daten durch backup ersetzen</string>

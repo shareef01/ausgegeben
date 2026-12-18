@@ -626,7 +626,7 @@ service cloud.firestore {
           || request.resource.data.deleteFence == resource.data.get('deleteFence', null))
         && (request.resource.data.get('deleted', false) != true
           || resource.data.get('deleted', false) == true || restoreExpenseWriter(userId))
-        && validExpenseMutation()
+        && (validExpenseMutation() || restoreRollingBackFenced(userId))
         && monotonicallyIncreasingUpdatedAt()
         && exists(/databases/$(database)/documents/users/$(userId)/categories/$(request.resource.data.categoryId))
         && expenseCategoryAcceptsReferences(userId)

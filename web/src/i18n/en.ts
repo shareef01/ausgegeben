@@ -441,6 +441,8 @@ export const en = {
   settingsReplaceSuccess: 'Data replaced successfully',
   settingsReplaceFailed: 'Failed to replace data: {error}',
   settingsSnapshotTooLarge: 'the safety copy is too large. replacement stopped before changing your records.',
+  settingsSnapshotUnsupported: 'Existing data could not be copied safely. Ask support to review it before retrying.',
+  settingsSnapshotIncomplete: 'The safety copy is incomplete. Ask support to review the recovery operation before continuing.',
   settingsFirestoreAtCapacity: 'cloud storage is temporarily at capacity. wait before trying again.',
   settingsReplaceUnresolvedBanner: 'A previous backup replacement did not finish.',
   settingsReplaceQuotaWait: 'Replacement is paused because cloud quota was reached. Resume or roll back when quota is available.',

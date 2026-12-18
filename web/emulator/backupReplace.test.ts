@@ -210,6 +210,102 @@ describe('backupReplace on real Firestore emulator with rules enforced', () => {
     };
   }
 
+  it.each([
+    ['zero amount', { amount: 0 }],
+    ['numeric category zero', { categoryId: 0 }],
+    ['missing category', { categoryId: 'absent-category' }],
+    ['unexpected note type', { note: 12 }],
+    ['missing transaction type', {}],
+  ] as const)('rejects replace before overwriting an unsupported expense with %s', async (issue, overrides) => {
+    const backup = createTestBackup({ numExpenses: 1 });
+    const replacement = backup.expenses[0];
+    const category = backup.categories[0];
+    await setDoc(doc(enforcedFirestore(), 'users', TEST_UID, 'categories', category.id), { ...category, updatedAt: 1000 });
+    const { transactionType, ...fields } = replacement;
+    const original = {
+      ...fields, note: 'Synthetic historical entry', updatedAt: 1000,
+      ...(issue === 'missing transaction type' ? {} : { transactionType }), ...overrides,
+    };
+    const path = `users/${TEST_UID}/expenses/${replacement.id}`;
+    await rulesEnv().withSecurityRulesDisabled(async ctx => {
+      await ctx.firestore().doc(path).set(original);
+    });
+
+    await expect(executeReplace(backup, TEST_UID)).rejects.toThrow('SNAPSHOT_UNSUPPORTED_EXPENSE');
+    expect((await getDoc(doc(enforcedFirestore(), path))).data()).toEqual(original);
+    expect((await getRestoreOperation(TEST_UID))?.phase).toBe('ROLLED_BACK');
+  });
+
+  it('refuses to mutate or roll back against a sealed snapshot with a missing source row', async () => {
+    const backup = createTestBackup({ numExpenses: 1 });
+    await expect(executeReplace(backup, TEST_UID, { failAfterSnapshot: true }))
+      .rejects.toThrow('FAULT_INJECTED_AFTER_SNAPSHOT');
+    const original = { ...backup.expenses[0], note: 'Source row omitted from legacy capture' };
+    const path = `users/${TEST_UID}/expenses/${original.id}`;
+    await rulesEnv().withSecurityRulesDisabled(async ctx => { await ctx.firestore().doc(path).set(original); });
+    let operation = (await getRestoreOperation(TEST_UID))!;
+    await expect(resumeReplace(operation, backup, TEST_UID)).rejects.toThrow('SNAPSHOT_SOURCE_COUNT_MISMATCH');
+    operation = (await getRestoreOperation(TEST_UID))!;
+    await expect(rollbackReplace(operation, TEST_UID)).rejects.toThrow('SNAPSHOT_SOURCE_COUNT_MISMATCH');
+    expect(await getRestoreOperation(TEST_UID)).toEqual(operation);
+    expect((await getDoc(doc(enforcedFirestore(), path))).data()).toEqual(original);
+  });
+
+  it('refuses a changed file before taking a lease and resumes reordered equivalent input', async () => {
+    const backup = createTestBackup({ numExpenses: 12 });
+    await expect(executeReplace(backup, TEST_UID, { failDuringVerification: true }))
+      .rejects.toThrow('FAULT_INJECTED_DURING_VERIFICATION');
+    const operation = (await getRestoreOperation(TEST_UID))!;
+    const changed = { ...backup, expenses: backup.expenses.map((row, i) => i ? row : { ...row, note: 'Changed' }) };
+    await expect(resumeReplace(operation, changed, TEST_UID)).rejects.toThrow('FINGERPRINT_MISMATCH');
+    expect(await getRestoreOperation(TEST_UID)).toEqual(operation);
+    await expect(resumeReplace(operation, { ...backup, expenses: [...backup.expenses].reverse() }, TEST_UID))
+      .resolves.toMatchObject({ success: true, phase: 'COMPLETED' });
+  });
+
+  it('rolls back a same-ID expense with its original financial and legacy fields', async () => {
+    const db = enforcedFirestore();
+    const backup = createTestBackup({ numExpenses: 1 });
+    const category = backup.categories[0];
+    await setDoc(doc(db, 'users', TEST_UID, 'categories', category.id), { ...category, updatedAt: 1000 });
+    const original = {
+      ...backup.expenses[0], amount: 12.34, note: 'Original Überweisung 💶',
+      updatedAt: 1000, deleted: true, idempotencyKey: 'synthetic-request',
+      cloudId: 'legacy-id', categoryCloudId: 0, receiptImagePath: 'synthetic/receipt.jpg',
+    };
+    const ref = doc(db, 'users', TEST_UID, 'expenses', original.id);
+    await setDoc(ref, original);
+    await expect(executeReplace(backup, TEST_UID, { failDuringVerification: true }))
+      .rejects.toThrow('FAULT_INJECTED_DURING_VERIFICATION');
+    expect((await getDoc(ref)).data()).toMatchObject({ amount: backup.expenses[0].amount });
+    await rollbackReplace((await getRestoreOperation(TEST_UID))!, TEST_UID);
+    expect((await getDoc(ref)).data()).toEqual({ ...original, updatedAt: expect.any(Number) });
+  });
+
+  it.each(['amount', 'categoryId', 'note', 'dateMillis', 'transactionType', 'survivor', 'missing'] as const)(
+    'rejects incorrect %s at terminal verification and retains rollback',
+    async (fault) => {
+      const backup = createTestBackup({ numExpenses: 12 });
+      const field = { amount: 125.99, categoryId: 'other', note: 'Wrong', dateMillis: 1700000012000, transactionType: 'income' };
+      await expect(executeReplace(backup, TEST_UID, {
+        async beforeIo(_kind, step) {
+          if (step !== 'verify-replace') return;
+          await rulesEnv().withSecurityRulesDisabled(async ctx => {
+            const source = ctx.firestore().collection(`users/${TEST_UID}/expenses`);
+            if (fault === 'missing') await source.doc('exp-11').delete();
+            else if (fault === 'survivor') await source.doc('unexpected').set(backup.expenses[0]);
+            else await source.doc('exp-0').update({ [fault]: field[fault] });
+          });
+        },
+      })).rejects.toThrow('REPLACE_VERIFICATION_FAILED');
+      const operation = await getRestoreOperation(TEST_UID);
+      expect(operation).toMatchObject({ phase: 'FAILED_RECOVERABLE', failedFromPhase: 'VERIFYING' });
+      expect((await readSafetySnapshot(TEST_UID)).expenses).toEqual([]);
+      await rollbackReplace(operation!, TEST_UID);
+      expect((await getDocs(collection(enforcedFirestore(), 'users', TEST_UID, 'expenses'))).empty).toBe(true);
+    },
+  );
+
   it('pauses ordinary writes while capturing and lets the owner cancel an unsealed capture', async () => {
     const db = enforcedFirestore();
     const backup = createTestBackup();

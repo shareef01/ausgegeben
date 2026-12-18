@@ -21,10 +21,11 @@ export const categoryBudgetRepository = {
       () => { if (alive && useAuthStore.getState().user?.uid === uid) cb([], true, true); });
     return () => { alive = false; stop(); };
   },
-  async getAll(uid: string): Promise<CategoryBudget[]> {
+  async getAll(uid: string, requireSettled = false): Promise<CategoryBudget[]> {
     if (useAuthStore.getState().user?.uid !== uid) throw new Error('AUTH_ACCOUNT_CHANGED');
     const snapshot = await getDocsFromServer(collection(getFirebaseFirestore()!, 'users', uid, CATEGORY_BUDGETS_COLLECTION));
     if (useAuthStore.getState().user?.uid !== uid) throw new Error('AUTH_ACCOUNT_CHANGED');
+    if (requireSettled && snapshot.metadata.hasPendingWrites) throw new Error('BUDGET_EXPORT_PENDING_WRITES');
     return snapshot.docs.map(d => ({ ...d.data(), categoryId: d.id } as CategoryBudget));
   },
   async save(uid: string, budget: CategoryBudget | null, categoryId: string, expectedAt: number | null): Promise<void> {
