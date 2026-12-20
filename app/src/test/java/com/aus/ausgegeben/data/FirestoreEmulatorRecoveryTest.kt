@@ -17,6 +17,8 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.FirebaseFirestoreSettings
 import com.google.firebase.firestore.MemoryCacheSettings
 import com.google.firebase.firestore.Source
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
@@ -914,24 +916,30 @@ class FirestoreEmulatorRecoveryTest {
     @Test
     fun financialAllTimeSnapshotsDiscloseCacheUntilServerConfirmation() = runRecoveryTest {
         seedExpense("analytics-actual", "Synthetic history", System.currentTimeMillis())
-        val confirmed = withTimeout(15_000) {
-            repository.analyticsExpenses.first { !it.provisional && it.expenses.any { row -> row.id == "analytics-actual" } }
-        }
-        assertFalse(confirmed.truncated)
-        db.disableNetwork().await()
-        try {
-            val cached = withTimeout(15_000) {
-                repository.analyticsExpenses.first { it.expenses.any { row -> row.id == "analytics-actual" } }
+        coroutineScope {
+            val snapshots = MutableStateFlow<AnalyticsExpenseSnapshot?>(null)
+            // Keep the query active while offline. The test SDK uses a memory-only cache
+            // and may evict results after the last listener for a query has detached.
+            val listener = launch { repository.analyticsExpenses.collect { snapshots.value = it } }
+            suspend fun snapshot(provisional: Boolean): AnalyticsExpenseSnapshot = withTimeout(15_000) {
+                checkNotNull(snapshots.first { state ->
+                    state?.provisional == provisional && state.expenses.any { it.id == "analytics-actual" }
+                })
             }
-            assertTrue(cached.provisional)
-            assertEquals(confirmed.expenses, cached.expenses)
-        } finally {
-            db.enableNetwork().await()
+            try {
+                val confirmed = snapshot(provisional = false)
+                assertFalse(confirmed.truncated)
+                db.disableNetwork().await()
+                try {
+                    assertEquals(confirmed.expenses, snapshot(provisional = true).expenses)
+                } finally {
+                    db.enableNetwork().await()
+                }
+                assertEquals(confirmed.expenses, snapshot(provisional = false).expenses)
+            } finally {
+                listener.cancel()
+            }
         }
-        val reconnected = withTimeout(15_000) {
-            repository.analyticsExpenses.first { !it.provisional && it.expenses.any { row -> row.id == "analytics-actual" } }
-        }
-        assertEquals(confirmed.expenses, reconnected.expenses)
     }
 
     private fun expenseRef(id: String) =
