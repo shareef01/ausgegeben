@@ -151,6 +151,7 @@
     <string name="settings_replace_rollback_failed">Failed to restore previous data: %1$s</string>
     <string name="settings_replace_foreign_platform">A replacement was initiated on %1$s. Please use that device to resume or rollback.</string>
     <string name="data_truncated_notice">These totals and charts cover up to 5,000 recent transactions. Choose All Time in Record to see older transactions.</string>
+    <string name="insights_history_provisional">Cached or unsynced transactions may make these totals incomplete. Reconnect to confirm the results.</string>
     <string name="settings_support">Contact Support</string>
     <string name="settings_no_email_app">No email app found</string>
     <string name="settings_choose_theme">Choose theme</string>

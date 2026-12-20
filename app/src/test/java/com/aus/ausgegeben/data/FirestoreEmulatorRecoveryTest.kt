@@ -885,6 +885,55 @@ class FirestoreEmulatorRecoveryTest {
 
     // ---- REL: backup replace / restore recovery ----------------------------------
 
+    @Test
+    fun financialAggregateExcludesFutureDeletedAndNonExpenseRows() = runRecoveryTest {
+        val start = 1_767_222_000_000L
+        val cutoff = start + 14 * 86_400_000L
+        fun seed(id: String, date: Long, amount: Double, type: String = "expense", deleted: Boolean = false) {
+            val fields = JSONObject()
+                .put("amount", JSONObject().put("doubleValue", amount))
+                .put("dateMillis", JSONObject().put("integerValue", date.toString()))
+                .put("transactionType", JSONObject().put("stringValue", type))
+                .put("categoryId", JSONObject().put("stringValue", categoryId))
+                .put("note", JSONObject().put("stringValue", "Synthetic aggregate"))
+                .put("updatedAt", JSONObject().put("integerValue", start.toString()))
+            if (deleted) fields.put("deleted", JSONObject().put("booleanValue", true))
+            seedExpenseFields(id, fields)
+        }
+        seed("actual-a", start, 0.10)
+        seed("actual-b", cutoff - 1, 0.20)
+        seed("future", cutoff, 70.0)
+        seed("deleted", start, 80.0, deleted = true)
+        seed("income", start, 90.0, type = "income")
+        seed("transfer", start, 100.0, type = "transfer")
+        assertEquals(0.30, repository.sumMonthExpenses(start, cutoff), 0.0)
+        assertEquals(0.10, repository.sumMonthExpenses(start, cutoff, "actual-b"), 0.0)
+        assertEquals(0.30, repository.sumMonthExpenses(start, cutoff, "future"), 0.0)
+    }
+
+    @Test
+    fun financialAllTimeSnapshotsDiscloseCacheUntilServerConfirmation() = runRecoveryTest {
+        seedExpense("analytics-actual", "Synthetic history", System.currentTimeMillis())
+        val confirmed = withTimeout(15_000) {
+            repository.analyticsExpenses.first { !it.provisional && it.expenses.any { row -> row.id == "analytics-actual" } }
+        }
+        assertFalse(confirmed.truncated)
+        db.disableNetwork().await()
+        try {
+            val cached = withTimeout(15_000) {
+                repository.analyticsExpenses.first { it.expenses.any { row -> row.id == "analytics-actual" } }
+            }
+            assertTrue(cached.provisional)
+            assertEquals(confirmed.expenses, cached.expenses)
+        } finally {
+            db.enableNetwork().await()
+        }
+        val reconnected = withTimeout(15_000) {
+            repository.analyticsExpenses.first { !it.provisional && it.expenses.any { row -> row.id == "analytics-actual" } }
+        }
+        assertEquals(confirmed.expenses, reconnected.expenses)
+    }
+
     private fun expenseRef(id: String) =
         db.collection("users").document(uid).collection("expenses").document(id)
 

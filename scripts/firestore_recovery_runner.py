@@ -43,6 +43,8 @@ TESTS = (
     "rel17_unsupportedHistoricalExpenseStopsBeforeOverwrite",
     "rel18_verificationRejectsWrongAmountBeforeCompletion",
     "rel19_directRollbackRefusesIncompleteUntouchedSnapshot",
+    "financialAggregateExcludesFutureDeletedAndNonExpenseRows",
+    "financialAllTimeSnapshotsDiscloseCacheUntilServerConfirmation",
 )
 REPORT = f"TEST-{TEST_CLASS}.xml"
 

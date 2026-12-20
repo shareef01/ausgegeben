@@ -210,6 +210,14 @@ fun BillsScreen(
                         )
                     }
                 }
+                if (!uiState.isLoading && uiState.historyProvisional) {
+                    item(key = "provisional") {
+                        DataTruncatedBanner(
+                            modifier = Modifier.padding(horizontal = AppSpacing.md, vertical = AppSpacing.xs),
+                            message = stringResource(R.string.insights_history_provisional),
+                        )
+                    }
+                }
                 if (!uiState.isLoading && uiState.dataTruncated) {
                     item(key = "truncated") {
                         DataTruncatedBanner(

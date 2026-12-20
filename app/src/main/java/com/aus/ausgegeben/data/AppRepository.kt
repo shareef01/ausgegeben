@@ -1307,36 +1307,42 @@ class AppRepository @Inject constructor(
         }
     }
 
-    override val allExpenses: Flow<List<Expense>> = perUserFlow(emptyList()) { u ->
+    override val allExpenses: Flow<List<Expense>> get() = analyticsExpenses.map { it.expenses }
+
+    override val analyticsExpenses: Flow<AnalyticsExpenseSnapshot> = perUserFlow(AnalyticsExpenseSnapshot()) { u ->
         callbackFlow {
+            var latest = AnalyticsExpenseSnapshot()
+            val active = java.util.concurrent.atomic.AtomicBoolean(true)
             val sub = expCol(u)
                 .orderBy("dateMillis", Query.Direction.DESCENDING)
                 .limit(ALL_EXPENSES_CAP + 1)
-                .addSnapshotListener { snap, error ->
+                .addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snap, error ->
+                    if (!active.get() || authRepository.currentUserId != u) return@addSnapshotListener
                     if (error != null) {
                         Log.w(TAG, "expenses listener error", error)
                         markListenerFailed(ListenerSource.ALL_EXPENSES)
+                        latest = latest.copy(provisional = true)
+                        trySend(latest)
                     }
                     if (snap != null) {
                         markListenerHealthy(ListenerSource.ALL_EXPENSES)
                         val docs = snap.documents
                         val truncated = docs.size > ALL_EXPENSES_CAP.toInt()
-                        if (truncated) {
-                            Log.w(TAG, "allExpenses capped at $ALL_EXPENSES_CAP rows")
-                        }
                         markTruncation(ListenerSource.ALL_EXPENSES, truncated)
-                        val limited = if (truncated) docs.take(ALL_EXPENSES_CAP.toInt()) else docs
-                        // Soft-deleted rows consume cap slots by design: `deleted`
-                        // is absent on most rows, so no server-side inequality
-                        // filter can express this exclusion without colliding
-                        // with the dateMillis ordering. Web's getAllExpensesCapped
-                        // behaves identically.
-                        trySend(limited.mapNotNull { doc ->
-                            expenseFromDoc(doc)?.takeIf { !it.deleted }
-                        })
+                        // Soft-deleted rows consume cap slots because older live rows may lack
+                        // the deleted field. Filter them before emitting the limited results.
+                        latest = AnalyticsExpenseSnapshot(
+                            expenses = docs.take(ALL_EXPENSES_CAP.toInt()).mapNotNull { doc ->
+                                expenseFromDoc(doc)?.takeIf { !it.deleted }
+                            },
+                            truncated = truncated,
+                            provisional = snap.metadata.isFromCache || snap.metadata.hasPendingWrites(),
+                        )
+                        trySend(latest)
                     }
                 }
             awaitClose {
+                active.set(false)
                 sub.remove()
                 markListenerHealthy(ListenerSource.ALL_EXPENSES)
                 markTruncation(ListenerSource.ALL_EXPENSES, false)
