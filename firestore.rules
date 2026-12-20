@@ -626,7 +626,7 @@ service cloud.firestore {
           || request.resource.data.deleteFence == resource.data.get('deleteFence', null))
         && (request.resource.data.get('deleted', false) != true
           || resource.data.get('deleted', false) == true || restoreExpenseWriter(userId))
-        && (validExpenseMutation() || restoreRollingBackFenced(userId))
+        && (validExpenseMutation() || restoresOriginalExpenseKey(userId))
         && monotonicallyIncreasingUpdatedAt()
         && exists(/databases/$(database)/documents/users/$(userId)/categories/$(request.resource.data.categoryId))
         && expenseCategoryAcceptsReferences(userId)
@@ -639,6 +639,16 @@ service cloud.firestore {
         && get(opPath).data.phase == 'ROLLING_BACK'
         && liveRestoreWriter(get(opPath).data)
         && mutatedWithActiveRestoreFence(opPath, get(opPath).data);
+    }
+
+    function restoresOriginalExpenseKey(userId) {
+      let opPath = /databases/$(database)/documents/users/$(userId)/meta/restoreOperation;
+      let after = getAfter(opPath).data;
+      return restoreRollingBackFenced(userId)
+        && after.phase == 'ROLLING_BACK'
+        && after.get('progress', {}).get('step', '') == 'rollback_expenses'
+        && after.get('expenseCheckpoint', {}).get('direction', '') == 'rollback'
+        && after.get('expenseCheckpoint', {}).get('stage', '') in ['upsert', 'done'];
     }
 
     function preservesRecoverySnapshot() {
