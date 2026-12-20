@@ -93,6 +93,51 @@
     },
     "spendingPace": [
       {
+        "case": "December final day, exact variable actual",
+        "currentExpenses": 100,
+        "rangeStart": 1796079600000,
+        "rangeEnd": 1798758000000,
+        "nowMillis": 1798714800000,
+        "monthlyBudget": 120,
+        "daysElapsed": 31,
+        "daysInMonth": 31,
+        "dailyAverage": 3.23,
+        "projectedTotal": 100,
+        "budget": 120,
+        "projectedOverBudget": null
+      },
+      {
+        "case": "December actual cents over a small budget",
+        "currentExpenses": 0.14,
+        "rangeStart": 1796079600000,
+        "rangeEnd": 1798758000000,
+        "nowMillis": 1798628400000,
+        "monthlyBudget": 0.1,
+        "daysElapsed": 30,
+        "daysInMonth": 31,
+        "dailyAverage": 0,
+        "projectedTotal": 0.14,
+        "budget": 0.1,
+        "projectedOverBudget": 0.04
+      },
+      {
+        "case": "final day, paid fixed cost and outstanding commitment",
+        "currentExpenses": 100,
+        "fixedExpenses": 60,
+        "countedFixed": 60,
+        "scheduledExpenses": 25,
+        "rangeStart": 1796079600000,
+        "rangeEnd": 1798758000000,
+        "nowMillis": 1798714800000,
+        "monthlyBudget": 110,
+        "daysElapsed": 31,
+        "daysInMonth": 31,
+        "dailyAverage": 1.29,
+        "projectedTotal": 125,
+        "budget": 110,
+        "projectedOverBudget": 15
+      },
+      {
         "case": "active month",
         "currentExpenses": 310.0,
         "rangeStart": 1767222000000,
@@ -102,9 +147,9 @@
         "daysElapsed": 15,
         "daysInMonth": 31,
         "dailyAverage": 20.67,
-        "projectedTotal": 640.77,
+        "projectedTotal": 640.67,
         "budget": 500.0,
-        "projectedOverBudget": 140.77
+        "projectedOverBudget": 140.67
       },
       {
         "case": "past month",
@@ -136,7 +181,7 @@
       },
       {
         "case": "active month, rent counted once",
-        "note": "1,260.00 spent by the 15th, of which 950.00 is rent matching a monthly template. Daily average = (1,260.00 - 950.00) / 15 = 20.666... -> 20.67; projected = 20.67 x 31 + 950.00 = 1,590.77; over budget by 90.77. Linear extrapolation of the whole 1,260.00 would have read 2,604.00.",
+        "note": "1,260.00 spent by the 15th, including 950.00 rent. The displayed daily average is 20.67. Projecting 310.00 x 31 / 15 before rounding and adding rent yields 1,590.67, or 90.67 over budget.",
         "currentExpenses": 1260.0,
         "fixedExpenses": 950.0,
         "rangeStart": 1767222000000,
@@ -146,9 +191,9 @@
         "daysElapsed": 15,
         "daysInMonth": 31,
         "dailyAverage": 20.67,
-        "projectedTotal": 1590.77,
+        "projectedTotal": 1590.67,
         "budget": 1500.0,
-        "projectedOverBudget": 90.77,
+        "projectedOverBudget": 90.67,
         "countedFixed": 950.0
       },
       {

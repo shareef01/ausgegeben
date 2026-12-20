@@ -903,7 +903,6 @@ private fun SpendingPaceCard(
 ) {
     val pct = (pace.daysElapsed.toFloat() / pace.daysInMonth.toFloat()).coerceIn(0f, 1f)
     val overBudget = pace.projectedOverBudget
-    val isCompleted = pace.daysElapsed >= pace.daysInMonth
     fun fmt(v: Double) = if (privacyMode) "•••••" else CurrencyUtils.formatAmount(v, currencyCode)
 
     Box(
@@ -926,7 +925,7 @@ private fun SpendingPaceCard(
                     style = BillsAuroraTokens.labelStyle(),
                     modifier = Modifier.padding(end = AppSpacing.xs),
                 )
-                if (isCompleted) {
+                if (pace.periodComplete) {
                     InsightsBadge(
                         text = stringResource(R.string.insights_month_completed),
                         backgroundColor = MaterialTheme.colorScheme.surfaceVariant,
@@ -935,8 +934,7 @@ private fun SpendingPaceCard(
                 } else if (overBudget != null && CurrencyUtils.toMinorUnits(overBudget) > 0L) {
                     // Approved warning rule: red only when actual spending is already
                     // over; amber when actual is within but the projection is over.
-                    val actualOver = pace.budget != null &&
-                        CurrencyUtils.toMinorUnits(pace.actualExpenses) > CurrencyUtils.toMinorUnits(pace.budget)
+                    val actualOver = pace.actualOverBudget
                     InsightsBadge(
                         text = stringResource(
                             R.string.insights_projected_over_budget,
@@ -946,7 +944,7 @@ private fun SpendingPaceCard(
                             .copy(alpha = 0.15f),
                         contentColor = if (actualOver) financeExpenseTextColor() else financeWarningTextColor(),
                     )
-                } else if (pace.budget != null) {
+                } else if (pace.budget != null && pace.daysElapsed > 0 && !pace.actualOverBudget) {
                     InsightsBadge(
                         text = stringResource(R.string.insights_on_track_budget),
                         backgroundColor = financeIncomeColor().copy(alpha = 0.15f),
@@ -1007,7 +1005,7 @@ private fun SpendingPaceCard(
                 }
             }
 
-            if (!isCompleted && CurrencyUtils.toMinorUnits(pace.fixedExpenses) > 0L) {
+            if (!pace.periodComplete && CurrencyUtils.toMinorUnits(pace.fixedExpenses) > 0L) {
                 Text(
                     text = stringResource(R.string.insights_pace_fixed_note, fmt(pace.fixedExpenses)),
                     style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),

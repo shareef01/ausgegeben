@@ -177,12 +177,13 @@ describe('financial parity fixture (shared with Android FinancialParityTest)', (
         [pace.rangeStart, pace.rangeEnd],
         pace.nowMillis,
         pace.monthlyBudget,
-        0,
+        pace.scheduledExpenses ?? 0,
         pace.fixedExpenses ?? 0,
       );
       expect(actual, pace.case).toEqual({
         daysElapsed: pace.daysElapsed,
         daysInMonth: pace.daysInMonth,
+        periodComplete: pace.nowMillis >= pace.rangeEnd,
         dailyAverage: pace.dailyAverage,
         projectedTotal: pace.projectedTotal,
         budget: pace.budget,

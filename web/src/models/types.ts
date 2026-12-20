@@ -89,6 +89,7 @@ export interface PeriodComparison {
 export interface SpendingPace {
   daysElapsed: number;
   daysInMonth: number;
+  periodComplete: boolean;
   dailyAverage: number;
   projectedTotal: number;
   budget: number | null;

@@ -321,12 +321,14 @@ class FinancialParityTest {
                     c.getLong("rangeStart") to c.getLong("rangeEnd"),
                     c.getLong("nowMillis"),
                     c.getDouble("monthlyBudget"),
+                    scheduledExpenses = c.optDouble("scheduledExpenses", 0.0),
                     fixedExpenses = c.optDouble("fixedExpenses", 0.0),
                 ),
             ) { "no pace for ${c.getString("case")}" }
             assertMoney(c.optDouble("countedFixed", 0.0), actual.fixedExpenses, "fixedExpenses")
             assertEquals(c.getInt("daysElapsed"), actual.daysElapsed)
             assertEquals(c.getInt("daysInMonth"), actual.daysInMonth)
+            assertEquals(c.getLong("nowMillis") >= c.getLong("rangeEnd"), actual.periodComplete)
             assertMoney(c.getDouble("dailyAverage"), actual.dailyAverage, "dailyAverage")
             assertMoney(c.getDouble("projectedTotal"), actual.projectedTotal, "projectedTotal")
             assertMoney(c.getDouble("budget"), actual.budget!!, "budget")
@@ -334,7 +336,7 @@ class FinancialParityTest {
             assertEquals(
                 "${c.getString("case")} actual-over-budget",
                 c.getDouble("currentExpenses") > c.getDouble("monthlyBudget"),
-                actual.actualExpenses > actual.budget,
+                actual.actualOverBudget,
             )
             if (c.isNull("projectedOverBudget")) {
                 assertNull("${c.getString("case")} must not overshoot", actual.projectedOverBudget)

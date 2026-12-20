@@ -13,6 +13,8 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToLong
 
+private const val SAFE_MONEY_MINOR = 9_007_199_254_740_991L
+
 data class PeriodComparison(
     val hasPriorData: Boolean,
     val priorExpenses: Double,
@@ -27,12 +29,14 @@ data class PeriodComparison(
 data class SpendingPace(
     val daysElapsed: Int,
     val daysInMonth: Int,
+    val periodComplete: Boolean,
     val dailyAverage: Double,
     val projectedTotal: Double,
     val budget: Double?,
     val projectedOverBudget: Double?,
     /** Actual expense spending used for the projection (before future-dated rows). */
     val actualExpenses: Double = 0.0,
+    val actualOverBudget: Boolean,
     /** Recurring bills counted once in an active month's projection (0 otherwise). */
     val fixedExpenses: Double = 0.0,
 )
@@ -167,8 +171,9 @@ fun computeSpendingPace(
 
     val daysElapsed: Int
     val dailyAverage: Double
-    val projectedTotal: Double
+    val projectedMinor: Long
     val currentExpMinor = CurrencyUtils.toMinorUnits(currentExpenses)
+    if (!currentExpenses.isFinite() || currentExpMinor !in -SAFE_MONEY_MINOR..SAFE_MONEY_MINOR) return null
     // Never more than what was spent: the fixed part is a subset of currentExpenses.
     val fixedMinor = CurrencyUtils.toMinorUnits(fixedExpenses).coerceIn(0L, max(currentExpMinor, 0L))
     var countedFixedMinor = 0L
@@ -177,29 +182,36 @@ fun computeSpendingPace(
         nowMillis >= end -> {
             daysElapsed = daysInMonth
             dailyAverage = CurrencyUtils.fromMinorUnits((currentExpMinor.toDouble() / daysInMonth.toDouble()).roundToLong())
-            projectedTotal = currentExpenses
+            projectedMinor = currentExpMinor
         }
         nowMillis < start -> {
             daysElapsed = 0
             dailyAverage = 0.0
-            projectedTotal = 0.0
+            projectedMinor = 0L
         }
         else -> {
             val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
             val dayOfMonth = cal.get(Calendar.DAY_OF_MONTH)
             daysElapsed = min(max(dayOfMonth, 1), daysInMonth)
-            val dailyAverageMinor = ((currentExpMinor - fixedMinor).toDouble() / daysElapsed.toDouble()).roundToLong()
-            dailyAverage = CurrencyUtils.fromMinorUnits(dailyAverageMinor)
+            val variableMinor = currentExpMinor - fixedMinor
+            dailyAverage = CurrencyUtils.fromMinorUnits((variableMinor.toDouble() / daysElapsed).roundToLong())
             countedFixedMinor = fixedMinor
-            projectedTotal = CurrencyUtils.fromMinorUnits(
-                dailyAverageMinor * daysInMonth + fixedMinor + CurrencyUtils.toMinorUnits(scheduledExpenses),
-            )
+            // The quotient is integral. Scale its remainder separately, and round once at the final cent.
+            val projectedVariableMinor = (variableMinor / daysElapsed) * daysInMonth +
+                ((variableMinor % daysElapsed) * daysInMonth.toDouble() / daysElapsed).roundToLong()
+            val scheduledMinor = CurrencyUtils.toMinorUnits(scheduledExpenses)
+            if (!scheduledExpenses.isFinite() || scheduledMinor !in -SAFE_MONEY_MINOR..SAFE_MONEY_MINOR) return null
+            projectedMinor = projectedVariableMinor + fixedMinor + max(0L, scheduledMinor)
         }
     }
 
-    val budget = if (monthlyBudget != null && monthlyBudget > 0) monthlyBudget else null
+    val projectedTotal = CurrencyUtils.fromMinorUnits(projectedMinor)
+    if (projectedMinor !in -SAFE_MONEY_MINOR..SAFE_MONEY_MINOR ||
+        CurrencyUtils.toMinorUnits(projectedTotal) != projectedMinor) return null
+    val budget = monthlyBudget?.takeIf {
+        it.isFinite() && it > 0 && CurrencyUtils.toMinorUnits(it) <= SAFE_MONEY_MINOR
+    }
     val projectedOverBudget = if (budget != null) {
-        val projectedMinor = CurrencyUtils.toMinorUnits(projectedTotal)
         val budgetMinor = CurrencyUtils.toMinorUnits(budget)
         if (projectedMinor > budgetMinor) {
             CurrencyUtils.fromMinorUnits(projectedMinor - budgetMinor)
@@ -213,11 +225,13 @@ fun computeSpendingPace(
     return SpendingPace(
         daysElapsed = daysElapsed,
         daysInMonth = daysInMonth,
+        periodComplete = nowMillis >= end,
         dailyAverage = dailyAverage,
         projectedTotal = projectedTotal,
         budget = budget,
         projectedOverBudget = projectedOverBudget,
         actualExpenses = currentExpenses,
+        actualOverBudget = budget != null && currentExpMinor > CurrencyUtils.toMinorUnits(budget),
         fixedExpenses = CurrencyUtils.fromMinorUnits(countedFixedMinor),
     )
 }

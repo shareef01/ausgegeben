@@ -322,9 +322,10 @@ export function computeSpendingPace(
 
   let daysElapsed: number;
   let dailyAverage: number;
-  let projectedTotal: number;
+  let projectedMinor: number;
 
   const currentExpMinor = toMinorUnits(currentExpenses);
+  if (!Number.isFinite(currentExpenses) || !Number.isSafeInteger(currentExpMinor)) return null;
   // Never more than what was spent: the fixed part is a subset of currentExpenses.
   const fixedMinor = Math.min(Math.max(toMinorUnits(fixedExpenses), 0), Math.max(currentExpMinor, 0));
   let countedFixedMinor = 0;
@@ -333,27 +334,35 @@ export function computeSpendingPace(
     // Past month: entire month elapsed
     daysElapsed = daysInMonth;
     dailyAverage = fromMinorUnits(Math.round(currentExpMinor / daysInMonth));
-    projectedTotal = currentExpenses;
+    projectedMinor = currentExpMinor;
   } else if (nowMillis < start) {
     // Future month
     daysElapsed = 0;
     dailyAverage = 0;
-    projectedTotal = 0;
+    projectedMinor = 0;
   } else {
     // Active current month
     const d = new Date(nowMillis);
     const dayOfMonth = d.getDate();
     daysElapsed = Math.min(Math.max(dayOfMonth, 1), daysInMonth);
-    const dailyAverageMinor = Math.round((currentExpMinor - fixedMinor) / daysElapsed);
-    dailyAverage = fromMinorUnits(dailyAverageMinor);
+    const variableMinor = currentExpMinor - fixedMinor;
+    dailyAverage = fromMinorUnits(Math.round(variableMinor / daysElapsed));
     countedFixedMinor = fixedMinor;
-    projectedTotal = fromMinorUnits(dailyAverageMinor * daysInMonth + fixedMinor + toMinorUnits(scheduledExpenses));
+    // Scale quotient and remainder separately to keep the remainder exact even on a large ledger.
+    const wholeDayMinor = Math.trunc(variableMinor / daysElapsed);
+    const projectedVariableMinor = wholeDayMinor * daysInMonth +
+      Math.round((variableMinor % daysElapsed) * daysInMonth / daysElapsed);
+    const scheduledMinor = toMinorUnits(scheduledExpenses);
+    if (!Number.isFinite(scheduledExpenses) || !Number.isSafeInteger(scheduledMinor)) return null;
+    projectedMinor = projectedVariableMinor + fixedMinor + Math.max(0, scheduledMinor);
   }
 
-  const budget = monthlyBudget && monthlyBudget > 0 ? monthlyBudget : null;
+  const projectedTotal = fromMinorUnits(projectedMinor);
+  if (!Number.isSafeInteger(projectedMinor) || toMinorUnits(projectedTotal) !== projectedMinor) return null;
+  const budget = monthlyBudget !== null && Number.isFinite(monthlyBudget) &&
+    monthlyBudget > 0 && Number.isSafeInteger(toMinorUnits(monthlyBudget)) ? monthlyBudget : null;
   let projectedOverBudget: number | null = null;
   if (budget !== null) {
-    const projectedMinor = toMinorUnits(projectedTotal);
     const budgetMinor = toMinorUnits(budget);
     if (projectedMinor > budgetMinor) {
       projectedOverBudget = fromMinorUnits(projectedMinor - budgetMinor);
@@ -363,6 +372,7 @@ export function computeSpendingPace(
   return {
     daysElapsed,
     daysInMonth,
+    periodComplete: nowMillis >= end,
     dailyAverage,
     projectedTotal,
     budget,

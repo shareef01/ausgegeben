@@ -127,11 +127,11 @@ describe('computePeriodInsights with recurring bills (I3)', () => {
   });
 
   it('keeps the old linear projection when no template matches', () => {
-    // 1,090 / 14 = 77.857… → 77.86 per day × 30.
+    // 1,090 × 30 / 14, rounded once at the final cent.
     const { pace } = computePeriodInsights(spent(), [], categories, NOV, 1500, NOW, []);
-    expect(pace?.projectedTotal).toBe(2335.8);
+    expect(pace?.projectedTotal).toBe(2335.71);
     expect(pace?.fixedExpenses).toBe(0);
-    expect(pace?.projectedOverBudget).toBe(835.8);
+    expect(pace?.projectedOverBudget).toBe(835.71);
   });
 
   it('does not count a recurring bill twice when it is dated later this month', () => {
@@ -143,7 +143,7 @@ describe('computePeriodInsights with recurring bills (I3)', () => {
 
   it('ignores a disabled template', () => {
     const { pace } = computePeriodInsights(spent(), [], categories, NOV, null, NOW, [{ ...rentTemplate, enabled: false }]);
-    expect(pace?.projectedTotal).toBe(2335.8);
+    expect(pace?.projectedTotal).toBe(2335.71);
   });
 });
 
