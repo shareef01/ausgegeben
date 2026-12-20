@@ -130,7 +130,11 @@ internal fun rememberSettingsBackupState(
                 if (result.success) haptics.success() else haptics.light()
                 onShowMessage(
                     context.getString(
-                        if (result.success) R.string.settings_export_backup_ok else R.string.settings_export_failed,
+                        when {
+                            !result.success -> R.string.settings_export_failed
+                            result.exceedsAutomaticRestoreLimit -> R.string.settings_export_backup_oversize
+                            else -> R.string.settings_export_backup_ok
+                        },
                     ),
                 )
             }

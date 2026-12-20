@@ -7,8 +7,8 @@ import { toSyncedPreferences } from '@/services/preferencesSync';
 import { expenseRepository } from '@/repositories/expenseRepository';
 import { categoryBudgetRepository } from '@/services/categoryBudgets';
 import { recurringRepository } from '@/services/recurringRepository';
-import { createBackup, validateBackup, type AusgegebenBackup, type BackupSummary } from '@/services/backupFormat';
-import { readAndValidateBackupFile, restoreBackup } from '@/services/backupRestore';
+import { createBackup, createBackupBlob, validateBackup, type AusgegebenBackup, type BackupSummary } from '@/services/backupFormat';
+import { MAX_BACKUP_FILE_BYTES, readAndValidateBackupFile, restoreBackup } from '@/services/backupRestore';
 import {
   executeReplace,
   getRestoreOperation,
@@ -80,15 +80,16 @@ export function useSettingsBackup() {
   }, [user]);
 
   const downloadBackup = (backup: AusgegebenBackup, truncated: boolean) => {
-    const json = JSON.stringify(backup, null, 2);
-    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const blob = createBackupBlob(backup);
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = `ausgegeben-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    useToastStore.getState().show(truncated ? t('settingsExportBackupTruncated') : t('settingsExportBackupOk'));
+    const message = blob.size > MAX_BACKUP_FILE_BYTES ? 'settingsExportBackupOversize' :
+      truncated ? 'settingsExportBackupTruncated' : 'settingsExportBackupOk';
+    useToastStore.getState().show(t(message));
   };
 
   const exportBackup = async () => {

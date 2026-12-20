@@ -410,6 +410,7 @@ export const en = {
   settingsExportBackupSub:
     'complete account data for portability. the file is unencrypted, so store and share it only where you trust the destination',
   settingsExportBackupOk: 'backup ready',
+  settingsExportBackupOversize: 'Full backup downloaded. Automatic restore accepts up to 10 MiB. Keep this file and contact support for help restoring it.',
   settingsExportBackupTruncated: 'backup ready (latest 5000 rows)',
   settingsExportBackupTruncatedConfirm:
     'only the latest 5000 transactions will be included in the backup. older rows will be missing. continue?',
@@ -426,7 +427,7 @@ export const en = {
   countCategoriesOne: '{count} category',
   countCategoriesOther: '{count} categories',
   settingsRestoreInvalid: 'Invalid backup file: {error}',
-  settingsRestoreFileTooLarge: 'Backup file exceeds size limit (max 10 MB)',
+  settingsRestoreFileTooLarge: 'Automatic restore accepts up to 10 MiB. Keep this file and contact support for help restoring it.',
   settingsRestoreConflict: 'Category conflict: conflicting transaction type',
   settingsRestoreAuthChanged: 'Authentication session changed. Restore aborted.',
   settingsRestoreFailed: 'Restore did not finish. Nothing was removed, and it is safe to try again.',

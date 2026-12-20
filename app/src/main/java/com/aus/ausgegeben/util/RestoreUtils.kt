@@ -6,7 +6,7 @@ import java.io.ByteArrayOutputStream
 import java.io.InputStream
 
 object RestoreUtils {
-    const val MAX_BACKUP_FILE_BYTES = 10L * 1024L * 1024L // 10 MB
+    const val MAX_BACKUP_FILE_BYTES = 10L * 1024L * 1024L
 
     data class RestoreResult(
         val success: Boolean,
@@ -29,7 +29,7 @@ object RestoreUtils {
 
     /**
      * Reads a backup JSON stream with defensive bounds checking.
-     * Enforces a 10 MB file size limit and validates Schema v1 structure before returning.
+     * Enforces the 10 MiB file limit and validates the supported schemas before returning.
      */
     fun readAndValidateStream(stream: InputStream): ReadResult {
         val buffer = ByteArray(8192)
@@ -54,23 +54,20 @@ object RestoreUtils {
             return ReadResult.InvalidJson
         }
 
-        val validation = try {
-            BackupFormat.validateBackupJson(jsonString)
+        val parsed = try {
+            BackupFormat.parseBackup(jsonString)
         } catch (e: Throwable) {
             return ReadResult.InvalidJson
         }
+        if (parsed != null) return ReadResult.Success(parsed, BackupFormat.summarizeBackup(parsed))
 
-        if (!validation.valid) {
-            if (validation.errors.any { it.startsWith("Invalid JSON") }) {
-                return ReadResult.InvalidJson
-            }
-            return ReadResult.ValidationError(validation.errors)
+        val validation = try {
+            BackupFormat.validateBackupJson(jsonString)
+        } catch (_: Exception) {
+            return ReadResult.InvalidJson
         }
-
-        val parsed = BackupFormat.parseBackup(jsonString) ?: return ReadResult.InvalidJson
-        val summary = BackupFormat.parseBackupSummary(jsonString) ?: return ReadResult.InvalidJson
-
-        return ReadResult.Success(parsed, summary)
+        return if (validation.valid || validation.errors.any { it.startsWith("Invalid JSON") }) ReadResult.InvalidJson
+        else ReadResult.ValidationError(validation.errors)
     }
 
     /**

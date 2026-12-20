@@ -21,6 +21,7 @@ object ExportUtils {
         val truncated: Boolean = false,
         /** True when the export hit the soft cap and [allowTruncated] was false. */
         val needsConfirm: Boolean = false,
+        val exceedsAutomaticRestoreLimit: Boolean = false,
     )
 
     /**
@@ -157,6 +158,7 @@ object ExportUtils {
                 exportDir.listFiles()?.forEach { runCatching { it.delete() } }
                 val file = File(exportDir, "ausgegeben_backup.json")
                 file.writeText(json, Charsets.UTF_8)
+                val exceedsAutomaticRestoreLimit = file.length() > RestoreUtils.MAX_BACKUP_FILE_BYTES
 
                 val uri = FileProvider.getUriForFile(
                     context,
@@ -170,9 +172,11 @@ object ExportUtils {
                 }
                 withContext(Dispatchers.Main) {
                     check(repository.currentRecordAccountId == backupUid) { "AUTH_ACCOUNT_CHANGED" }
-                    context.startActivity(Intent.createChooser(intent, context.getString(R.string.settings_export_backup)))
+                    val title = if (exceedsAutomaticRestoreLimit) R.string.settings_export_backup_oversize_title
+                    else R.string.settings_export_backup
+                    context.startActivity(Intent.createChooser(intent, context.getString(title)))
                 }
-                Result(success = true)
+                Result(success = true, exceedsAutomaticRestoreLimit = exceedsAutomaticRestoreLimit)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

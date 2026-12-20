@@ -99,6 +99,8 @@
     <string name="settings_export_backup">Als JSON-Backup exportieren</string>
     <string name="settings_export_backup_subtitle">Vollständige Kontodaten zur Sicherung. Die Datei ist unverschlüsselt – speichere und teile sie nur an vertrauenswürdigen Orten</string>
     <string name="settings_export_backup_ok">backup bereit zum teilen</string>
+    <string name="settings_export_backup_oversize_title">Vollständige Sicherung überschreitet das Wiederherstellungslimit von 10 MiB</string>
+    <string name="settings_export_backup_oversize">Vollständige Sicherung bereit. Die automatische Wiederherstellung ist bis 10 MiB möglich. Behalte die Datei und bitte den Support um Hilfe.</string>
     <string name="settings_restore_backup">Als JSON-Backup wiederherstellen</string>
     <string name="settings_restore_backup_subtitle">Daten aus einer versionierten JSON-Sicherung importieren</string>
     <string name="settings_restore_backup_title">Sicherung wiederherstellen</string>
@@ -121,7 +123,7 @@
         <item quantity="other">%1$d kategorien</item>
     </plurals>
     <string name="settings_restore_invalid">ungültige sicherungsdatei</string>
-    <string name="settings_restore_file_too_large">sicherungsdatei überschreitet das größenlimit (max. 10 mb)</string>
+    <string name="settings_restore_file_too_large">Die automatische Wiederherstellung ist bis 10 MiB möglich. Behalte die Datei und bitte den Support um Hilfe.</string>
     <string name="settings_restore_conflict">kategoriekonflikt: transaktionstyp stimmt nicht überein</string>
     <string name="settings_restore_auth_changed">authentifizierungssitzung geändert. wiederherstellung abgebrochen.</string>
     <string name="settings_restore_failed">wiederherstellung nicht abgeschlossen. es wurde nichts entfernt, ein erneuter versuch ist sicher.</string>

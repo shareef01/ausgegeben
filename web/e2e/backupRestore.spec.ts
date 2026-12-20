@@ -66,4 +66,13 @@ test('exports a versioned backup and round-trips it through Merge and Replace', 
   const replaced = await downloadBackup(page);
   expect(replaced.expenses).toEqual([]);
   expect(replaced.categories.map(({ id }) => id).sort()).toEqual(initial.categories.map(({ id }) => id).sort());
+
+  const json = Buffer.from(JSON.stringify(replaced));
+  const oversized = Buffer.alloc(10 * 1024 * 1024 + 1, ' ');
+  json.copy(oversized);
+  await inputs.nth(1).setInputFiles({
+    name: 'oversized.json', mimeType: 'application/json', buffer: oversized,
+  });
+  await expect(page.getByText(en.settingsRestoreFileTooLarge)).toBeVisible();
+  await expect(dialog).toHaveCount(0);
 });

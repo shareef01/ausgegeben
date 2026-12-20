@@ -410,6 +410,7 @@ export const de: Record<TranslationKey, string> = {
   settingsExportBackupSub:
     'vollständige kontodaten zur sicherung. die datei ist unverschlüsselt – speichere und teile sie nur an vertrauenswürdigen orten',
   settingsExportBackupOk: 'backup bereit',
+  settingsExportBackupOversize: 'Vollständige Sicherung heruntergeladen. Die automatische Wiederherstellung ist bis 10 MiB möglich. Behalte die Datei und bitte den Support um Hilfe.',
   settingsExportBackupTruncated: 'backup bereit (neueste 5000 zeilen)',
   settingsExportBackupTruncatedConfirm:
     'nur die neuesten 5000 buchungen werden im backup enthalten. ältere zeilen fehlen. fortfahren?',
@@ -426,7 +427,7 @@ export const de: Record<TranslationKey, string> = {
   countCategoriesOne: '{count} Kategorie',
   countCategoriesOther: '{count} Kategorien',
   settingsRestoreInvalid: 'Ungültige Sicherungsdatei: {error}',
-  settingsRestoreFileTooLarge: 'Sicherungsdatei überschreitet das Größenlimit (max. 10 MB)',
+  settingsRestoreFileTooLarge: 'Die automatische Wiederherstellung ist bis 10 MiB möglich. Behalte die Datei und bitte den Support um Hilfe.',
   settingsRestoreConflict: 'Kategoriekonflikt: Transaktionstyp stimmt nicht überein',
   settingsRestoreAuthChanged: 'Authentifizierungssitzung geändert. Wiederherstellung abgebrochen.',
   settingsRestoreFailed: 'Wiederherstellung nicht abgeschlossen. Es wurde nichts entfernt, ein erneuter Versuch ist sicher.',
