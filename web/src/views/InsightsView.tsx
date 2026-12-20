@@ -451,7 +451,6 @@ function SpendingPaceCard({ pace, currency }: { pace: SpendingPace; currency: st
   const fmt = (value: number) => maskAmount(formatAmount(value, currency, true, locale), privacyMode);
   const pct = Math.min(Math.round((pace.daysElapsed / pace.daysInMonth) * 100), 100);
   const isOverBudget = pace.projectedOverBudget !== null && pace.projectedOverBudget > 0;
-  const isCompleted = pace.daysElapsed >= pace.daysInMonth;
   // Approved warning rule: only an actual overspend is red; a projection over budget
   // while actual spending is still within it is amber.
   const alertClass = pace.actualOverBudget ? 'insights-badge--alert' : 'insights-badge--warning';
@@ -460,13 +459,13 @@ function SpendingPaceCard({ pace, currency }: { pace: SpendingPace; currency: st
     <div className="insights-metric-card card">
       <div className="insights-metric-card__header">
         <span className="insights-metric-card__title">{t('insightsPaceTitle')}</span>
-        {isCompleted ? (
+        {pace.periodComplete ? (
           <span className="insights-badge insights-badge--neutral">{t('insightsMonthCompleted')}</span>
         ) : isOverBudget ? (
           <span className={`insights-badge ${alertClass}`}>
             {t('insightsProjectedOverBudget', { amount: fmt(pace.projectedOverBudget!) })}
           </span>
-        ) : pace.budget ? (
+        ) : pace.budget && pace.daysElapsed > 0 && !pace.actualOverBudget ? (
           <span className="insights-badge insights-badge--success">{t('insightsOnTrackBudget')}</span>
         ) : (
           <span className="insights-badge insights-badge--neutral">
@@ -488,7 +487,7 @@ function SpendingPaceCard({ pace, currency }: { pace: SpendingPace; currency: st
         </div>
       </div>
 
-      {!isCompleted && pace.fixedExpenses > 0 ? (
+      {!pace.periodComplete && pace.fixedExpenses > 0 ? (
         <p className="insights-metric-card__footnote tabular-nums">{t('insightsPaceFixedNote', { amount: fmt(pace.fixedExpenses) })}</p>
       ) : null}
 
