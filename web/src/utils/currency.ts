@@ -1,5 +1,6 @@
 import type { Locale, TranslationKey } from '@/i18n';
 import { getLocale, localeTag, t } from '@/i18n';
+import { fromMinorUnits, toMinorUnits } from '@/utils/money';
 
 export function colorIntToHex(colorInt: number): string {
   const rgb = colorInt & 0xffffff;
@@ -111,8 +112,10 @@ export function parseAmount(input: string, locale: Locale = getLocale()): number
   if (!/^\d*$/.test(intPart)) return null;
   if (fraction !== null && !/^\d{0,2}$/.test(fraction)) return null;
   if (intPart === '' && !fraction) return null;
-  const value = Number(`${intPart || '0'}.${fraction || '0'}`);
-  return Number.isFinite(value) ? value : null;
+  const minor = Number(intPart + (fraction ?? '').padEnd(2, '0'));
+  if (!Number.isSafeInteger(minor)) return null;
+  const amount = fromMinorUnits(minor);
+  return toMinorUnits(amount) === minor ? amount : null;
 }
 
 /**

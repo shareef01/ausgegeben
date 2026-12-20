@@ -1120,9 +1120,9 @@ fun MonthlyBudgetSheet(
     }
 
     // Save only commits a valid positive amount; invalid or empty text can't silently
-    // wipe the budget (use Clear for that). Parse mirrors the currency's separators.
+    // wipe the budget (use Clear for that). Parse follows the app language.
     val parsedBudget = CurrencyUtils.parseAmount(amountText)
-    val canSave = parsedBudget != null && parsedBudget > 0.0
+    val canSave = parsedBudget != null && parsedBudget > 0.0 && parsedBudget < 1e9
     val sheetState = rememberFullSheetState()
     val focusManager = LocalFocusManager.current
 
@@ -1152,14 +1152,8 @@ fun MonthlyBudgetSheet(
             
             OutlinedTextField(
                 value = amountText,
-                onValueChange = { input ->
-                    // Digits plus at most one decimal separator — blocks "9,9,9" that
-                    // would parse to null and clear the budget.
-                    val separators = input.count { it == '.' || it == ',' }
-                    if (input.all { c -> c.isDigit() || c == '.' || c == ',' } && separators <= 1) {
-                        amountText = input
-                    }
-                },
+                onValueChange = { amountText = it },
+                isError = amountText.isNotBlank() && !canSave,
                 label = { Text(stringResource(R.string.settings_budget_amount_label, currencyCode)) },
                 modifier = Modifier.fillMaxWidth(),
                 keyboardOptions = KeyboardOptions(

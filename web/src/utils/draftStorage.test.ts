@@ -68,6 +68,17 @@ describe('draftStorage', () => {
     expect(readStoredDraft('uid-1')).toBeNull();
   });
 
+  it('never restores a valid prefix of an invalid pasted amount', () => {
+    const storage = installMemorySessionStorage();
+    const amountInput = '12.50' + ' '.repeat(35) + '!';
+    writeStoredDraft('uid-1', { ...sampleDraft, amountInput });
+    expect(readStoredDraft('uid-1')).toMatchObject({ amountInput: '', note: 'Lunch' });
+    storage.setItem('ausgegeben-txn-draft:uid-1', JSON.stringify({
+      ...sampleDraft, amountInput, savedAt: Date.now(),
+    }));
+    expect(readStoredDraft('uid-1')).toMatchObject({ amountInput: '', note: 'Lunch' });
+  });
+
   it('ignores null/empty uid safely', () => {
     installMemorySessionStorage();
     writeStoredDraft(null, sampleDraft);

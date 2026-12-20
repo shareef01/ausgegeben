@@ -59,7 +59,7 @@ fun CategoryBudgetManager(repository: AppRepository, uid: String, currency: Stri
         val cat = selected ?: return
         saving = true; failed = false
         scope.launch {
-            val parsed = com.aus.ausgegeben.ui.CompositeRecordFilter(minInput = amount).bounds()?.first?.div(100.0)
+            val parsed = CurrencyUtils.parseAmount(amount)
             val budget = if (remove) null else CategoryBudget(cat.id, parsed ?: 0.0, threshold.toIntOrNull() ?: 0)
             val result = repository.saveCategoryBudget(uid, cat.id, budget, revision)
             saving = false; failed = result.isFailure
@@ -242,7 +242,7 @@ fun CategoryBudgetManager(repository: AppRepository, uid: String, currency: Stri
         var confirmRemoval by remember(cat.id) { mutableStateOf(false) }
         var amountTouched by remember(cat.id) { mutableStateOf(false) }
         var thresholdTouched by remember(cat.id) { mutableStateOf(false) }
-        val parsed = CompositeRecordFilter(minInput = amount).bounds()?.first?.div(100.0)
+        val parsed = CurrencyUtils.parseAmount(amount)
         val amountValid = parsed != null && parsed > 0 && parsed < 1e9
         val percent = threshold.toIntOrNull()
         val thresholdValid = percent != null && percent in 1..100 && Regex("[0-9]+").matches(threshold)

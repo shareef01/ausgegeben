@@ -10,6 +10,7 @@ export interface StoredTransactionDraft {
 }
 
 const DRAFT_PREFIX = 'ausgegeben-txn-draft:';
+const MAX_DRAFT_AMOUNT_LENGTH = 40;
 const DRAFT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 function keyFor(uid: string): string {
@@ -32,7 +33,7 @@ export function readStoredDraft(uid: string | null | undefined, now = Date.now()
     if (typeof parsed.amountInput !== 'string' || typeof parsed.note !== 'string') return null;
     if (typeof parsed.dateMillis !== 'number' || !Number.isFinite(parsed.dateMillis)) return null;
     return {
-      amountInput: parsed.amountInput.slice(0, 40),
+      amountInput: parsed.amountInput.length <= MAX_DRAFT_AMOUNT_LENGTH ? parsed.amountInput : '',
       transactionType: type,
       categoryId: typeof parsed.categoryId === 'string' ? parsed.categoryId : null,
       note: parsed.note.slice(0, 2000),
@@ -49,7 +50,7 @@ export function writeStoredDraft(uid: string | null | undefined, draft: Omit<Sto
   try {
     const payload: StoredTransactionDraft = {
       ...draft,
-      amountInput: draft.amountInput.slice(0, 40),
+      amountInput: draft.amountInput.length <= MAX_DRAFT_AMOUNT_LENGTH ? draft.amountInput : '',
       note: draft.note.slice(0, 2000),
       savedAt: Date.now(),
     };

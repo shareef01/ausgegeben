@@ -524,11 +524,7 @@ fun RecurringManagerSheet(
                 AppButton(
                     onClick = {
                         val parsed = d.copy(
-                            // Same strict parse as the budget editor and record filters. The old
-                            // replace(',', '.') read EUR "1.000" as 1.00, so a 1,000 rent
-                            // template silently saved as 1 and generated 1-unit rows.
-                            amount = CompositeRecordFilter(minInput = amount).bounds()
-                                ?.first?.div(100.0) ?: Double.NaN,
+                            amount = CurrencyUtils.parseAmount(amount) ?: Double.NaN,
                             interval = interval.toIntOrNull() ?: 0,
                         )
                         val next = runCatching { parsed.copy(nextDate = Recurrence.date(parsed, parsed.nextIndex)) }.getOrNull()

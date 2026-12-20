@@ -438,8 +438,7 @@ class AddExpenseViewModel @Inject constructor(
         if (savedStateHandle.get<Int>(KEY_VERSION) != DRAFT_VERSION) return
         draftOwnerUid = savedStateHandle.get<String>(KEY_OWNER)
         _amount.value = savedStateHandle.get<String>(KEY_AMOUNT)
-            ?.take(40)
-            ?.takeIf { it.isNotBlank() }
+            ?.takeIf { it.length <= 40 && it.isNotBlank() }
             ?: "0"
         _note.value = savedStateHandle.get<String>(KEY_NOTE)?.take(2000) ?: ""
         _dateMillis.value = savedStateHandle.get<Long>(KEY_DATE)
@@ -510,7 +509,7 @@ class AddExpenseViewModel @Inject constructor(
 
         savedStateHandle[KEY_VERSION] = DRAFT_VERSION
         putString(KEY_OWNER, draftOwnerUid)
-        savedStateHandle[KEY_AMOUNT] = _amount.value.take(40)
+        savedStateHandle[KEY_AMOUNT] = _amount.value.takeIf { it.length <= 40 } ?: "0"
         savedStateHandle[KEY_NOTE] = _note.value.take(2000)
         putString(KEY_CATEGORY_ID, _selectedCategory.value?.id ?: pendingRestoredCategoryId)
         savedStateHandle[KEY_DATE] = _dateMillis.value
