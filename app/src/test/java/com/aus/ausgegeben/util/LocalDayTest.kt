@@ -66,6 +66,29 @@ class LocalDayTest {
     }
 
     @Test
+    fun localDayFlowRecomputesTheDayAfterDeviceTimeZoneChanges() = runTest {
+        val originalZone = java.util.TimeZone.getDefault()
+        java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("UTC"))
+        try {
+            val wallClock = java.time.Instant.parse("2027-01-01T00:30:00Z").toEpochMilli()
+            val seen = mutableListOf<Long>()
+            val job = launch { localDayFlow({ wallClock }).collect { seen += it } }
+            runCurrent()
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("America/Los_Angeles"))
+            advanceTimeBy(LOCAL_DAY_RECHECK_MS)
+            runCurrent()
+            assertEquals(
+                listOf("2027-01-01T00:00:00Z", "2026-12-31T08:00:00Z")
+                    .map { java.time.Instant.parse(it).toEpochMilli() },
+                seen,
+            )
+            job.cancel()
+        } finally {
+            java.util.TimeZone.setDefault(originalZone)
+        }
+    }
+
+    @Test
     fun ranges_derivedFromTheDay_moveForwardButPastMonthsStayPut() {
         val nov14 = at(2026, 11, 14)
         val nov15 = at(2026, 11, 15)

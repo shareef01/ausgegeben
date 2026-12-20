@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   computeAllTimeAverages,
+  computeCashFlowTrend,
   computeDayTotals,
   computePeriodComparison,
   computeSpendingPace,
@@ -11,7 +12,8 @@ import {
   groupByCategory,
   recurringMonthSpending,
 } from '@/utils/analytics';
-import { analyticsDateRangeMillis, dayKey } from '@/utils/periodUtils';
+import { formatAmount, parseAmount, SUPPORTED_CURRENCIES } from '@/utils/currency';
+import { analyticsDateRangeMillis, dayKey, localDayStartMillis, toDateInputValue } from '@/utils/periodUtils';
 import { budgetAllocation, categoryBudgetProgress, type CategoryBudget } from '@/services/categoryBudgets';
 import { createBackup } from '@/services/backupFormat';
 import type { Category, Expense } from '@/models/types';
@@ -219,6 +221,89 @@ describe('financial parity fixture (shared with Android FinancialParityTest)', (
     const amounts = recurringMonthSpending(templates, rows, section.nowMillis, section.rangeStart, section.rangeEnd);
     expect(amounts.pendingMinor / 100).toBe(section.total);
     expect(amounts.fixedMinor / 100).toBe(section.recordedFixed);
+  });
+
+  it('steps by local calendar dates across DST, leap days and New Year', () => {
+    try {
+      for (const c of expected.calendarOffsets) {
+        process.env.TZ = c.zone;
+        expect(toDateInputValue(localDayStartMillis(Date.parse(c.instant), c.days)), c.zone).toBe(c.localDate);
+      }
+    } finally {
+      process.env.TZ = fixture.timeZone;
+    }
+  });
+
+  function seededRandom(seed: number) {
+    return () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0);
+  }
+
+  it.each(expected.seededLedger.sizes as number[])('reconciles independent cent totals for %i rows', (size) => {
+    const { seed, startMillis, spanDays } = expected.seededLedger;
+    const random = seededRandom(seed);
+    const expectedMinor = { expense: 0, income: 0, transfer: 0 };
+    const rows: Expense[] = Array.from({ length: size }, (_, i) => {
+      const type = i % 17 === 0 ? 'transfer' : i % 10 === 0 ? 'income' : 'expense';
+      const next = random();
+      const cents = type === 'transfer' ? 10000 + next % 80000
+        : type === 'income' ? 50000 + next % 250000 : 150 + next % 25000;
+      expectedMinor[type] += cents;
+      return {
+        id: `seed-${i}`, transactionType: type, amount: cents / 100, note: '',
+        categoryId: `seed-category-${i % 7}`,
+        dateMillis: startMillis + (i % spanDays) * 86_400_000,
+      };
+    });
+    const start = performance.now();
+    const totals = computeTotals(rows);
+    const categories = groupByCategory(rows, 'expense');
+    const days = computeDayTotals(rows);
+    const trend = computeCashFlowTrend(rows, 'all_time');
+    const averages = computeAllTimeAverages(rows);
+    console.info(`Financial pipeline ${size} rows: ${(performance.now() - start).toFixed(2)} ms`);
+
+    const cents = (amount: number) => Math.round(amount * 100);
+    expect(totals.totalExpenses).toBe(expectedMinor.expense / 100);
+    expect(totals.totalIncome).toBe(expectedMinor.income / 100);
+    expect(totals.totalTransfers).toBe(expectedMinor.transfer / 100);
+    expect(totals.net).toBe((expectedMinor.income - expectedMinor.expense) / 100);
+    expect([...categories.values()].reduce((acc, amount) => acc + cents(amount), 0)).toBe(expectedMinor.expense);
+    expect(Object.values(days).reduce((acc, day) => acc + cents(day.expense), 0)).toBe(expectedMinor.expense);
+    expect(trend.reduce((acc, point) => acc + cents(point.expense), 0)).toBe(expectedMinor.expense);
+    expect(trend.reduce((acc, point) => acc + cents(point.income), 0)).toBe(expectedMinor.income);
+    expect(averages).not.toBeNull();
+
+    expect(computeTotals([...rows].reverse())).toEqual(totals);
+    const partitions = [rows.slice(0, 1321), rows.slice(1321)].map((part) => computeTotals(part));
+    for (const key of ['totalExpenses', 'totalIncome', 'totalTransfers', 'net'] as const) {
+      expect(partitions.reduce((acc, part) => acc + cents(part[key]), 0)).toBe(cents(totals[key]));
+    }
+    const extra = { ...rows[0], id: 'temporary-transfer', transactionType: 'transfer' as const, amount: 0.01 };
+    expect(computeTotals([...rows, extra]).net).toBe(totals.net);
+    expect(computeTotals([...rows, extra]).totalTransfers).toBe((expectedMinor.transfer + 1) / 100);
+    expect(computeTotals([...rows, extra].filter((row) => row.id !== extra.id))).toEqual(totals);
+  });
+
+  it('projects seeded whole-cent amounts once and keeps display currencies value-preserving', () => {
+    const { seed, projectionCases } = expected.seededLedger;
+    const random = seededRandom(seed);
+    for (let i = 0; i < projectionCases; i++) {
+      const day = i % 31 + 1;
+      const actual = random() % 10000000;
+      const fixed = random() % (actual + 1);
+      const scheduled = random() % 10000;
+      const now = new Date(2026, 11, day, 12).getTime();
+      const range = analyticsDateRangeMillis('month:2026-12', now);
+      const pace = computeSpendingPace(actual / 100, range, now, null, scheduled / 100, fixed / 100)!;
+      const expectedProjection = fixed + scheduled + Math.round((actual - fixed) * 31 / day);
+      expect(pace.projectedTotal, `seed ${seed}, case ${i}`).toBe(expectedProjection / 100);
+      expect(pace.projectedTotal).toBeGreaterThanOrEqual(actual / 100);
+      const value = actual / 100;
+      for (const currency of SUPPORTED_CURRENCIES) {
+        const numericDisplay = formatAmount(value, currency, true, 'en').replace(/[^0-9.,]/g, '');
+        expect(parseAmount(numericDisplay, 'en')).toBe(value);
+      }
+    }
   });
 
   it('resolves month ranges at local midnight, including the DST month', () => {

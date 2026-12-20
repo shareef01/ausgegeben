@@ -402,6 +402,112 @@ class FinancialParityTest {
     }
 
     @Test
+    fun offsetsFollowLocalDatesAcrossDstLeapDaysAndNewYear() {
+        for (c in expected.getJSONArray("calendarOffsets").collect { it }) {
+            TimeZone.setDefault(TimeZone.getTimeZone(c.getString("zone")))
+            val instant = java.time.Instant.parse(c.getString("instant")).toEpochMilli()
+            val shifted = localDayStartMillis(instant, c.getInt("days"))
+            val localDate = java.time.Instant.ofEpochMilli(shifted)
+                .atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+            assertEquals(c.getString("zone"), c.getString("localDate"), localDate.toString())
+        }
+    }
+
+    private fun seededRandom(seed: Long): () -> Long {
+        var state = seed
+        return {
+            state = (state * 1_664_525 + 1_013_904_223) and 0xffff_ffffL
+            state
+        }
+    }
+
+    @Test
+    fun seededLedgerTotalsReconcileAcrossCategoriesDaysAndCharts() {
+        val fixture = expected.getJSONObject("seededLedger")
+        val sizes = fixture.getJSONArray("sizes")
+        for (sizeIndex in 0 until sizes.length()) {
+            val size = sizes.getInt(sizeIndex)
+            val random = seededRandom(fixture.getLong("seed"))
+            val expectedMinor = mutableMapOf("expense" to 0L, "income" to 0L, "transfer" to 0L)
+            val rows = List(size) { i ->
+                val next = random()
+                val (type, cents) = when {
+                    i % 17 == 0 -> "transfer" to (10_000 + next % 80_000)
+                    i % 10 == 0 -> "income" to (50_000 + next % 250_000)
+                    else -> "expense" to (150 + next % 25_000)
+                }
+                expectedMinor[type] = expectedMinor.getValue(type) + cents
+                Expense(
+                    id = "seed-$i",
+                    amount = cents / 100.0,
+                    dateMillis = fixture.getLong("startMillis") + (i % fixture.getInt("spanDays")) * 86_400_000L,
+                    categoryId = "seed-category-${i % 7}",
+                    note = "",
+                    transactionType = type,
+                )
+            }
+            fun summarize(part: List<Expense>) =
+                buildInsightsState("EUR", emptyList(), part, "all_time", truncated = false)
+            fun cents(amount: Double) = Math.round(amount * 100)
+            val start = System.nanoTime()
+            val state = summarize(rows)
+            val days = computeDayTotals(rows)
+            println("Financial pipeline $size rows: ${(System.nanoTime() - start) / 1_000_000.0} ms")
+
+            val expense = expectedMinor.getValue("expense")
+            val income = expectedMinor.getValue("income")
+            val transfer = expectedMinor.getValue("transfer")
+            assertEquals(expense / 100.0, state.totalExpenses, 0.0)
+            assertEquals(income / 100.0, state.totalIncome, 0.0)
+            assertEquals(transfer / 100.0, state.totalTransfers, 0.0)
+            assertEquals(expense, state.expensesByCategory.values.sumOf(::cents))
+            assertEquals(expense, days.values.sumOf { cents(it.second) })
+            assertEquals(expense, state.cashFlowTrend.sumOf { cents(it.expense) })
+            assertEquals(income, state.cashFlowTrend.sumOf { cents(it.income) })
+            assertNotNull(state.allTimeAverages)
+
+            fun totals(state: com.aus.ausgegeben.ui.InsightsUiState): List<Long> = listOf(
+                cents(state.totalExpenses), cents(state.totalIncome), cents(state.totalTransfers),
+            )
+            assertEquals(totals(state), totals(summarize(rows.reversed())))
+            val left = totals(summarize(rows.take(1321)))
+            val right = totals(summarize(rows.drop(1321)))
+            assertEquals(totals(state), left.zip(right, Long::plus))
+            val extra = rows.first().copy(id = "temporary-transfer", amount = 0.01, transactionType = "transfer")
+            val withExtra = summarize(rows + extra)
+            assertEquals(income - expense, cents(withExtra.totalIncome) - cents(withExtra.totalExpenses))
+            assertEquals((transfer + 1) / 100.0, withExtra.totalTransfers, 0.0)
+            assertEquals(totals(state), totals(summarize((rows + extra).filterNot { it.id == extra.id })))
+        }
+    }
+
+    @Test
+    fun seededProjectionRoundsOnceAndDisplayCurrencyKeepsValue() {
+        val fixture = expected.getJSONObject("seededLedger")
+        val seed = fixture.getLong("seed")
+        val random = seededRandom(seed)
+        repeat(fixture.getInt("projectionCases")) { i ->
+            val day = i % 31 + 1
+            val actual = random() % 10_000_000
+            val fixed = random() % (actual + 1)
+            val scheduled = random() % 10_000
+            val now = java.time.LocalDate.of(2026, 12, day).atTime(12, 0)
+                .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+            val range = analyticsDateRangeMillis("month:2026-12", now)
+            val pace = checkNotNull(computeSpendingPace(actual / 100.0, range, now, null, scheduled / 100.0, fixed / 100.0))
+            val expectedProjection = fixed + scheduled + Math.round((actual - fixed) * 31.0 / day)
+            assertEquals("seed $seed, case $i", expectedProjection / 100.0, pace.projectedTotal, 0.0)
+            assertTrue(pace.projectedTotal >= actual / 100.0)
+            val value = actual / 100.0
+            for (currency in CurrencyUtils.supportedCurrencies) {
+                val numericDisplay = CurrencyUtils.formatAmount(value, currency, language = "en")
+                    .filter { it in '0'..'9' || it == '.' || it == ',' }
+                assertEquals(value, checkNotNull(CurrencyUtils.parseAmount(numericDisplay, Locale.US)), 0.0)
+            }
+        }
+    }
+
+    @Test
     fun monthRangesResolveAtLocalMidnightIncludingDst() {
         val wanted = expected.getJSONObject("periodRanges")
         for (key in wanted.keys()) {

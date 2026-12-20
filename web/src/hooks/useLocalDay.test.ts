@@ -50,6 +50,24 @@ describe('watchLocalDay', () => {
     stop();
   });
 
+  it('recomputes the local day when the device time zone changes', () => {
+    const originalZone = process.env.TZ;
+    const t = targets();
+    const seen: number[] = [];
+    vi.setSystemTime(Date.parse('2027-01-01T00:30:00Z'));
+    process.env.TZ = 'UTC';
+    const stop = watchLocalDay((d) => seen.push(d), t);
+    try {
+      process.env.TZ = 'America/Los_Angeles';
+      t.focus.dispatchEvent(new Event('focus'));
+      expect(seen).toEqual([Date.parse('2026-12-31T08:00:00Z')]);
+    } finally {
+      stop();
+      if (originalZone === undefined) delete process.env.TZ;
+      else process.env.TZ = originalZone;
+    }
+  });
+
   it('ignores visibility events while the page is hidden', () => {
     vi.setSystemTime(new Date(2026, 10, 14, 22, 0));
     const t = targets();
