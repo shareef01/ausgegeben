@@ -347,7 +347,7 @@ class FinancialParityTest {
     }
 
     @Test
-    fun onlyRowsMatchingAnEnabledMonthlyOrYearlyTemplateAreRecurringBills() {
+    fun oneActualRowPerMatchingMonthlyOrYearlyOccurrenceIsFixed() {
         val section = expected.getJSONObject("fixedCost")
         val templateJson = section.getJSONArray("templates")
         val templates = (0 until templateJson.length()).map { i ->
@@ -358,15 +358,20 @@ class FinancialParityTest {
         val cases = section.getJSONArray("cases")
         for (i in 0 until cases.length()) {
             val c = cases.getJSONObject(i)
-            val row = Expense(
-                id = "fixed-$i",
-                amount = c.getDouble("amount"),
-                dateMillis = 1768474800000L,
-                categoryId = c.getString("categoryId"),
-                note = "",
-                transactionType = c.getString("transactionType"),
-            )
-            assertEquals(c.getString("case"), c.getBoolean("fixed"), isFixedCost(row, templates))
+            val now = c.optLong("nowMillis", 1768474800000L)
+            val (start, end) = checkNotNull(analyticsDateRangeMillis(c.optString("month", "month:2026-01"), now))
+            val rows = List(c.optInt("copies", 1)) { index ->
+                Expense(
+                    id = "fixed-$index",
+                    amount = c.getDouble("amount"),
+                    dateMillis = now,
+                    categoryId = c.getString("categoryId"),
+                    note = "",
+                    transactionType = c.getString("transactionType"),
+                )
+            }
+            val actual = recurringMonthSpending(templates, rows, now, start, end)
+            assertMoney(if (c.getBoolean("fixed")) c.getDouble("amount") else 0.0, actual.fixedMinor / 100.0, c.getString("case"))
         }
     }
 
@@ -391,8 +396,9 @@ class FinancialParityTest {
                 transactionType = o.getString("transactionType"),
             )
         }
-        val actual = pendingRecurringBills(templates, rows, section.getLong("nowMillis"), section.getLong("rangeStart"), section.getLong("rangeEnd"))
-        assertMoney(section.getDouble("total"), actual, "pending bills")
+        val actual = recurringMonthSpending(templates, rows, section.getLong("nowMillis"), section.getLong("rangeStart"), section.getLong("rangeEnd"))
+        assertMoney(section.getDouble("total"), actual.pendingMinor / 100.0, "pending bills")
+        assertMoney(section.getDouble("recordedFixed"), actual.fixedMinor / 100.0, "actual fixed spending")
     }
 
     @Test

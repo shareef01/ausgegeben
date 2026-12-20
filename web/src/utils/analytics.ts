@@ -383,55 +383,21 @@ export function computeSpendingPace(
   };
 }
 
-/**
- * Whether [expense] is a recurring bill for the spending pace: an expense with the same
- * category and amount (to the cent) as an enabled monthly or yearly expense template.
- *
- * Rows a template generates always match it, and so does the same bill logged by hand
- * (rent entered before its template existed). Daily and weekly templates are left out on
- * purpose: they recur within the month, so extrapolating them is already right.
- * Mirrors Android `isFixedCost`.
- */
-export function isFixedCost(expense: Expense, templates: readonly RecurringTemplate[]): boolean {
-  if (!isExpense(expense)) return false;
-  const minor = toMinorUnits(expense.amount);
-  return templates.some(
-    (t) =>
-      t.enabled &&
-      t.transactionType === 'expense' &&
-      (t.frequency === 'monthly' || t.frequency === 'yearly') &&
-      t.categoryId === expense.categoryId &&
-      toMinorUnits(t.amount) === minor,
-  );
-}
-
-/** Upper bound per template: a monthly or yearly bill is due at most a few times in a month. */
 const MAX_PENDING_PER_TEMPLATE = 31;
 
 /**
- * Recurring bills due from `nowMillis` to the end of the month that have not been recorded
- * yet, for the spending pace. Only enabled monthly and yearly expense templates count (the
- * same ones `isFixedCost` counts once); daily and weekly ones are already in the daily
- * average. "Today" and the dates are each template's local days. An occurrence belongs to
- * the month its generated row will land in: the row is stamped at the start of its day in
- * the template's zone (`occurrenceMillis`), so that instant is compared with the range.
- *
- * Bills are matched to the month's rows by category and amount, the way `isFixedCost`
- * matches them, and by count rather than by date: a bill paid by hand a few days before or
- * after its due date still covers it. For each category and amount, the month's
- * occurrences are those already generated (before the template's cursor, `nextIndex`),
- * those overdue (the next sync generates them) and those still due. Rows cover the
- * generated and overdue ones first; any rows left over cover bills still due, and only
- * the rest are added. `expenses` must be the month's rows.
- * Returns the total in currency units. Mirrors Android `pendingRecurringBills`.
+ * Match active-month monthly and yearly obligations to rows by category and cents.
+ * A matching row can stand in for an early manual payment. The occurrence count
+ * caps how many actual rows are treated as fixed, and generated/overdue obligations
+ * have first claim on matches before subsequent bills are considered covered.
  */
-export function pendingRecurringBills(
+export function recurringMonthSpending(
   templates: readonly RecurringTemplate[],
   expenses: readonly Expense[],
   nowMillis: number,
   rangeStartMillis: number,
   rangeEndMillis: number,
-): number {
+): { fixedMinor: number; pendingMinor: number } {
   type Bills = { amountMinor: number; recordedOrOverdue: number; due: number };
   const byKey = new Map<string, Bills>();
   const keyOf = (categoryId: string, amountMinor: number) => JSON.stringify([categoryId, amountMinor]);
@@ -439,41 +405,50 @@ export function pendingRecurringBills(
     if (!t.enabled || t.transactionType !== 'expense' || !Number.isInteger(t.nextIndex)) continue;
     if (t.frequency !== 'monthly' && t.frequency !== 'yearly') continue;
     const today = localDateAt(nowMillis, t.timeZone);
-    const inRange = (date: string) => {
-      const millis = occurrenceMillis(date, t.timeZone);
-      return millis >= rangeStartMillis && millis < rangeEndMillis;
-    };
     const amountMinor = toMinorUnits(t.amount);
     const key = keyOf(t.categoryId, amountMinor);
     const bills = byKey.get(key) ?? { amountMinor, recordedOrOverdue: 0, due: 0 };
     // Generated this month: walk back from the cursor until the month starts.
     for (let index = t.nextIndex - 1, n = 0; index >= 0 && n < MAX_PENDING_PER_TEMPLATE; index--, n++) {
       const date = occurrenceDate(t, index);
-      if (date === null || occurrenceMillis(date, t.timeZone) < rangeStartMillis) break;
-      if (inRange(date)) bills.recordedOrOverdue++;
+      if (date === null) break;
+      const millis = occurrenceMillis(date, t.timeZone);
+      if (millis < rangeStartMillis) break;
+      if (millis < rangeEndMillis) bills.recordedOrOverdue++;
     }
     // Not generated yet: overdue ones the next sync records, then the ones still due.
     for (let index = t.nextIndex, n = 0; n < MAX_PENDING_PER_TEMPLATE; index++, n++) {
       const date = occurrenceDate(t, index);
-      if (date === null || occurrenceMillis(date, t.timeZone) >= rangeEndMillis) break;
-      if (!inRange(date)) continue;
+      if (date === null) break;
+      const millis = occurrenceMillis(date, t.timeZone);
+      if (millis >= rangeEndMillis) break;
+      if (millis < rangeStartMillis) continue;
       if (date < today) bills.recordedOrOverdue++;
       else bills.due++;
     }
     byKey.set(key, bills);
   }
-  const rows = new Map<string, number>();
+  const cutoff = startOfTomorrowMillis(nowMillis);
+  const rows = new Map<string, { all: number; actual: number }>();
   for (const e of expenses) {
-    if (!isExpense(e)) continue;
+    if (!isExpense(e) || e.deleted || e.dateMillis < rangeStartMillis || e.dateMillis >= rangeEndMillis) continue;
     const key = keyOf(e.categoryId, toMinorUnits(e.amount));
-    if (byKey.has(key)) rows.set(key, (rows.get(key) ?? 0) + 1);
+    if (!byKey.has(key)) continue;
+    const counts = rows.get(key) ?? { all: 0, actual: 0 };
+    counts.all++;
+    if (e.dateMillis < cutoff) counts.actual++;
+    rows.set(key, counts);
   }
-  let totalMinor = 0;
+  let fixedMinor = 0;
+  let pendingMinor = 0;
   for (const [key, bills] of byKey) {
-    const paidEarly = Math.min(bills.due, Math.max(0, (rows.get(key) ?? 0) - bills.recordedOrOverdue));
-    totalMinor += (bills.due - paidEarly) * bills.amountMinor;
+    const counts = rows.get(key);
+    const paidEarly = Math.min(bills.due, Math.max(0, (counts?.all ?? 0) - bills.recordedOrOverdue));
+    const fixedCount = Math.min(counts?.actual ?? 0, bills.recordedOrOverdue + bills.due);
+    fixedMinor += fixedCount * bills.amountMinor;
+    pendingMinor += (bills.due - paidEarly) * bills.amountMinor;
   }
-  return fromMinorUnits(totalMinor);
+  return { fixedMinor, pendingMinor };
 }
 
 export function computeCategoryMovers(
@@ -528,9 +503,8 @@ export function computeCategoryMovers(
  * While [rangeMillis] contains [nowMillis] (the month is in progress), rows dated after
  * today are scheduled rather than spent: the comparison and movers use only rows up to
  * today (`priorExpenses` is already cut to the same days), and the pace card extrapolates
- * those and then adds the scheduled spending once. Recurring bills among them ([templates],
- * see `isFixedCost`) are counted once too instead of being extrapolated, and so are monthly
- * and yearly bills still due this month that have no row yet (`pendingRecurringBills`). Movers are empty without prior data,
+ * those and then adds the scheduled spending once. Matching monthly and yearly bills are
+ * counted once, including commitments still due without a transaction. Movers are empty without prior data,
  * where every category would otherwise read "€0.00 → X" under "first recorded month".
  */
 export function computePeriodInsights(
@@ -549,6 +523,9 @@ export function computePeriodInsights(
   const current = computeTotals(toDate);
   const prior = computeTotals(priorExpenses);
   const hasPriorData = hasComparableData(priorExpenses);
+  const recurring = inProgress && templates.length > 0
+    ? recurringMonthSpending(templates, expenses, nowMillis, rangeMillis[0], rangeMillis[1])
+    : { fixedMinor: 0, pendingMinor: 0 };
 
   return {
     comparison: computePeriodComparison(
@@ -565,10 +542,9 @@ export function computePeriodInsights(
       monthlyBudget,
       // Bills dated after today count once: rows logged ahead and bills not recorded yet.
       fromMinorUnits(
-        toMinorUnits(computeTotals(scheduled).totalExpenses) +
-          (inProgress ? toMinorUnits(pendingRecurringBills(templates, expenses, nowMillis, rangeMillis[0], rangeMillis[1])) : 0),
+        toMinorUnits(computeTotals(scheduled).totalExpenses) + recurring.pendingMinor,
       ),
-      computeTotals(toDate.filter((e) => isFixedCost(e, templates))).totalExpenses,
+      fromMinorUnits(recurring.fixedMinor),
     ),
     categoryMovers: hasPriorData
       ? computeCategoryMovers(

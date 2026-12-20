@@ -236,54 +236,22 @@ fun computeSpendingPace(
     )
 }
 
-/**
- * Whether [expense] is a recurring bill for the spending pace: an expense with the same
- * category and amount (to the cent) as an enabled monthly or yearly expense template.
- *
- * Rows a template generates always match it, and so does the same bill logged by hand
- * (rent entered before its template existed). Daily and weekly templates are left out on
- * purpose: they recur within the month, so extrapolating them is already right.
- * Mirrors web `isFixedCost`.
- */
-fun isFixedCost(expense: Expense, templates: List<RecurringTemplate>): Boolean {
-    if (!expense.isExpense()) return false
-    val minor = CurrencyUtils.toMinorUnits(expense.amount)
-    return templates.any { t ->
-        t.enabled &&
-            t.transactionType == "expense" &&
-            (t.frequency == "monthly" || t.frequency == "yearly") &&
-            t.categoryId == expense.categoryId &&
-            CurrencyUtils.toMinorUnits(t.amount) == minor
-    }
-}
-
-/** Upper bound per template: a monthly or yearly bill is due at most a few times in a month. */
 private const val MAX_PENDING_PER_TEMPLATE = 31
 
+data class RecurringMonthSpending(val fixedMinor: Long = 0, val pendingMinor: Long = 0)
+
 /**
- * Recurring bills due from [nowMillis] to the end of the month that have not been recorded
- * yet, for the spending pace. Only enabled monthly and yearly expense templates count (the
- * same ones [isFixedCost] counts once); daily and weekly ones are already in the daily
- * average. "Today" and the dates are each template's local days. An occurrence belongs to
- * the month its generated row will land in: the row is stamped at the start of its day in
- * the template's zone ([Recurrence.millis]), so that instant is compared with the range.
- *
- * Bills are matched to the month's rows by category and amount, the way [isFixedCost]
- * matches them, and by count rather than by date: a bill paid by hand a few days before or
- * after its due date still covers it. For each category and amount, the month's
- * occurrences are those already generated (before the template's cursor, `nextIndex`),
- * those overdue (the next sync generates them) and those still due. Rows cover the
- * generated and overdue ones first; any rows left over cover bills still due, and only
- * the rest are added. [expenses] must be the month's rows.
- * Returns the total in currency units. Mirrors web `pendingRecurringBills`.
+ * Match active-month monthly and yearly obligations to rows by category and cents.
+ * The occurrence count caps fixed spending. Generated or overdue obligations have
+ * first claim on matching rows before subsequent bills are considered covered.
  */
-fun pendingRecurringBills(
+fun recurringMonthSpending(
     templates: List<RecurringTemplate>,
     expenses: List<Expense>,
     nowMillis: Long,
     rangeStartMillis: Long,
     rangeEndMillis: Long,
-): Double {
+): RecurringMonthSpending {
     class Bills(val amountMinor: Long) {
         var recordedOrOverdue = 0
         var due = 0
@@ -316,18 +284,27 @@ fun pendingRecurringBills(
             if (date < today) bills.recordedOrOverdue++ else bills.due++
         }
     }
-    val rows = HashMap<Pair<String, Long>, Int>()
-    for (e in expenses) {
-        if (!e.isExpense()) continue
-        val key = e.categoryId to CurrencyUtils.toMinorUnits(e.amount)
-        if (key in byKey) rows[key] = (rows[key] ?: 0) + 1
+    val cutoff = startOfTomorrowMillis(nowMillis)
+    class RowCounts(var all: Int = 0, var actual: Int = 0)
+    val rows = HashMap<Pair<String, Long>, RowCounts>()
+    for (expense in expenses) {
+        if (!expense.isExpense() || expense.deleted || expense.dateMillis !in rangeStartMillis until rangeEndMillis) continue
+        val key = expense.categoryId to CurrencyUtils.toMinorUnits(expense.amount)
+        if (key !in byKey) continue
+        val counts = rows.getOrPut(key) { RowCounts() }
+        counts.all++
+        if (expense.dateMillis < cutoff) counts.actual++
     }
-    var totalMinor = 0L
+    var fixedMinor = 0L
+    var pendingMinor = 0L
     for ((key, bills) in byKey) {
-        val paidEarly = ((rows[key] ?: 0) - bills.recordedOrOverdue).coerceIn(0, bills.due)
-        totalMinor += (bills.due - paidEarly) * bills.amountMinor
+        val counts = rows[key]
+        val paidEarly = ((counts?.all ?: 0) - bills.recordedOrOverdue).coerceIn(0, bills.due)
+        val fixedCount = minOf(counts?.actual ?: 0, bills.recordedOrOverdue + bills.due)
+        fixedMinor += fixedCount * bills.amountMinor
+        pendingMinor += (bills.due - paidEarly) * bills.amountMinor
     }
-    return CurrencyUtils.fromMinorUnits(totalMinor)
+    return RecurringMonthSpending(fixedMinor, pendingMinor)
 }
 
 fun computeCategoryMovers(

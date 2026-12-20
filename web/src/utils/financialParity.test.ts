@@ -9,8 +9,7 @@ import {
   computeTotals,
   formatCsvAmount,
   groupByCategory,
-  isFixedCost,
-  pendingRecurringBills,
+  recurringMonthSpending,
 } from '@/utils/analytics';
 import { analyticsDateRangeMillis, dayKey } from '@/utils/periodUtils';
 import { budgetAllocation, categoryBudgetProgress, type CategoryBudget } from '@/services/categoryBudgets';
@@ -195,18 +194,21 @@ describe('financial parity fixture (shared with Android FinancialParityTest)', (
     }
   });
 
-  it('treats only rows matching an enabled monthly or yearly template as recurring bills', () => {
+  it('treats one actual row per matching monthly or yearly occurrence as fixed', () => {
     const templates: RecurringTemplate[] = expected.fixedCost.templates;
     for (const c of expected.fixedCost.cases) {
-      const row: Expense = {
-        id: c.case,
+      const now = c.nowMillis ?? 1768474800000;
+      const range = analyticsDateRangeMillis(c.month ?? 'month:2026-01', now)!;
+      const rows: Expense[] = Array.from({ length: c.copies ?? 1 }, (_, index) => ({
+        id: `fixed-${index}`,
         amount: c.amount,
-        dateMillis: 1768474800000,
+        dateMillis: now,
         categoryId: c.categoryId,
         note: '',
         transactionType: c.transactionType,
-      };
-      expect(isFixedCost(row, templates), c.case).toBe(c.fixed);
+      }));
+      expect(recurringMonthSpending(templates, rows, now, range[0], range[1]).fixedMinor / 100, c.case)
+        .toBe(c.fixed ? c.amount : 0);
     }
   });
 
@@ -214,7 +216,9 @@ describe('financial parity fixture (shared with Android FinancialParityTest)', (
     const section = expected.pendingBills;
     const templates: RecurringTemplate[] = section.templates;
     const rows: Expense[] = section.expenses;
-    expect(pendingRecurringBills(templates, rows, section.nowMillis, section.rangeStart, section.rangeEnd)).toBe(section.total);
+    const amounts = recurringMonthSpending(templates, rows, section.nowMillis, section.rangeStart, section.rangeEnd);
+    expect(amounts.pendingMinor / 100).toBe(section.total);
+    expect(amounts.fixedMinor / 100).toBe(section.recordedFixed);
   });
 
   it('resolves month ranges at local midnight, including the DST month', () => {

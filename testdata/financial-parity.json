@@ -215,7 +215,7 @@
       }
     ],
     "fixedCost": {
-      "note": "A row is a recurring bill for the spending pace when it is an expense with the same category and amount (to the cent) as an enabled monthly or yearly expense template. Daily and weekly templates recur within the month, so their rows stay in the daily average.",
+      "note": "One actual row can match each scheduled occurrence in the selected month. Daily and weekly templates stay in the daily average.",
       "templates": [
         { "id": "6f1c2a10-5b7e-4c1d-9a2b-1d3e5f7a9b01", "amount": 950.0, "categoryId": "cat-rent", "note": "Rent", "transactionType": "expense", "frequency": "monthly", "interval": 1, "startDate": "2026-01-01", "endDate": null, "timeZone": "Europe/Berlin", "enabled": true, "nextIndex": 1, "nextDate": "2026-02-01", "createdAt": 1767222000000, "updatedAt": 1767222000000 },
         { "id": "6f1c2a10-5b7e-4c1d-9a2b-1d3e5f7a9b02", "amount": 365.0, "categoryId": "cat-bus", "note": "Annual transit pass", "transactionType": "expense", "frequency": "yearly", "interval": 1, "startDate": "2026-01-02", "endDate": null, "timeZone": "Europe/Berlin", "enabled": true, "nextIndex": 1, "nextDate": "2027-01-02", "createdAt": 1767222000000, "updatedAt": 1767222000000 },
@@ -230,7 +230,9 @@
         { "case": "weekly template stays in the daily average", "amount": 42.5, "categoryId": "cat-food", "transactionType": "expense", "fixed": false },
         { "case": "disabled template", "amount": 12.99, "categoryId": "cat-food", "transactionType": "expense", "fixed": false },
         { "case": "income is never a bill", "amount": 950.0, "categoryId": "cat-rent", "transactionType": "income", "fixed": false },
-        { "case": "transfer is never a bill", "amount": 950.0, "categoryId": "cat-rent", "transactionType": "transfer", "fixed": false }
+        { "case": "transfer is never a bill", "amount": 950.0, "categoryId": "cat-rent", "transactionType": "transfer", "fixed": false },
+        { "case": "two identical actual rows and one obligation", "amount": 950.0, "categoryId": "cat-rent", "transactionType": "expense", "fixed": true, "copies": 2 },
+        { "case": "annual pass outside its billing month", "amount": 365.0, "categoryId": "cat-bus", "transactionType": "expense", "fixed": false, "month": "month:2026-02", "nowMillis": 1771153200000 }
       ]
     },
     "pendingBills": {
@@ -256,7 +258,8 @@
         {"id": "pb-2", "amount": 45.0, "categoryId": "cat-insurance", "dateMillis": 1768208400000, "transactionType": "expense", "note": "Insurance, paid 13 days early"},
         {"id": "pb-3", "amount": 9.99, "categoryId": "cat-apps", "dateMillis": 1767567600000, "transactionType": "expense", "note": "App subscription A, generated on the 5th"}
       ],
-      "total": 979.99
+      "total": 979.99,
+      "recordedFixed": 54.99
     },
     "periodRanges": {
       "month:2026-01": [1767222000000, 1769900400000],

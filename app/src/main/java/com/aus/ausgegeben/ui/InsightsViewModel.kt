@@ -26,8 +26,8 @@ import com.aus.ausgegeben.util.computeCategoryMovers
 import com.aus.ausgegeben.util.computePeriodComparison
 import com.aus.ausgegeben.util.computeSpendingPace
 import com.aus.ausgegeben.util.isComparisonToDate
-import com.aus.ausgegeben.util.isFixedCost
-import com.aus.ausgegeben.util.pendingRecurringBills
+import com.aus.ausgegeben.util.RecurringMonthSpending
+import com.aus.ausgegeben.util.recurringMonthSpending
 import com.aus.ausgegeben.util.localDayFlow
 import com.aus.ausgegeben.util.previousPeriodRange
 import com.aus.ausgegeben.util.startOfTomorrowMillis
@@ -314,7 +314,6 @@ internal fun buildInsightsState(
         var toDateExpenses = 0L
         var toDateIncome = 0L
         var scheduledExpenses = 0L
-        var fixedExpenses = 0L
         val toDateExpenseTotals = mutableMapOf<String, Long>()
         for (expense in scoped) {
             val scheduled = inProgress && expense.dateMillis >= cutoff
@@ -326,18 +325,16 @@ internal fun buildInsightsState(
                         scheduledExpenses += minor
                     } else {
                         toDateExpenses += minor
-                        if (isFixedCost(expense, recurringTemplates)) fixedExpenses += minor
                         toDateExpenseTotals[expense.categoryId] =
                             (toDateExpenseTotals[expense.categoryId] ?: 0L) + minor
                     }
                 }
             }
         }
-        // Monthly and yearly bills still due this month with no row yet are added once too.
-        if (inProgress) {
-            scheduledExpenses += CurrencyUtils.toMinorUnits(
-                pendingRecurringBills(recurringTemplates, scoped, nowMillis, range.first, range.second)
-            )
+        val recurring = if (inProgress && recurringTemplates.isNotEmpty()) {
+            recurringMonthSpending(recurringTemplates, scoped, nowMillis, range.first, range.second)
+        } else {
+            RecurringMonthSpending()
         }
 
         comparison = computePeriodComparison(
@@ -353,8 +350,8 @@ internal fun buildInsightsState(
             rangeMillis = range,
             nowMillis = nowMillis,
             monthlyBudget = monthlyBudget,
-            scheduledExpenses = CurrencyUtils.fromMinorUnits(scheduledExpenses),
-            fixedExpenses = CurrencyUtils.fromMinorUnits(fixedExpenses),
+            scheduledExpenses = CurrencyUtils.fromMinorUnits(scheduledExpenses + recurring.pendingMinor),
+            fixedExpenses = CurrencyUtils.fromMinorUnits(recurring.fixedMinor),
         )
 
         // Without a prior period every category would read "0.00 → X", contradicting the
