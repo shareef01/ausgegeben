@@ -16,7 +16,7 @@ import { groupRecordRows } from '@/utils/recordGrouping';
 import type { Expense, Category, TransactionTypeFilter, TransactionSortOrder } from '@/models/types';
 import { formatAmount, colorIntToHex } from '@/utils/currency';
 import { topExpenseCategoryShare } from '@/utils/analytics';
-import { toDateInputValue } from '@/utils/periodUtils';
+import { localDayStartMillis, toDateInputValue } from '@/utils/periodUtils';
 import { upcomingRecurringExpenses } from '@/utils/upcomingRecurring';
 import { formatDueDate } from '@/components/recurringDraft';
 import { useHaptics } from '@/hooks/useHaptics';
@@ -141,7 +141,7 @@ export function RecordView({ onEdit, onAdd }: RecordViewProps) {
   // Scheduled recurring bills due in the next 30 days (clearly distinguished from actuals).
   const upcomingScheduledBills = useMemo(() => {
     const todayIso = toDateInputValue(today);
-    const horizonIso = toDateInputValue(today + 30 * 86_400_000);
+    const horizonIso = toDateInputValue(localDayStartMillis(today, 30));
     const due = upcomingRecurringExpenses(recurringRows, todayIso, horizonIso);
     return { ...due, items: due.items.slice(0, 3) };
   }, [recurringRows, today]);

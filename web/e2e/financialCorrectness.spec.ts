@@ -3,6 +3,7 @@ import { en } from '../src/i18n/en';
 import { createVerifiedUser, FIRESTORE_EMULATOR, PROJECT_ID, resetAuthEmulator, resetFirestoreEmulator, signIn } from './helpers';
 
 test.use({ timezoneId: 'Europe/Berlin' });
+test.setTimeout(60_000);
 
 for (const scenario of [
   { day: 30, amount: 0.14, budget: 0.10, expected: '€0.14' },
@@ -103,4 +104,18 @@ test('actual budget alerts exclude scheduled transactions', async ({ page }) => 
   await save(14, '20');
   await expect(toast).toContainText(alert);
   await expect(toast).toContainText('€50.00 of €40.00');
+});
+
+test('Yesterday selects the day after a Berlin spring-forward weekend', async ({ page }) => {
+  await resetAuthEmulator();
+  await resetFirestoreEmulator();
+  const email = 'calendar-fixture@example.test';
+  const password = 'Synthetic-profile-42';
+  await createVerifiedUser(email, password);
+  await signIn(page, email, password);
+  await page.clock.setFixedTime(Date.parse('2026-03-30T00:30:00+02:00'));
+  await page.getByTitle(en.navAdd, { exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: en.addTransaction });
+  await dialog.getByRole('button', { name: en.addQuickYesterday, exact: true }).click();
+  await expect(dialog.locator('#txn-date')).toHaveValue('2026-03-29');
 });

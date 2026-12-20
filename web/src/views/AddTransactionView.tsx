@@ -14,8 +14,9 @@ import { useRecordSessionStore } from '@/services/recordSessionStore';
 import { expenseRepository } from '@/repositories/expenseRepository';
 import { useRef, useEffect, useLayoutEffect, useCallback, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useCssProps } from '@/utils/cssVars';
-import { dayKey, toDateInputValue, withDateInputValue } from '@/utils/periodUtils';
+import { dayKey, localDayStartMillis, toDateInputValue, withDateInputValue } from '@/utils/periodUtils';
 import { useHaptics } from '@/hooks/useHaptics';
+import { useLocalDay } from '@/hooks/useLocalDay';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useBodyScrollLock } from '@/hooks/useBodyScrollLock';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
@@ -195,8 +196,9 @@ export function AddTransactionView({
     ) ?? null;
   }, [vm.isEditing, parsedExprAmount, vm.form.categoryId, vm.form.dateMillis, vm.form.transactionType, recentExpenses]);
 
-  const todayIso = toDateInputValue(Date.now());
-  const yesterdayIso = toDateInputValue(Date.now() - 86_400_000);
+  const today = useLocalDay();
+  const todayIso = toDateInputValue(today);
+  const yesterdayIso = toDateInputValue(localDayStartMillis(today, -1));
   const currentDateIso = toDateInputValue(vm.form.dateMillis);
 
   const handleCategoryKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {

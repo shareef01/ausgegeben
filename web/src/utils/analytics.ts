@@ -7,7 +7,7 @@ import type {
   CategoryMover,
   AllTimeAverages,
 } from '@/models/types';
-import { analyticsDateRangeMillis, dayKey } from '@/utils/periodUtils';
+import { analyticsDateRangeMillis, dayKey, localDayStartMillis } from '@/utils/periodUtils';
 import { getLocale, localeTag } from '@/i18n';
 import { fromMinorUnits, toMinorUnits } from '@/utils/money';
 import { localDateAt, occurrenceDate, occurrenceMillis, type RecurringTemplate } from '@/services/recurrence';
@@ -35,8 +35,7 @@ export function hasComparableData(expenses: Expense[]): boolean {
 
 /** Local midnight at the start of tomorrow: rows dated at or after it have not happened yet. */
 export function startOfTomorrowMillis(nowMillis = Date.now()): number {
-  const d = new Date(nowMillis);
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 0, 0, 0, 0).getTime();
+  return localDayStartMillis(nowMillis, 1);
 }
 
 /**
@@ -303,7 +302,7 @@ export function computePeriodComparison(
  * @param currentExpenses spending that has already happened (in an active month: dated today or earlier)
  * @param scheduledExpenses spending dated after today in an active month. It is added to the
  *   projection once rather than extrapolated, and ignored for past and future months.
- * @param fixedExpenses the part of [currentExpenses] that is a recurring bill (`isFixedCost`).
+ * @param fixedExpenses the part of [currentExpenses] that is a matched recurring bill.
  *   In an active month it is counted once, and only the rest sets the daily average that is
  *   projected over the month: rent paid on the 1st no longer reads as rent every day.
  */

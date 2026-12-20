@@ -116,14 +116,7 @@ fun computePeriodComparison(
 
 /** Local midnight at the start of tomorrow: rows dated at or after it have not happened yet. */
 fun startOfTomorrowMillis(nowMillis: Long = System.currentTimeMillis()): Long =
-    Calendar.getInstance().apply {
-        timeInMillis = nowMillis
-        set(Calendar.HOUR_OF_DAY, 0)
-        set(Calendar.MINUTE, 0)
-        set(Calendar.SECOND, 0)
-        set(Calendar.MILLISECOND, 0)
-        add(Calendar.DAY_OF_MONTH, 1)
-    }.timeInMillis
+    localDayStartMillis(nowMillis, plusDays = 1)
 
 /**
  * Rows that count toward a period's totals on [todayStartMillis]: while the period includes
@@ -150,7 +143,7 @@ fun rowsCountedToDate(
  * @param scheduledExpenses spending dated after today in an active month. People log rent or a
  *   bill before it is due; it is added to the projection once rather than extrapolated as daily
  *   spending, and ignored for past and future months. Mirrors web's computeSpendingPace.
- * @param fixedExpenses the part of [currentExpenses] that is a recurring bill ([isFixedCost]).
+ * @param fixedExpenses the part of [currentExpenses] that is a matched recurring bill.
  *   In an active month it is counted once, and only the rest sets the daily average that is
  *   projected over the month: rent paid on the 1st no longer reads as rent every day.
  */

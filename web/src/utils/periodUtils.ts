@@ -152,6 +152,12 @@ export function formatRelativeTimestamp(millis: number, locale?: Locale, now = D
   return `${formatDateLabel(millis, locale)}, ${time}`;
 }
 
+/** Local midnight offset by calendar days, including across daylight-saving changes. */
+export function localDayStartMillis(millis: number, days = 0): number {
+  const date = new Date(millis);
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days).getTime();
+}
+
 /** `yyyy-mm-dd` of the local calendar day of [millis], for `<input type="date">`. */
 export function toDateInputValue(millis: number): string {
   const d = new Date(millis);
