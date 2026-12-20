@@ -28,5 +28,5 @@ interface ExpenseActions {
     suspend fun updateExpense(expense: Expense, original: Expense? = null): Result<Unit>
     suspend fun deleteExpense(expense: Expense): Result<Unit>
     suspend fun duplicateExpense(expense: Expense): Result<Unit>
-    suspend fun sumMonthExpenses(excludeExpenseId: String = ""): Double
+    suspend fun sumMonthExpenses(startMillis: Long, endMillis: Long, excludeExpenseId: String = ""): Double
 }

@@ -4,7 +4,7 @@ import { expenseRepository, EmailNotVerifiedError, UNCATEGORIZED_ID } from '@/re
 import { formatAmount, formatAmountForInput } from '@/utils/currency';
 import { parseAmountExpression } from '@/utils/amountExpression';
 import { fromMinorUnits, toMinorUnits } from '@/utils/money';
-import { isInThisMonth, thisMonthRange } from '@/utils/periodUtils';
+import { thisMonthRange } from '@/utils/periodUtils';
 import { startOfTomorrowMillis } from '@/utils/analytics';
 import { clearStoredDraft, readStoredDraft, writeStoredDraft } from '@/utils/draftStorage';
 import { isTransactionDraftDirty } from '@/viewmodels/transactionDirty';
@@ -349,15 +349,13 @@ export function useAddTransactionViewModel(expenseId?: string) {
     excludeExpenseId?: string,
   ): Promise<string | undefined> => {
     if (type !== 'expense') return undefined;
-    // The monthly budget only covers this month. A transaction dated in another month
-    // never adds to this month's spend, so projecting spent + newAmount for it raised a
-    // false "budget exceeded" alert for every backdated (or forward-dated) entry.
-    if (!isInThisMonth(dateMillis)) return undefined;
+    const now = Date.now();
+    const [start, end] = thisMonthRange(now);
+    // Saving a scheduled row should leave the actual-spending status unchanged.
+    const spentToDateEnd = Math.min(end, startOfTomorrowMillis(now));
+    if (dateMillis < start || dateMillis >= spentToDateEnd) return undefined;
     const { monthlyBudget, currency } = usePreferencesStore.getState();
     if (!monthlyBudget || monthlyBudget <= 0) return undefined;
-    const [start, end] = thisMonthRange();
-    // Match BudgetProgressBar F-05 contract: count actual spending up to today only.
-    const spentToDateEnd = Math.min(end, startOfTomorrowMillis());
     // Exclude the just-saved expense so we can project spent + newAmount without double-counting.
     const spent = await expenseRepository.sumMonthExpenses(start, spentToDateEnd, excludeExpenseId);
     const projectedMinor = toMinorUnits(spent) + toMinorUnits(newAmount);

@@ -767,7 +767,7 @@ class ExpenseViewModelTest {
         override suspend fun duplicateExpense(expense: Expense): Result<Unit> =
             duplicateResult
 
-        override suspend fun sumMonthExpenses(excludeExpenseId: String) = 0.0
+        override suspend fun sumMonthExpenses(startMillis: Long, endMillis: Long, excludeExpenseId: String) = 0.0
     }
 
     private class FakeTransactionPreferences : TransactionPreferences {

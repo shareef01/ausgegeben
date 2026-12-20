@@ -15,6 +15,7 @@ import com.aus.ausgegeben.util.AnalyticsPeriod
 import com.aus.ausgegeben.util.CurrencyUtils
 import com.aus.ausgegeben.util.dateRangeMillis
 import com.aus.ausgegeben.util.datePickerMillisToLocalDayStart
+import com.aus.ausgegeben.util.startOfTomorrowMillis
 import com.aus.ausgegeben.util.runSuspendCatching
 import com.aus.ausgegeben.util.withLocalTimeOfDay
 import kotlinx.coroutines.CancellationException
@@ -373,13 +374,13 @@ class AddExpenseViewModel @Inject constructor(
         excludeExpenseId: String,
     ): String? {
         if (type != TransactionType.EXPENSE) return null
-        // The monthly budget only covers this month. A transaction dated in another month
-        // never adds to this month's spend, so projecting spent + newAmount for it raised a
-        // false "budget exceeded" alert for every backdated (or forward-dated) entry.
-        val thisMonth = AnalyticsPeriod.THIS_MONTH.dateRangeMillis() ?: return null
-        if (dateMillis !in thisMonth.first until thisMonth.second) return null
+        val now = System.currentTimeMillis()
+        val (start, end) = AnalyticsPeriod.THIS_MONTH.dateRangeMillis(now) ?: return null
+        // Saving a scheduled row should leave the actual-spending status unchanged.
+        val spentToDateEnd = minOf(end, startOfTomorrowMillis(now))
+        if (dateMillis !in start until spentToDateEnd) return null
         val budget = preferenceManager.monthlyBudgetFlow.first() ?: return null
-        val spent = expenseActions.sumMonthExpenses(excludeExpenseId)
+        val spent = expenseActions.sumMonthExpenses(start, spentToDateEnd, excludeExpenseId)
         val projectedMinor = CurrencyUtils.toMinorUnits(spent) + CurrencyUtils.toMinorUnits(newAmount)
         if (projectedMinor <= CurrencyUtils.toMinorUnits(budget)) return null
         val projected = CurrencyUtils.fromMinorUnits(projectedMinor)

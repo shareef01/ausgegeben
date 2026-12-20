@@ -59,3 +59,48 @@ for (const scenario of [
     }
   });
 }
+
+test('actual budget alerts exclude scheduled transactions', async ({ page }) => {
+  await resetAuthEmulator();
+  await resetFirestoreEmulator();
+  const email = 'budget-fixture@example.test';
+  const password = 'Synthetic-profile-42';
+  await createVerifiedUser(email, password);
+  await signIn(page, email, password);
+  const category = await page.evaluate(async () => {
+    const repoPath = '/src/repositories/expenseRepository.ts';
+    const prefsPath = '/src/services/preferencesStore.ts';
+    const { expenseRepository } = await import(/* @vite-ignore */ repoPath);
+    const { usePreferencesStore } = await import(/* @vite-ignore */ prefsPath);
+    await expenseRepository.ensureSeeded();
+    usePreferencesStore.getState().setMonthlyBudget(40);
+    return (await expenseRepository.getAllCategories()).find(
+      (row: { transactionType: string }) => row.transactionType === 'expense',
+    ).name as string;
+  });
+  const today = new Date();
+  const localToday = new Date(today.getFullYear(), today.getMonth(), 14, 12);
+  await page.clock.setFixedTime(localToday);
+  const datePrefix = `${localToday.getFullYear()}-${String(localToday.getMonth() + 1).padStart(2, '0')}`;
+  const alert = en.errorBudgetExceeded.split(':')[0];
+  const toast = page.locator('.toast-host__message');
+
+  async function save(day: number, amount: string) {
+    await page.getByTitle(en.navAdd, { exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: en.addTransaction });
+    await dialog.getByLabel(en.addAmountLabel, { exact: true }).fill(amount);
+    await dialog.locator('#txn-date').fill(`${datePrefix}-${day}`);
+    await dialog.locator('.add-txn__cats').getByRole('button', { name: category, exact: true }).click();
+    await dialog.getByRole('button', { name: en.actionSave, exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(toast).toContainText(en.transactionSaved);
+  }
+
+  await save(15, '50');
+  await expect(toast).toHaveText(en.transactionSaved);
+  await save(14, '30');
+  await expect(toast).toHaveText(en.transactionSaved);
+  await save(14, '20');
+  await expect(toast).toContainText(alert);
+  await expect(toast).toContainText('€50.00 of €40.00');
+});

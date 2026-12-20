@@ -319,6 +319,30 @@ class AddExpenseViewModelTest {
     }
 
     @Test
+    fun saveExpense_futureDateDoesNotQueryActualBudget() = runTest(dispatcher) {
+        fakePreferences.monthlyBudget.value = 100.0
+        fakeExpenses.sumMonthResult = 95.0
+        viewModel.onCategorySelect(expenseCategory)
+        viewModel.onAmountChange("10,00")
+        val tomorrow = java.time.LocalDate.now().plusDays(1)
+        viewModel.onDateChange(tomorrow.atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli())
+
+        var success = false
+        var alert: String? = null
+        viewModel.saveExpense(
+            TransactionType.EXPENSE,
+            onSuccess = { success = true },
+            onError = {},
+            onBudgetAlert = { alert = it },
+        )
+        advanceUntilIdle()
+
+        assertTrue(success)
+        assertNull(alert)
+        assertFalse(fakeExpenses.sumMonthCalled)
+    }
+
+    @Test
     fun saveExpense_backdatedToEarlierMonth_doesNotProjectAgainstThisMonthsBudget() = runTest(dispatcher) {
         fakePreferences.monthlyBudget.value = 100.0
         fakeExpenses.sumMonthResult = 95.0
@@ -906,7 +930,7 @@ class AddExpenseViewModelTest {
 
         override suspend fun deleteExpense(expense: Expense) = Result.success(Unit)
         override suspend fun duplicateExpense(expense: Expense) = Result.success(Unit)
-        override suspend fun sumMonthExpenses(excludeExpenseId: String): Double {
+        override suspend fun sumMonthExpenses(startMillis: Long, endMillis: Long, excludeExpenseId: String): Double {
             sumMonthCalled = true
             if (sumMonthThrows) throw IllegalStateException("FAILED_PRECONDITION")
             return sumMonthResult

@@ -9,13 +9,11 @@ import com.aus.ausgegeben.data.FirestoreClient
 import com.aus.ausgegeben.data.entity.Category
 import com.aus.ausgegeben.data.entity.Expense
 import com.aus.ausgegeben.data.auth.AuthRepository
-import com.aus.ausgegeben.util.AnalyticsPeriod
 import com.aus.ausgegeben.util.BackupFormat
 import com.aus.ausgegeben.util.CategoryDedupe
 import com.aus.ausgegeben.util.CurrencyUtils
 import com.aus.ausgegeben.util.RestoreUtils
 import com.aus.ausgegeben.util.ReplacePlanner
-import com.aus.ausgegeben.util.dateRangeMillis
 import com.aus.ausgegeben.util.expenseDocumentId
 import com.aus.ausgegeben.util.runSuspendCatching
 import com.google.firebase.firestore.AggregateField
@@ -1180,12 +1178,11 @@ class AppRepository @Inject constructor(
         }
     }
 
-    override suspend fun sumMonthExpenses(excludeExpenseId: String): Double {
-        val range = AnalyticsPeriod.THIS_MONTH.dateRangeMillis() ?: return 0.0
+    override suspend fun sumMonthExpenses(startMillis: Long, endMillis: Long, excludeExpenseId: String): Double {
         val u = uid() ?: return 0.0
         val scoped = expCol(u)
-            .whereGreaterThanOrEqualTo("dateMillis", range.first)
-            .whereLessThan("dateMillis", range.second)
+            .whereGreaterThanOrEqualTo("dateMillis", startMillis)
+            .whereLessThan("dateMillis", endMillis)
             .whereEqualTo("transactionType", "expense")
 
         // sum() has no way to skip the legacy soft-deleted rows in a single pass:
@@ -1228,7 +1225,7 @@ class AppRepository @Inject constructor(
             if (excluded.getString("transactionType") == "expense" &&
                 excluded.getBoolean("deleted") != true &&
                 excludedDate != null &&
-                excludedDate in range.first until range.second
+                excludedDate in startMillis until endMillis
             ) {
                 val excludedAmt = (excluded.get("amount") as? Number)?.toDouble()
                     ?: (excluded.get("amount") as? String)?.toDoubleOrNull()

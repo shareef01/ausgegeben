@@ -87,7 +87,7 @@ class QaExpenseActions(private val list: List<Expense>) : ExpenseActions {
     override suspend fun updateExpense(expense: Expense, original: Expense?) = Result.success(Unit)
     override suspend fun deleteExpense(expense: Expense) = Result.success(Unit)
     override suspend fun duplicateExpense(expense: Expense) = Result.success(Unit)
-    override suspend fun sumMonthExpenses(excludeExpenseId: String) = 0.0
+    override suspend fun sumMonthExpenses(startMillis: Long, endMillis: Long, excludeExpenseId: String) = 0.0
 }
 
 class QaPreferences(currency: String, budget: Double?) : TransactionPreferences {
