@@ -488,29 +488,68 @@ export const expenseRepository = {
     }
   },
 
-  /** Records-only corpus: bounded resumable All-Time store when unscoped, date-range listener otherwise. */
+  /** All Time uses the shared history store. Scoped Record can show a recent slice while
+   * the complete period loads. Insights subscribes directly to the complete period. */
   onRecordExpenses(start: number | null, end: number | null,
-    cb: (items: Expense[], error: boolean, incomplete: boolean, history?: HistoryStatus) => void): Unsubscribe {
+    cb: (items: Expense[], error: boolean, incomplete: boolean, history?: HistoryStatus) => void,
+    progressive = false): Unsubscribe {
     const userId = uid();
     if (!userId) { cb([], false, false); return () => {}; }
     if (start == null || end == null) {
       return allTimeHistoryStore.subscribe(userId, cb);
     }
-    const constraints = [where('dateMillis', '>=', start), where('dateMillis', '<', end)];
-    return onSnapshot(query(expCol(userId), ...constraints, orderBy('dateMillis', 'desc')),
-      { includeMetadataChanges: true },
-      snap => cb(
-        snap.docs
-          .map(d => ({
-            ...d.data(),
-            id: d.id,
-            ...(d.metadata.hasPendingWrites ? { hasPendingWrites: true } : {}),
-          } as Expense))
-          .filter(e => e.deleted !== true),
-        false,
-        snap.metadata.fromCache,
-      ),
-      () => cb([], true, true));
+    const source = query(expCol(userId), where('dateMillis', '>=', start),
+      where('dateMillis', '<', end), orderBy('dateMillis', 'desc'));
+    const decode = (docs: QueryDocumentSnapshot<DocumentData>[]) => docs
+      .map(d => ({
+        ...d.data(),
+        id: d.id,
+        ...(d.metadata.hasPendingWrites ? { hasPendingWrites: true } : {}),
+      } as Expense))
+      .filter(e => e.deleted !== true);
+
+    if (!progressive) {
+      return onSnapshot(source, { includeMetadataChanges: true },
+        snap => cb(decode(snap.docs), false, snap.metadata.fromCache),
+        () => cb([], true, true));
+    }
+
+    // One sentinel beyond the first two rendered batches. A smaller server result
+    // covers the period with this single target. The large fallback uses the original
+    // listener so changes, removals and every filter work across the full date range.
+    const previewLimit = 121;
+    let active = true;
+    let full: Unsubscribe | undefined;
+    let latest: Expense[] = [];
+    let complete = false;
+    const valid = () => active && uid() === userId;
+    const stopPreview = onSnapshot(query(source, limit(previewLimit)), { includeMetadataChanges: true }, snap => {
+      if (!valid() || complete) return;
+      const atLimit = snap.size === previewLimit;
+      const rows = decode(snap.docs);
+      if (!full || rows.length >= latest.length) {
+        latest = rows;
+        cb(latest, false, atLimit || snap.metadata.fromCache || snap.metadata.hasPendingWrites);
+      }
+      if (!atLimit || full) return;
+      full = onSnapshot(source, { includeMetadataChanges: true }, result => {
+        if (!valid()) return;
+        const rows = decode(result.docs);
+        if (!result.metadata.fromCache && !result.metadata.hasPendingWrites) {
+          complete = true;
+          stopPreview();
+        } else if (!complete && latest.length > rows.length) {
+          return;
+        }
+        latest = rows;
+        cb(latest, false, result.metadata.fromCache || result.metadata.hasPendingWrites);
+      }, () => { if (valid()) cb(latest, true, true); });
+    }, () => { if (valid()) cb(latest, true, true); });
+    return () => {
+      active = false;
+      stopPreview();
+      full?.();
+    };
   },
 
   async getAllCategories(): Promise<Category[]> {

@@ -637,3 +637,32 @@ describe('Category budget lifecycle', () => {
     expect((await getDoc(doc(catCol(),'migrate-budget'))).data()?.transactionType).toBe(target);
   });
 });
+
+it('publishes a bounded Record slice before the complete range and continues to observe older rows', async () => {
+  const batch = writeBatch(emulatorFirestore());
+  for (let index = 0; index < 126; index++) {
+    batch.set(doc(expCol(), `range-${index}`), {
+      amount: (index + 1) / 100, dateMillis: index + 15_000, categoryId: '0',
+      note: 'Synthetic range fixture', transactionType: 'expense',
+    });
+  }
+  await batch.commit();
+  const snapshots: { ids: string[]; cents: number; incomplete: boolean }[] = [];
+  const stop = expenseRepository.onRecordExpenses(15_000, 15_126, (rows, error, incomplete) => {
+    if (!error) snapshots.push({
+      ids: rows.map(row => row.id),
+      cents: rows.reduce((total, row) => total + Math.round(row.amount * 100), 0),
+      incomplete,
+    });
+  }, true);
+  try {
+    await vi.waitFor(() => expect(snapshots.at(-1)).toMatchObject({ incomplete: false, cents: 8001 }), { timeout: 10_000 });
+    const preview = snapshots.find(snapshot => snapshot.incomplete && snapshot.ids.length === 121);
+    expect(preview?.ids).toEqual(Array.from({ length: 121 }, (_, i) => `range-${125 - i}`));
+    expect(snapshots.at(-1)?.ids).toEqual(Array.from({ length: 126 }, (_, i) => `range-${125 - i}`));
+    await updateDoc(doc(expCol(), 'range-0'), { amount: 12.34 });
+    await vi.waitFor(() => expect(snapshots.at(-1)).toMatchObject({ incomplete: false, cents: 9234 }), { timeout: 10_000 });
+  } finally {
+    stop();
+  }
+});

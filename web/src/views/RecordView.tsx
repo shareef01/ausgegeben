@@ -560,10 +560,10 @@ export function RecordView({ onEdit, onAdd }: RecordViewProps) {
               {filtersActive && uiState.expenses.length > 0 ? (
                 <p className="record-totals-note">{t('recordTotalsFiltered')}</p>
               ) : null}
-              {uiState.expenses.length === 0 ? (
+              {uiState.expenses.length === 0 ? !uiState.dataTruncated && (
             filtersActive ? (
               <EmptyState
-                title={uiState.dataTruncated ? t('recordCacheIncomplete') : t('recordNoMatchesTitle')}
+                title={t('recordNoMatchesTitle')}
                 subtitle={t('recordNoMatchesSubtitle')}
                 action={
                   <button type="button" className="btn btn-secondary" onClick={clearFilters}>
@@ -573,7 +573,7 @@ export function RecordView({ onEdit, onAdd }: RecordViewProps) {
               />
             ) : (
               <EmptyState
-                title={uiState.dataTruncated ? t('recordCacheIncomplete') : t('recordEmptyTitle')}
+                title={t('recordEmptyTitle')}
                 subtitle={t('recordEmptySubtitle')}
                 hint={t('recordEmptyHint')}
                 action={

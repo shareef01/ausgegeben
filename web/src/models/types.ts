@@ -71,7 +71,7 @@ export interface RecordUiState {
   dayTotalsByLabel: Record<string, [number, number]>;
   loading: boolean;
   loadError?: boolean;
-  /** True while the Records snapshot is from cache and coverage is unconfirmed. */
+  /** True while Record data is cached or the selected period is still loading. */
   dataTruncated?: boolean;
 }
 

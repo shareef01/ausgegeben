@@ -277,7 +277,7 @@ export function useRecordViewModel() {
       syncLoadError();
       listReady = true;
       tryReady();
-    });
+    }, true);
 
     return () => {
       alive = false;

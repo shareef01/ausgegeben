@@ -143,7 +143,7 @@ export const de: Record<TranslationKey, string> = {
   recordShowMoreRows: 'mehr transaktionen anzeigen',
   recordFewerCategories: 'weniger anzeigen',
   filterAmountError: 'Gültige nicht negative Beträge eingeben; Minimum darf Maximum nicht überschreiten.',
-  recordCacheIncomplete: 'Cache-Ergebnisse sind möglicherweise unvollständig. Verbinde dich, um den gesamten gewählten Verlauf zu durchsuchen.',
+  recordCacheIncomplete: 'Diese Ansicht zeigt möglicherweise nur einen Teil des gewählten Zeitraums. Summen und Suchergebnisse können sich beim Laden weiterer Buchungen ändern.',
   filterTitle: 'filter',
   filterCategories: 'kategorien',
   filterMinAmount: 'mindestbetrag',

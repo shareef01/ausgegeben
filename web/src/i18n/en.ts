@@ -141,7 +141,7 @@ export const en = {
   recordShowMoreRows: 'show more transactions',
   recordFewerCategories: 'show fewer',
   filterAmountError: 'Enter valid non-negative amounts; minimum must not exceed maximum.',
-  recordCacheIncomplete: 'Cached results may be incomplete. Connect to search the full selected history.',
+  recordCacheIncomplete: 'This view may show only part of the selected period. Totals and search results can change as more records load.',
   filterTitle: 'filters',
   filterCategories: 'categories',
   filterMinAmount: 'minimum amount',
