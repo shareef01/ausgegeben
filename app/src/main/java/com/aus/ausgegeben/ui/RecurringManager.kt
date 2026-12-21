@@ -10,7 +10,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
+import android.os.Bundle
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.core.os.bundleOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,6 +65,16 @@ fun RecurringManager(
     )
 }
 
+private val recurringDraftSaver = Saver<RecurringTemplate?, Bundle>(
+    save = { template ->
+        template?.let { bundleOf(*it.payload().toList().toTypedArray(), "id" to it.id) }
+    },
+    restore = { bundle ->
+        @Suppress("DEPRECATION")
+        RecurringTemplate.from(checkNotNull(bundle.getString("id")), bundle.keySet().associateWith(bundle::get))
+    },
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RecurringManagerSheet(
@@ -71,9 +85,9 @@ fun RecurringManagerSheet(
     owner: String?,
     canWrite: Boolean,
     currencyCode: String,
-) {
-    var draft by remember(owner) { mutableStateOf<RecurringTemplate?>(null) }
-    var expected by remember(owner) { mutableStateOf<Long?>(null) }
+) = key(owner) {
+    var draft by rememberSaveable(stateSaver = recurringDraftSaver) { mutableStateOf<RecurringTemplate?>(null) }
+    var expected by rememberSaveable { mutableStateOf<Long?>(null) }
     var removing by remember(owner) { mutableStateOf<RecurringTemplate?>(null) }
     var skipping by remember(owner) { mutableStateOf<Pair<RecurringTemplate, String>?>(null) }
     val snapshot by vm.snapshot.collectAsStateWithLifecycle()
@@ -388,12 +402,14 @@ fun RecurringManagerSheet(
     draft?.let { d ->
         // Double.toString() prefilled "1500.0" (and "1.0E7" from ten million up),
         // the wrong separator for EUR and not something the user would type.
-        var amount by remember(d.id) { mutableStateOf(CurrencyUtils.formatAmountForInput(d.amount)) }
-        var interval by remember(d.id) { mutableStateOf(d.interval.toString()) }
-        var note by remember(d.id) { mutableStateOf(d.note) }
-        var startDate by remember(d.id) { mutableStateOf(d.startDate) }
-        var endDate by remember(d.id) { mutableStateOf(d.endDate ?: "") }
+        var amount by rememberSaveable(d.id) { mutableStateOf(CurrencyUtils.formatAmountForInput(d.amount)) }
+        var interval by rememberSaveable(d.id) { mutableStateOf(d.interval.toString()) }
+        var note by rememberSaveable(d.id) { mutableStateOf(d.note) }
+        var startDate by rememberSaveable(d.id) { mutableStateOf(d.startDate) }
+        var endDate by rememberSaveable(d.id) { mutableStateOf(d.endDate ?: "") }
 
+        val parsedAmount = CurrencyUtils.parseAmount(amount)
+        val validAmount = parsedAmount != null && parsedAmount > 0 && parsedAmount < 1e9
         val editorFocusManager = LocalFocusManager.current
         AppAlertDialog(
             onDismissRequest = { if (!busy) draft = null },
@@ -413,6 +429,7 @@ fun RecurringManagerSheet(
                     OutlinedTextField(
                         value = amount,
                         onValueChange = { amount = it },
+                        isError = amount.isNotBlank() && !validAmount,
                         label = { Text(stringResource(R.string.recurring_amount)) },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
@@ -524,7 +541,7 @@ fun RecurringManagerSheet(
                 AppButton(
                     onClick = {
                         val parsed = d.copy(
-                            amount = CurrencyUtils.parseAmount(amount) ?: Double.NaN,
+                            amount = parsedAmount ?: Double.NaN,
                             interval = interval.toIntOrNull() ?: 0,
                         )
                         val next = runCatching { parsed.copy(nextDate = Recurrence.date(parsed, parsed.nextIndex)) }.getOrNull()
@@ -535,7 +552,7 @@ fun RecurringManagerSheet(
                             vm.save(next, expected) { draft = null }
                         }
                     },
-                    enabled = canWrite && !busy,
+                    enabled = canWrite && !busy && validAmount,
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = contrastColorOn(MaterialTheme.colorScheme.primary),
                 ) {

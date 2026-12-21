@@ -11,6 +11,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,13 +47,16 @@ fun CategoryBudgetManager(repository: AppRepository, uid: String, currency: Stri
     val budgets = snapshot.budgets.filter { it.categoryId in eligibleIds }
     val budgetsById = budgets.associateBy { it.categoryId }
     val allocation = budgetAllocation(budgets, globalBudget)
-    var selected by remember { mutableStateOf<Category?>(null) }
-    var amount by remember { mutableStateOf("") }
-    var threshold by remember { mutableStateOf("80") }
-    var revision by remember { mutableStateOf<Long?>(null) }
+    var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
+    val selected = eligible.firstOrNull { it.id == selectedId }
+    var amount by rememberSaveable { mutableStateOf("") }
+    var threshold by rememberSaveable { mutableStateOf("80") }
+    var revision by rememberSaveable { mutableStateOf<Long?>(null) }
     var failed by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
-    LaunchedEffect(eligibleIds) { if (selected?.id !in eligibleIds) selected = null }
+    LaunchedEffect(eligibleIds) {
+        if (categories.isNotEmpty() && selectedId !in eligibleIds) selectedId = null
+    }
     val scope = rememberCoroutineScope()
     fun save(remove: Boolean) {
         if (saving) return
@@ -63,7 +67,7 @@ fun CategoryBudgetManager(repository: AppRepository, uid: String, currency: Stri
             val budget = if (remove) null else CategoryBudget(cat.id, parsed ?: 0.0, threshold.toIntOrNull() ?: 0)
             val result = repository.saveCategoryBudget(uid, cat.id, budget, revision)
             saving = false; failed = result.isFailure
-            if (result.isSuccess) selected = null
+            if (result.isSuccess) selectedId = null
         }
     }
 
@@ -167,7 +171,7 @@ fun CategoryBudgetManager(repository: AppRepository, uid: String, currency: Stri
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(AppRadius.interactive))
                         .smoothClickable {
-                            selected = cat
+                            selectedId = cat.id
                             // Not toString(): from ten million up it yields "1.0E7", which the
                             // strict parse below rejects, so an existing budget opened invalid.
                             amount = budget?.monthlyLimit?.let { CurrencyUtils.formatAmountForInput(it) } ?: ""
@@ -250,7 +254,7 @@ fun CategoryBudgetManager(repository: AppRepository, uid: String, currency: Stri
         val catSheetState = rememberFullSheetState()
         val catFocusManager = LocalFocusManager.current
         ModalBottomSheet(
-            onDismissRequest = { if (!saving) selected = null },
+            onDismissRequest = { if (!saving) selectedId = null },
             sheetState = catSheetState,
             containerColor = appSheetContainerColor(),
             scrimColor = appSheetScrimColor(),

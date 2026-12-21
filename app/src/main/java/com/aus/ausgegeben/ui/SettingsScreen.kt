@@ -15,6 +15,7 @@ import androidx.compose.material.icons.automirrored.rounded.Help
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -112,9 +113,9 @@ fun SettingsScreen(
     var showThemeSheet by remember { mutableStateOf(false) }
     var showLanguageSheet by remember { mutableStateOf(false) }
     var showCurrencySheet by remember { mutableStateOf(false) }
-    var showBudgetDialog by remember { mutableStateOf(false) }
+    var budgetDialogOwner by rememberSaveable { mutableStateOf<String?>(null) }
     var showReminderTimeDialog by remember { mutableStateOf(false) }
-    var showRecurringSheet by remember { mutableStateOf(false) }
+    var recurringSheetOwner by rememberSaveable { mutableStateOf<String?>(null) }
     var showSignOutConfirm by remember { mutableStateOf(false) }
     var showDeleteAccountConfirm by remember { mutableStateOf(false) }
     var showExportTruncatedConfirm by remember { mutableStateOf(false) }
@@ -242,7 +243,7 @@ fun SettingsScreen(
                     SettingsBudgetSection(
                         monthlyBudget = monthlyBudget,
                         currency = currency,
-                        onShowBudgetDialog = { showBudgetDialog = true },
+                        onShowBudgetDialog = { budgetDialogOwner = currentUser?.uid },
                     )
                     key(currentUser?.uid) { currentUser?.uid?.let { CategoryBudgetManager(repository, it, currency, monthlyBudget) } }
                     }
@@ -263,7 +264,7 @@ fun SettingsScreen(
                             if (currentUser == null) {
                                 onShowMessage(context.getString(R.string.recurring_offline))
                             } else {
-                                showRecurringSheet = true
+                                recurringSheetOwner = currentUser?.uid
                             }
                         },
                         onExportCsv = ::exportCsv,
@@ -398,8 +399,8 @@ fun SettingsScreen(
     }
 
     RecurringManagerSheet(
-        isOpen = showRecurringSheet,
-        onDismissRequest = { showRecurringSheet = false },
+        isOpen = recurringSheetOwner != null && recurringSheetOwner == currentUser?.uid,
+        onDismissRequest = { recurringSheetOwner = null },
         vm = recurringViewModel,
         categories = recurringCategories,
         owner = currentUser?.uid,
@@ -464,11 +465,11 @@ fun SettingsScreen(
         )
     }
 
-    if (showBudgetDialog) {
+    if (budgetDialogOwner != null && budgetDialogOwner == currentUser?.uid) {
         MonthlyBudgetSheet(
             currencyCode = currency,
             currentBudget = monthlyBudget,
-            onDismiss = { showBudgetDialog = false },
+            onDismiss = { budgetDialogOwner = null },
             onSave = { amount ->
                 scope.launch {
                     preferenceManager.updateMonthlyBudget(amount)
@@ -479,7 +480,7 @@ fun SettingsScreen(
                         ),
                     )
                 }
-                showBudgetDialog = false
+                budgetDialogOwner = null
             },
         )
     }
@@ -1115,7 +1116,7 @@ fun MonthlyBudgetSheet(
     // "%.2f".format(...) used the device locale, so on German devices the comma-formatted
     // prefill failed the digit/dot input filter and toDoubleOrNull(), silently clearing
     // the budget when Save was tapped without edits.
-    var amountText by remember {
+    var amountText by rememberSaveable {
         mutableStateOf(currentBudget?.let { CurrencyUtils.formatAmountForInput(it) } ?: "")
     }
 
