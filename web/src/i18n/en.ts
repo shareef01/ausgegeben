@@ -458,6 +458,7 @@ export const en = {
   settingsReplaceRollbackFailed: 'Failed to restore previous data: {error}',
   settingsReplaceForeignPlatform:
     'A replacement was initiated on {platform}. Please use that device to resume or rollback.',
+  insightsCacheIncomplete: 'Cached totals and comparisons may be incomplete.',
   dataTruncatedNotice: 'These totals and charts cover up to 5,000 recent transactions. Choose All Time in Record to see older transactions.',
   settingsExportFailed: 'export failed',
   settingsRemindersPhoneOnly: 'daily reminders are managed in the android app',

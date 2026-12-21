@@ -815,16 +815,11 @@ export const expenseRepository = {
       .filter(e => e.deleted !== true);
   },
 
-  /**
-   * `cb`'s second argument is `true` only when the listener itself failed
-   * (auth/permission/index/quota error) — callers must use it to distinguish
-   * a genuine empty-range result from a broken listener (see loadError in
-   * useInsightsViewModel / useRecordViewModel).
-   */
-  onExpensesInRange(start: number, end: number, cb: (exps: Expense[], error?: boolean) => void): Unsubscribe {
+  /** Report failure and cache coverage separately so an empty result can be qualified. */
+  onExpensesInRange(start: number, end: number, cb: (exps: Expense[], error: boolean, incomplete: boolean) => void): Unsubscribe {
     const userId = uid();
     if (!userId) {
-      cb([]);
+      cb([], false, true);
       return () => {};
     }
     const q = query(
@@ -835,16 +830,19 @@ export const expenseRepository = {
     );
     return onSnapshot(
       q,
+      { includeMetadataChanges: true },
       (snap) => {
         cb(
           snap.docs
             .map(d => ({ ...d.data(), id: d.id } as Expense))
-            .filter(e => e.deleted !== true)
+            .filter(e => e.deleted !== true),
+          false,
+          snap.metadata.fromCache,
         );
       },
       (err) => {
         console.error('[onExpensesInRange]', err);
-        cb([], true);
+        cb([], true, true);
       },
     );
   },

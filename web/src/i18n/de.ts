@@ -458,6 +458,7 @@ export const de: Record<TranslationKey, string> = {
   settingsReplaceRollbackFailed: 'Wiederherstellung der vorherigen Daten fehlgeschlagen: {error}',
   settingsReplaceForeignPlatform:
     'Eine Ersetzung wurde auf {platform} gestartet. Bitte setze die Ersetzung auf diesem Gerät fort oder führe dort das Rollback durch.',
+  insightsCacheIncomplete: 'Zwischengespeicherte Summen und Vergleiche können unvollständig sein.',
   dataTruncatedNotice: 'Diese Summen und Diagramme berücksichtigen bis zu 5.000 der neuesten Buchungen. Ältere Buchungen findest du unter „Erfassen“ im Zeitraum „Gesamt“.',
   settingsExportFailed: 'export fehlgeschlagen',
   settingsRemindersPhoneOnly: 'tägliche erinnerungen werden in der android-app verwaltet',

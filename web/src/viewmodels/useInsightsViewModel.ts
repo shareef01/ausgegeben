@@ -41,7 +41,8 @@ export function useInsightsViewModel() {
   const [priorExpenses, setPriorExpenses] = useState<Expense[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
-  const [budgetIncomplete,setBudgetIncomplete] = useState(true);
+  const [budgetIncomplete, setBudgetIncomplete] = useState(true);
+  const [priorIncomplete, setPriorIncomplete] = useState(true);
   const [dataTruncated, setDataTruncated] = useState(false);
   const userId = useAuthStore(s => s.user?.uid);
   const [historyStatus, setHistoryStatus] = useState<HistoryStatus>();
@@ -70,6 +71,7 @@ export function useInsightsViewModel() {
   useEffect(() => {
     let alive = true;
     setBudgetIncomplete(true);
+    setPriorIncomplete(priorPeriod !== null);
     if (!initialLoadDone.current) setLoading(true);
     setLoadError(false);
     setDataTruncated(false);
@@ -129,8 +131,9 @@ export function useInsightsViewModel() {
         unsubPrior = expenseRepository.onExpensesInRange(
           priorPeriod.rangeMillis[0],
           priorPeriod.rangeMillis[1],
-          (items, error) => {
+          (items, error, incomplete) => {
             if (!alive) return;
+            setPriorIncomplete(incomplete);
             if (error) {
               setPriorExpenses([]);
             } else {
@@ -283,5 +286,10 @@ export function useInsightsViewModel() {
   // (future-dated current-month rows). The cutoff is derived from the same local day the
   // rest of Insights uses, so it moves at midnight without a new data read.
   const budgetCutoffMillis = startOfTomorrowMillis(today);
-  return { uiState, historyStatus: range ? undefined : historyStatus, categories, budgetExpenses: expenses, budgetIncomplete, showCategoryBudgets, budgetCutoffMillis, actualExpense, upcomingExpense, upcomingIncome, periodOptions, setAnalyticsPeriod, reload };
+  const periodIncomplete = range !== null && (budgetIncomplete || priorIncomplete);
+  return {
+    uiState, historyStatus: range ? undefined : historyStatus, categories,
+    budgetExpenses: expenses, budgetIncomplete, periodIncomplete, showCategoryBudgets, budgetCutoffMillis,
+    actualExpense, upcomingExpense, upcomingIncome, periodOptions, setAnalyticsPeriod, reload,
+  };
 }

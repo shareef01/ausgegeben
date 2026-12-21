@@ -34,7 +34,7 @@ export function InsightsView({
 }) {
   const { t } = useTranslation();
   const currency = usePreferencesStore((s) => s.currency);
-  const { uiState, historyStatus, categories, budgetExpenses, budgetIncomplete, showCategoryBudgets, budgetCutoffMillis, actualExpense, upcomingExpense, upcomingIncome, periodOptions, setAnalyticsPeriod, reload } = useInsightsViewModel();
+  const { uiState, historyStatus, categories, budgetExpenses, budgetIncomplete, periodIncomplete, showCategoryBudgets, budgetCutoffMillis, actualExpense, upcomingExpense, upcomingIncome, periodOptions, setAnalyticsPeriod, reload } = useInsightsViewModel();
   const haptics = useHaptics();
   const hasData =
     uiState.totalExpenses > 0 ||
@@ -73,6 +73,9 @@ export function InsightsView({
             </div>
 
             <AllTimeHistoryStatus status={historyStatus} refresh={() => void reload()} />
+            {!loading && periodIncomplete ? (
+              <p className="data-truncated-notice" role="status">{t('insightsCacheIncomplete')}</p>
+            ) : null}
             {uiState.dataTruncated ? (
               <p className="data-truncated-notice" role="status">{t('dataTruncatedNotice')}</p>
             ) : null}
@@ -118,17 +121,19 @@ export function InsightsView({
               ) : null}
               {!hasData ? (
             <>
-            <EmptyState
-              title={t('billsEmptyTitle')}
-              subtitle={t('billsEmptySubtitle')}
-              action={
-                onAdd ? (
-                  <button type="button" className="btn btn-primary" onClick={onAdd}>
-                    {t('navAdd')}
-                  </button>
-                ) : undefined
-              }
-            />
+            {!periodIncomplete && (!historyStatus || historyStatus.verified) && (
+              <EmptyState
+                title={t('billsEmptyTitle')}
+                subtitle={t('billsEmptySubtitle')}
+                action={
+                  onAdd ? (
+                    <button type="button" className="btn btn-primary" onClick={onAdd}>
+                      {t('navAdd')}
+                    </button>
+                  ) : undefined
+                }
+              />
+            )}
             {/* Budgets are set per month and still mean something with no transactions in the
                 period (nothing spent yet), so the card is not part of what "no data" hides. */}
             {showCategoryBudgets ? (
