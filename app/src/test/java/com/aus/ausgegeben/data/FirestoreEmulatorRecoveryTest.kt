@@ -970,6 +970,71 @@ class FirestoreEmulatorRecoveryTest {
         }
     }
 
+    @Test
+    fun analyticsMarksThe5001stServerDocumentAndRetainsTheNewest5000() = runRecoveryTest {
+        val oldest = 1_767_222_000_000L
+        fun row(index: Int): Expense = Expense(
+            id = "analytics-$index",
+            dateMillis = oldest + index,
+            amount = (index + 1) / 100.0,
+            note = "",
+            categoryId = categoryId,
+            transactionType = when (index % 3) {
+                0 -> "expense"
+                1 -> "income"
+                else -> "transfer"
+            },
+        )
+
+        fun seedRows(indices: List<Int>) {
+            for (batch in indices.chunked(400)) {
+                val writes = JSONArray()
+                for (index in batch) {
+                    val expense = row(index)
+                    val fields = JSONObject()
+                        .put("amount", JSONObject().put("doubleValue", expense.amount))
+                        .put("dateMillis", JSONObject().put("integerValue", expense.dateMillis.toString()))
+                        .put("transactionType", JSONObject().put("stringValue", expense.transactionType))
+                        .put("categoryId", JSONObject().put("stringValue", expense.categoryId))
+                    val name = "projects/$projectId/databases/(default)/documents/users/$uid/expenses/${expense.id}"
+                    writes.put(JSONObject().put("update", JSONObject().put("name", name).put("fields", fields)))
+                }
+                httpOkOrThrow(
+                    "POST", "http://$FIRESTORE_HOST/v1/projects/$projectId/databases/(default)/documents:commit",
+                    JSONObject().put("writes", writes).toString(), mapOf("Authorization" to "Bearer owner"),
+                )
+            }
+        }
+
+        suspend fun assertSnapshot(serverRows: Int) {
+            val count = minOf(serverRows, 5_000)
+            val snapshot = withTimeout(60_000) {
+                repository.analyticsExpenses.first {
+                    !it.provisional && it.expenses.size == count && it.expenses.first().id == row(serverRows - 1).id
+                }
+            }
+            assertEquals(serverRows > 5_000, snapshot.truncated)
+            val actual = snapshot.expenses
+            val expected = (serverRows - 1 downTo serverRows - count).map(::row)
+            assertEquals(expected.map { it.id }, actual.map { it.id })
+            assertEquals(expected.map { it.categoryId }, actual.map { it.categoryId })
+            assertEquals(expected.map { it.transactionType }, actual.map { it.transactionType })
+            val cents = { expense: Expense -> com.aus.ausgegeben.util.CurrencyUtils.toMinorUnits(expense.amount) }
+            assertEquals(expected.map(cents), actual.map(cents))
+            assertEquals(
+                expected.groupBy { it.transactionType }.mapValues { (_, rows) -> rows.sumOf(cents) },
+                actual.groupBy { it.transactionType }.mapValues { (_, rows) -> rows.sumOf(cents) },
+            )
+        }
+
+        seedRows((0 until 4_999).toList())
+        assertSnapshot(4_999)
+        seedRows(listOf(4_999))
+        assertSnapshot(5_000)
+        seedRows(listOf(5_000))
+        assertSnapshot(5_001)
+    }
+
     private fun expenseRef(id: String) =
         db.collection("users").document(uid).collection("expenses").document(id)
 
