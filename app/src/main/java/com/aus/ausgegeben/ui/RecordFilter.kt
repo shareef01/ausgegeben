@@ -69,10 +69,22 @@ data class CompositeRecordFilter(
         (if (minInput.isBlank() && maxInput.isBlank()) 0 else 1) + (if (sort == RecordSort.DATE_DESC) 0 else 1)
 }
 
-private val recordDateDesc = compareByDescending<Expense> { it.dateMillis }.thenBy { it.id }
-private val recordDateAsc = compareBy<Expense> { it.dateMillis }.thenBy { it.id }
-private val recordAmountDesc = compareByDescending<Expense> { CurrencyUtils.toMinorUnits(it.amount) }.then(recordDateDesc)
-private val recordAmountAsc = compareBy<Expense> { CurrencyUtils.toMinorUnits(it.amount) }.then(recordDateDesc)
+private val recordDateDesc = Comparator<Expense> { left, right ->
+    val byDate = right.dateMillis.compareTo(left.dateMillis)
+    if (byDate == 0) left.id.compareTo(right.id) else byDate
+}
+private val recordDateAsc = Comparator<Expense> { left, right ->
+    val byDate = left.dateMillis.compareTo(right.dateMillis)
+    if (byDate == 0) left.id.compareTo(right.id) else byDate
+}
+private val recordAmountDesc = Comparator<Expense> { left, right ->
+    val byAmount = CurrencyUtils.toMinorUnits(right.amount).compareTo(CurrencyUtils.toMinorUnits(left.amount))
+    if (byAmount == 0) recordDateDesc.compare(left, right) else byAmount
+}
+private val recordAmountAsc = Comparator<Expense> { left, right ->
+    val byAmount = CurrencyUtils.toMinorUnits(left.amount).compareTo(CurrencyUtils.toMinorUnits(right.amount))
+    if (byAmount == 0) recordDateDesc.compare(left, right) else byAmount
+}
 
 fun filterRecords(expenses: List<Expense>, query: String, type: TransactionTypeFilter,
     filter: CompositeRecordFilter, categoryNames: Map<String, String>): List<Expense> {
