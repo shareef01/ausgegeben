@@ -914,6 +914,34 @@ class FirestoreEmulatorRecoveryTest {
     }
 
     @Test
+    fun budgetAggregateRefusesToConfirmAnOfflineSubtotal() = runRecoveryTest {
+        val date = 1_767_222_000_000L
+        seedExpense("cached-budget", "Synthetic cached expense", System.currentTimeMillis(),
+            mapOf("dateMillis" to date))
+        coroutineScope {
+            val snapshots = MutableStateFlow<AnalyticsExpenseSnapshot?>(null)
+            val listener = launch { repository.analyticsExpenses.collect { snapshots.value = it } }
+            try {
+                withTimeout(15_000) {
+                    snapshots.first { it?.provisional == false && it.expenses.any { row -> row.id == "cached-budget" } }
+                }
+                assertEquals(99.0, repository.sumMonthExpenses(date, date + 1), 0.0)
+                db.disableNetwork().await()
+                try {
+                    val result = com.aus.ausgegeben.util.runSuspendCatching {
+                        repository.sumMonthExpenses(date, date + 1)
+                    }
+                    assertTrue("An offline subtotal must not be returned as authoritative", result.isFailure)
+                } finally {
+                    db.enableNetwork().await()
+                }
+            } finally {
+                listener.cancel()
+            }
+        }
+    }
+
+    @Test
     fun financialAllTimeSnapshotsDiscloseCacheUntilServerConfirmation() = runRecoveryTest {
         seedExpense("analytics-actual", "Synthetic history", System.currentTimeMillis())
         coroutineScope {

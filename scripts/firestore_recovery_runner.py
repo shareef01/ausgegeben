@@ -43,6 +43,7 @@ TESTS = (
     "rel17_unsupportedHistoricalExpenseStopsBeforeOverwrite",
     "rel18_verificationRejectsWrongAmountBeforeCompletion",
     "rel19_directRollbackRefusesIncompleteUntouchedSnapshot",
+    "budgetAggregateRefusesToConfirmAnOfflineSubtotal",
     "financialAggregateExcludesFutureDeletedAndNonExpenseRows",
     "financialAllTimeSnapshotsDiscloseCacheUntilServerConfirmation",
 )

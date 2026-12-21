@@ -79,6 +79,7 @@ data class InsightsUiState(
     /** True when all-time analytics used a soft-capped expense fetch. */
     val dataTruncated: Boolean = false,
     val historyProvisional: Boolean = false,
+    val periodProvisional: Boolean = false,
 )
 
 @HiltViewModel
@@ -180,7 +181,13 @@ class InsightsViewModel internal constructor(
         )
 
     val uiState: StateFlow<InsightsUiState> = combine(baseState, expenseActions.categoryBudgets, expenseActions.recordIncomplete) { state, budgets, incomplete ->
-        state.copy(categoryBudgetProgress = com.aus.ausgegeben.data.entity.categoryBudgetProgress(budgets.budgets, state.budgetCategories, state.budgetExpenses, state.budgetCutoffMillis), budgetIncomplete = incomplete || budgets.incomplete || budgets.error)
+        state.copy(
+            categoryBudgetProgress = com.aus.ausgegeben.data.entity.categoryBudgetProgress(
+                budgets.budgets, state.budgetCategories, state.budgetExpenses, state.budgetCutoffMillis,
+            ),
+            budgetIncomplete = incomplete || budgets.incomplete || budgets.error,
+            periodProvisional = state.periodKey != AnalyticsPeriod.ALL_TIME.storageKey && incomplete,
+        )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), InsightsUiState())
 
     init {

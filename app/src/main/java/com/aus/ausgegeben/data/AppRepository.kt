@@ -839,7 +839,7 @@ class AppRepository @Inject constructor(
             val active = java.util.concurrent.atomic.AtomicBoolean(true)
             val sub = budgetCol(u).addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snap, error ->
                 if (active.get() && uid() == u) {
-                    trySend(if (snap != null) BudgetSnapshot(snap.documents.map(::budgetFromDoc), snap.metadata.isFromCache)
+                    trySend(if (snap != null) BudgetSnapshot(snap.documents.map(::budgetFromDoc), snap.metadata.isFromCache || snap.metadata.hasPendingWrites())
                         else BudgetSnapshot(error = error != null))
                 }
             }
@@ -1186,7 +1186,7 @@ class AppRepository @Inject constructor(
     }
 
     override suspend fun sumMonthExpenses(startMillis: Long, endMillis: Long, excludeExpenseId: String): Double {
-        val u = uid() ?: return 0.0
+        val u = uid() ?: throw IllegalStateException("Not signed in")
         val scoped = expCol(u)
             .whereGreaterThanOrEqualTo("dateMillis", startMillis)
             .whereLessThan("dateMillis", endMillis)
@@ -1205,29 +1205,18 @@ class AppRepository @Inject constructor(
         // runtime and nowhere else — the emulator invents indexes on demand, and the
         // caller swallows the error, so only a real device with a budget set shows it.
         val sumField = AggregateField.sum("amount")
-        var totalMinor = try {
-            val liveSnap = scoped.aggregate(sumField).get(AggregateSource.SERVER).await()
-            val deletedSnap = scoped.whereEqualTo("deleted", true)
-                .aggregate(sumField).get(AggregateSource.SERVER).await()
-            val liveSum = (liveSnap.get(sumField) as? Number)?.toDouble() ?: 0.0
-            val deletedSum = (deletedSnap.get(sumField) as? Number)?.toDouble() ?: 0.0
-            CurrencyUtils.toMinorUnits(liveSum) - CurrencyUtils.toMinorUnits(deletedSum)
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            // Offline or network unavailable: fall back to calculating the sum from the local Firestore cache.
-            val cacheSnap = scoped.get(Source.CACHE).await()
-            cacheSnap.documents
-                .filter { it.getBoolean("deleted") != true }
-                .fold(0L) { acc, doc ->
-                    val amt = (doc.get("amount") as? Number)?.toDouble()
-                        ?: (doc.get("amount") as? String)?.toDoubleOrNull()
-                        ?: 0.0
-                    acc + CurrencyUtils.toMinorUnits(amt)
-                }
-        }
+        // A cache-only query may omit arbitrarily many rows. Let the caller disclose
+        // the failed budget check once the expense itself has been saved or queued.
+        val liveSnap = scoped.aggregate(sumField).get(AggregateSource.SERVER).await()
+        val deletedSnap = scoped.whereEqualTo("deleted", true)
+            .aggregate(sumField).get(AggregateSource.SERVER).await()
+        val liveSum = (liveSnap.get(sumField) as? Number)?.toDouble() ?: 0.0
+        val deletedSum = (deletedSnap.get(sumField) as? Number)?.toDouble() ?: 0.0
+        var totalMinor = CurrencyUtils.toMinorUnits(liveSum) - CurrencyUtils.toMinorUnits(deletedSum)
 
         if (excludeExpenseId.isNotEmpty()) {
-            val excluded = expDoc(u, excludeExpenseId).get().await()
+            val excluded = expDoc(u, excludeExpenseId).get(Source.SERVER).await()
+            check(!excluded.metadata.hasPendingWrites()) { "BUDGET_PENDING_WRITES" }
             val excludedDate = excluded.getLong("dateMillis")
             if (excluded.getString("transactionType") == "expense" &&
                 excluded.getBoolean("deleted") != true &&
@@ -1241,6 +1230,7 @@ class AppRepository @Inject constructor(
             }
         }
 
+        check(uid() == u) { "AUTH_ACCOUNT_CHANGED" }
         return CurrencyUtils.fromMinorUnits(kotlin.math.max(0L, totalMinor))
     }
 
@@ -1299,7 +1289,7 @@ class AppRepository @Inject constructor(
                             markRecordFailed(key, true)
                         }
                         if (snap != null) {
-                            markRecordIncomplete(key, snap.metadata.isFromCache)
+                            markRecordIncomplete(key, snap.metadata.isFromCache || snap.metadata.hasPendingWrites())
                             markRecordFailed(key, false)
                             trySend(snap.documents.mapNotNull { expenseFromDoc(it)?.takeIf { e -> !e.deleted } })
                         }

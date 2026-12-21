@@ -491,12 +491,12 @@ fun CategoryBudgetProgressSection(
 
             progress.forEach { p ->
                 val catColor = Color(p.category.colorInt)
-                val statusBarColor = when (p.state) {
+                val statusBarColor = if (incomplete) MaterialTheme.colorScheme.onSurfaceVariant else when (p.state) {
                     "over" -> financeExpenseColor()
                     "projected", "warning", "reached" -> financeWarningColor()
                     else -> financeIncomeColor()
                 }
-                val statusColor = when (p.state) {
+                val statusColor = if (incomplete) readableSecondaryColor() else when (p.state) {
                     "over" -> financeExpenseTextColor()
                     "projected", "warning", "reached" -> financeWarningTextColor()
                     else -> financeIncomeTextColor()
@@ -602,13 +602,13 @@ fun CategoryBudgetProgressSection(
                             else -> R.string.category_budget_normal
                         }
                         Text(
-                            text = if (incomplete && p.state == "normal") stringResource(R.string.budget_used, percent)
+                            text = if (incomplete) stringResource(R.string.budget_used, percent)
                             else "${stringResource(status)} · $percent",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                             color = statusColor
                         )
 
-                        if (!incomplete || p.overspent > 0) {
+                        if (!incomplete) {
                             Text(
                                 text = stringResource(
                                     when {

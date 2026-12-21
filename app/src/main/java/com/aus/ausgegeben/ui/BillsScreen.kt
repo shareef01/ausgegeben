@@ -211,7 +211,7 @@ fun BillsScreen(
                         )
                     }
                 }
-                if (!uiState.isLoading && uiState.historyProvisional) {
+                if (!uiState.isLoading && (uiState.historyProvisional || uiState.periodProvisional)) {
                     item(key = "provisional") {
                         DataTruncatedBanner(
                             modifier = Modifier.padding(horizontal = AppSpacing.md, vertical = AppSpacing.xs),
