@@ -28,8 +28,18 @@ object NotificationHelper {
         manager?.createNotificationChannel(channel)
     }
 
+    fun canPostReminder(context: Context): Boolean {
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
+        val channel = context.getSystemService(NotificationManager::class.java)?.getNotificationChannel(CHANNEL_ID)
+        return channel?.importance != NotificationManager.IMPORTANCE_NONE
+    }
+
+    fun cancelReminder(context: Context) {
+        NotificationManagerCompat.from(context).cancel(REMINDER_NOTIFICATION_ID)
+    }
+
     fun showDailyReminder(context: Context) {
-        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
+        if (!canPostReminder(context)) return
         ensureChannel(context)
 
         val launchIntent = Intent(context, MainActivity::class.java).apply {
@@ -53,6 +63,7 @@ object NotificationHelper {
             )
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .build()
 

@@ -180,7 +180,6 @@ fun MainApp(
     LaunchedEffect(currentUser?.uid) {
         val uid = currentUser?.uid
         if (previousOwnerUid != null && previousOwnerUid != uid) {
-            addViewModel.resetForm()
             overlay.closeOverlay()
         }
         previousOwnerUid = uid
@@ -188,12 +187,13 @@ fun MainApp(
 
     // Keyed on the time too, so a reminder-time change synced from another device
     // (which doesn't toggle dailyReminder) still reschedules the local WorkManager job.
-    LaunchedEffect(dailyReminder, reminderHour, reminderMinute) {
+    LaunchedEffect(currentUser?.uid, dailyReminder, reminderHour, reminderMinute) {
         NotificationHelper.ensureChannel(context)
-        if (dailyReminder) {
+        if (currentUser != null && dailyReminder) {
             ReminderScheduler.scheduleNext(context, reminderHour, reminderMinute)
         } else {
             ReminderScheduler.cancel(context)
+            NotificationHelper.cancelReminder(context)
         }
     }
 
