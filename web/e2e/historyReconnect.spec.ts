@@ -18,6 +18,11 @@ test('resumes an interrupted All Time scan on reconnect without replaying the ch
   });
   expect(seed.ok, await seed.text()).toBe(true);
   await signIn(page, email, password);
+  await page.waitForFunction(async () => {
+    const path = '/src/services/firebase.ts';
+    const { getFirebaseFirestore } = await import(path);
+    return getFirebaseFirestore() !== null;
+  });
   await page.evaluate(async () => {
     const firebasePath = '/src/services/firebase.ts';
     const historyPath = '/src/services/allTimeHistoryStore.ts';
