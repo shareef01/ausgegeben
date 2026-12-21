@@ -492,7 +492,7 @@ export const expenseRepository = {
    * the complete period loads. Insights subscribes directly to the complete period. */
   onRecordExpenses(start: number | null, end: number | null,
     cb: (items: Expense[], error: boolean, incomplete: boolean, history?: HistoryStatus) => void,
-    progressive = false): Unsubscribe {
+    progressive = false): Unsubscribe & { setForeground?: (foreground: boolean) => void } {
     const userId = uid();
     if (!userId) { cb([], false, false); return () => {}; }
     if (start == null || end == null) {
@@ -519,37 +519,67 @@ export const expenseRepository = {
     // listener so changes, removals and every filter work across the full date range.
     const previewLimit = 121;
     let active = true;
+    let foreground = true;
+    let overflow = false;
     let full: Unsubscribe | undefined;
+    let fullEpoch = 0;
+    let expandTimer: ReturnType<typeof setTimeout> | undefined;
     let latest: Expense[] = [];
     let complete = false;
     const valid = () => active && uid() === userId;
+
+    const expand = () => {
+      if (!foreground || !overflow || full || expandTimer) return;
+      // Give the preview a chance to paint and avoid repeatedly starting a full
+      // target during rapid tab switches. Only an unconfirmed target is interrupted.
+      expandTimer = setTimeout(() => {
+        expandTimer = undefined;
+        if (!valid() || !foreground || !overflow) return;
+        const epoch = ++fullEpoch;
+        full = onSnapshot(source, { includeMetadataChanges: true }, result => {
+          if (!valid() || epoch !== fullEpoch) return;
+          const rows = decode(result.docs);
+          if (!complete && !result.metadata.fromCache && !result.metadata.hasPendingWrites) {
+            complete = true;
+            stopPreview();
+          } else if (!complete && latest.length > rows.length) {
+            return;
+          }
+          latest = rows;
+          cb(latest, false, result.metadata.fromCache || result.metadata.hasPendingWrites);
+        }, () => { if (valid() && epoch === fullEpoch) cb(latest, true, true); });
+      }, 200);
+    };
+
     const stopPreview = onSnapshot(query(source, limit(previewLimit)), { includeMetadataChanges: true }, snap => {
       if (!valid() || complete) return;
-      const atLimit = snap.size === previewLimit;
+      overflow = snap.size === previewLimit;
       const rows = decode(snap.docs);
       if (!full || rows.length >= latest.length) {
         latest = rows;
-        cb(latest, false, atLimit || snap.metadata.fromCache || snap.metadata.hasPendingWrites);
+        cb(latest, false, overflow || snap.metadata.fromCache || snap.metadata.hasPendingWrites);
       }
-      if (!atLimit || full) return;
-      full = onSnapshot(source, { includeMetadataChanges: true }, result => {
-        if (!valid()) return;
-        const rows = decode(result.docs);
-        if (!result.metadata.fromCache && !result.metadata.hasPendingWrites) {
-          complete = true;
-          stopPreview();
-        } else if (!complete && latest.length > rows.length) {
-          return;
-        }
-        latest = rows;
-        cb(latest, false, result.metadata.fromCache || result.metadata.hasPendingWrites);
-      }, () => { if (valid()) cb(latest, true, true); });
+      expand();
     }, () => { if (valid()) cb(latest, true, true); });
-    return () => {
+
+    const stopExpansion = () => {
+      clearTimeout(expandTimer);
+      expandTimer = undefined;
+      fullEpoch++;
+      full?.();
+      full = undefined;
+    };
+    return Object.assign(() => {
       active = false;
       stopPreview();
-      full?.();
-    };
+      stopExpansion();
+    }, {
+      setForeground(next: boolean) {
+        foreground = next;
+        if (next) expand();
+        else if (!complete) stopExpansion();
+      },
+    });
   },
 
   async getAllCategories(): Promise<Category[]> {

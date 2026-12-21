@@ -215,6 +215,7 @@ export function MainShell() {
   const tabContent: Record<AppTab, JSX.Element | null> = {
     record: (
       <RecordView
+        active={tab === 'record'}
         onEdit={(id) => setTxnOverlay({ type: 'edit', expenseId: id })}
         onAdd={() => setTxnOverlay({ type: 'add' })}
       />

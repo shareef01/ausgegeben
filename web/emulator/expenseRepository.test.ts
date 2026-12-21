@@ -655,7 +655,12 @@ it('publishes a bounded Record slice before the complete range and continues to 
       incomplete,
     });
   }, true);
+  stop.setForeground?.(false);
   try {
+    await vi.waitFor(() => expect(snapshots.at(-1)).toMatchObject({ incomplete: true, ids: expect.any(Array) }),
+      { timeout: 10_000 });
+    await vi.waitFor(() => expect(snapshots.at(-1)?.ids).toHaveLength(121), { timeout: 10_000 });
+    stop.setForeground?.(true);
     await vi.waitFor(() => expect(snapshots.at(-1)).toMatchObject({ incomplete: false, cents: 8001 }), { timeout: 10_000 });
     const preview = snapshots.find(snapshot => snapshot.incomplete && snapshot.ids.length === 121);
     expect(preview?.ids).toEqual(Array.from({ length: 121 }, (_, i) => `range-${125 - i}`));

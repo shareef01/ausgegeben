@@ -173,7 +173,7 @@ export function filterRecordExpenses(params: {
   return sortOrder === 'date_desc' ? [...list].sort(byNewest) : list;
 }
 
-export function useRecordViewModel() {
+export function useRecordViewModel(active = true) {
   const locale = usePreferencesStore((s) => s.locale);
   const monthlyBudget = usePreferencesStore((s) => s.monthlyBudget);
   const { t } = useTranslation();
@@ -235,6 +235,13 @@ export function useRecordViewModel() {
     setSortOrder('date_desc');
   }, []);
 
+  const foreground = useRef(active);
+  const setRecordForeground = useRef<((visible: boolean) => void) | undefined>(undefined);
+  useEffect(() => {
+    foreground.current = active;
+    setRecordForeground.current?.(active);
+  }, [active]);
+
   // Categories (small collection) + period-scoped expenses
   useEffect(() => {
     let alive = true;
@@ -278,9 +285,12 @@ export function useRecordViewModel() {
       listReady = true;
       tryReady();
     }, true);
+    setRecordForeground.current = unsubList.setForeground;
+    setRecordForeground.current?.(foreground.current);
 
     return () => {
       alive = false;
+      setRecordForeground.current = undefined;
       unsubCats();
       unsubList();
     };

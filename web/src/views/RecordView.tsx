@@ -24,6 +24,7 @@ import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useFitsViewport } from '@/hooks/useFitsViewport';
 
 interface RecordViewProps {
+  active?: boolean;
   onEdit: (id: string) => void;
   onAdd?: () => void;
 }
@@ -32,7 +33,7 @@ interface RecordViewProps {
 const CATEGORY_CHIPS_COLLAPSED = 8;
 const RECORD_ROWS_PER_BATCH = 60;
 
-export function RecordView({ onEdit, onAdd }: RecordViewProps) {
+export function RecordView({ onEdit, onAdd, active = true }: RecordViewProps) {
   const { t } = useTranslation();
   const currency = usePreferencesStore((s) => s.currency);
   const locale = usePreferencesStore((s) => s.locale);
@@ -55,7 +56,7 @@ export function RecordView({ onEdit, onAdd }: RecordViewProps) {
     duplicateExpense,
     reload,
     historyStatus,
-  } = useRecordViewModel();
+  } = useRecordViewModel(active);
   const haptics = useHaptics();
   const periodOptions = useMemo(() => recordPeriodOptions(locale, t), [locale, t]);
   const selectedPeriod = useMemo(
