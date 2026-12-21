@@ -11,12 +11,14 @@ import com.aus.ausgegeben.data.PendingExpenseOperation
 import com.aus.ausgegeben.data.TransactionPreferences
 import com.aus.ausgegeben.data.entity.Category
 import com.aus.ausgegeben.data.entity.Expense
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
@@ -199,6 +201,62 @@ class AddExpenseViewModelTest {
     }
 
     @Test
+    fun replacementFormCanSaveWhileOldWriteIsSuspendedAndOldCleanupCannotUnlockIt() = runTest(dispatcher) {
+        val oldWrite = CompletableDeferred<Result<String>>()
+        val newWrite = CompletableDeferred<Result<String>>()
+        fakeExpenses.insertGate = oldWrite
+        fakeExpenses.accountId = "user-a"
+        viewModel.bindOwner("user-a")
+        viewModel.onCategorySelect(expenseCategory)
+        viewModel.onAmountChange("12,50")
+        var oldCallbacks = 0
+        viewModel.saveExpense(TransactionType.EXPENSE, { oldCallbacks++ }, { oldCallbacks++ }, currentUid = "user-a")
+        runCurrent()
+        assertTrue(viewModel.isSaving.value)
+
+        fakeExpenses.accountId = "user-b"
+        viewModel.bindOwner("user-b")
+        fakeExpenses.insertGate = newWrite
+        viewModel.onCategorySelect(expenseCategory)
+        viewModel.onAmountChange("23,50")
+        var newSaves = 0
+        viewModel.saveExpense(TransactionType.EXPENSE, { newSaves++ }, { error(it) }, currentUid = "user-b")
+        runCurrent()
+        assertEquals(2, fakeExpenses.idempotencyKeys.size)
+        oldWrite.complete(Result.success("old"))
+        runCurrent()
+        assertEquals(0, oldCallbacks)
+        assertTrue(viewModel.isSaving.value)
+        assertEquals("23,50", viewModel.amount.value)
+        newWrite.complete(Result.success("new"))
+        advanceUntilIdle()
+        assertEquals(1, newSaves)
+        assertFalse(viewModel.isSaving.value)
+    }
+
+    @Test
+    fun openingEditInvalidatesAnOldSubmissionCallback() = runTest(dispatcher) {
+        val oldWrite = CompletableDeferred<Result<String>>()
+        fakeExpenses.insertGate = oldWrite
+        viewModel.onCategorySelect(expenseCategory)
+        viewModel.onAmountChange("12,50")
+        var oldCallbacks = 0
+        viewModel.saveExpense(TransactionType.EXPENSE, { oldCallbacks++ }, { oldCallbacks++ })
+        runCurrent()
+        viewModel.loadForEdit(
+            Expense(id = "later-edit", amount = 5.0, dateMillis = 1_767_222_000_000L,
+                categoryId = expenseCategory.id, note = "keep this edit"),
+            listOf(expenseCategory),
+        )
+        runCurrent()
+        oldWrite.complete(Result.success("old"))
+        advanceUntilIdle()
+        assertEquals("later-edit", viewModel.editingExpenseId.value)
+        assertEquals("keep this edit", viewModel.note.value)
+        assertEquals(0, oldCallbacks)
+    }
+
+    @Test
     fun restoredUnchangedDraftRetriesTheSameInterruptedSubmission() = runTest(dispatcher) {
         fakeExpenses.accountId = "user-a"
         fakeExpenses.insertResult = Result.failure(IllegalStateException("response lost"))
@@ -211,9 +269,18 @@ class AddExpenseViewModelTest {
         first.saveExpense(TransactionType.EXPENSE, {}, {}, currentUid = "user-a")
         advanceUntilIdle()
 
+        fakeCategories.setCategories(emptyList())
         val restored = newViewModel(SavedStateHandle(handle.keys().associateWith { handle.get<Any>(it) }))
         restored.bindOwner("user-a")
         advanceUntilIdle()
+        assertNull(restored.selectedCategory.value)
+        restored.saveExpense(TransactionType.EXPENSE, {}, {}, currentUid = "user-a")
+        advanceUntilIdle()
+        assertEquals(1, fakeExpenses.idempotencyKeys.size)
+
+        fakeCategories.setCategories(listOf(expenseCategory, incomeCategory))
+        advanceUntilIdle()
+        assertEquals(expenseCategory, restored.selectedCategory.value)
         fakeExpenses.insertResult = Result.success("one-row")
         restored.saveExpense(TransactionType.EXPENSE, {}, {}, currentUid = "user-a")
         advanceUntilIdle()
@@ -925,6 +992,9 @@ class AddExpenseViewModelTest {
     private class FakeCategoryActions(initial: List<Category> = emptyList()) : CategoryActions {
         private val categoriesFlow = MutableStateFlow(initial)
         override val allCategories: Flow<List<Category>> = categoriesFlow
+        fun setCategories(categories: List<Category>) {
+            categoriesFlow.value = categories
+        }
 
         override suspend fun insertCategory(category: Category) = Result.success("id")
         override suspend fun updateCategory(category: Category) = Result.success(Unit)
@@ -943,6 +1013,7 @@ class AddExpenseViewModelTest {
         var accountId: String? = null
         override val currentRecordAccountId get() = accountId
 
+        var insertGate: CompletableDeferred<Result<String>>? = null
         var insertResult: Result<String> = Result.success("new-id")
         var updateResult: Result<Unit> = Result.success(Unit)
         var sumMonthResult: Double = 0.0
@@ -963,7 +1034,7 @@ class AddExpenseViewModelTest {
             insertCalled = true
             lastInserted = expense
             idempotencyKeys += idempotencyKey
-            return insertResult
+            return insertGate?.await() ?: insertResult
         }
 
         override suspend fun updateExpense(expense: Expense, original: Expense?): Result<Unit> {

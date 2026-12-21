@@ -112,7 +112,7 @@ class AddExpenseViewModel @Inject constructor(
 
     /** Account whose draft is in this (activity-scoped) editor; guards cross-account restore. */
     private var draftOwnerUid: String? = null
-    private var draftGeneration = 0L
+    private var activeSave: Any? = null
     private data class DraftSubmission(val id: String, val form: TransactionDraftSnapshot)
     private var submission: DraftSubmission? = null
     /** Resolves a restored category id once the category list arrives; cancelled on reset. */
@@ -233,6 +233,8 @@ class AddExpenseViewModel @Inject constructor(
         // Set before touching any field: the draft-persistence collector must not write a
         // half-populated edit (new id, old amount) if it runs between these assignments.
         _isDraftLoading.value = true
+        invalidateDraftSubmission()
+        pendingRestoredCategoryId = null
         categoryResolveJob?.cancel()
         categoryResolveJob = null
         _editingExpenseId.value = expense.id
@@ -266,17 +268,18 @@ class AddExpenseViewModel @Inject constructor(
         onBudgetAlert: ((String) -> Unit)? = null,
         currentUid: String? = null
     ) {
-        if (!_isSaving.compareAndSet(expect = false, update = true)) return // SECURE: Idempotency check
+        if (!_isSaving.compareAndSet(expect = false, update = true)) return
+        val save = Any()
+        activeSave = save
 
         val category = _selectedCategory.value
         val app = getApplication<Application>()
         val repositoryUid = expenseActions.currentRecordAccountId
         val owner = _editingOwnerUid.value ?: draftOwnerUid ?: currentUid ?: repositoryUid
-        val generation = draftGeneration
-        fun stillCurrent() = draftGeneration == generation &&
+        fun stillCurrent() = activeSave === save &&
             (repositoryUid == null || expenseActions.currentRecordAccountId == repositoryUid)
         if ((currentUid != null && owner != currentUid) || (repositoryUid != null && owner != repositoryUid)) {
-            _isSaving.value = false
+            releaseSave(save)
             onError(app.getString(R.string.auth_error_generic))
             return
         }
@@ -286,11 +289,11 @@ class AddExpenseViewModel @Inject constructor(
 
         when {
             category == null -> {
-                _isSaving.value = false
+                releaseSave(save)
                 onError(app.getString(R.string.error_select_category))
             }
             category.transactionType != type.storageKey -> {
-                _isSaving.value = false
+                releaseSave(save)
                 onError(
                     app.getString(
                         R.string.error_category_type_mismatch,
@@ -303,7 +306,7 @@ class AddExpenseViewModel @Inject constructor(
                     if (!stillCurrent()) return@launch
                     val amt = CurrencyUtils.parseAmount(form.amountText) ?: 0.0
                     if (amt <= 0 || amt >= 1e9) {
-                        _isSaving.value = false
+                        releaseSave(save)
                         onError(app.getString(R.string.error_amount_required))
                         return@launch
                     }
@@ -368,10 +371,21 @@ class AddExpenseViewModel @Inject constructor(
                 } catch (e: Exception) {
                     if (stillCurrent()) onError(saveErrorMessage(app, e.message))
                 } finally {
-                    _isSaving.value = false
+                    releaseSave(save)
                 }
             }
         }
+    }
+
+    private fun releaseSave(save: Any) {
+        if (activeSave !== save) return
+        activeSave = null
+        _isSaving.value = false
+    }
+
+    private fun invalidateDraftSubmission() {
+        submission = null
+        activeSave?.let(::releaseSave)
     }
 
     private fun saveErrorMessage(app: Application, message: String?): String = when (message) {
@@ -407,8 +421,7 @@ class AddExpenseViewModel @Inject constructor(
     }
 
     fun resetForm() {
-        draftGeneration++
-        submission = null
+        invalidateDraftSubmission()
         pendingRestoredCategoryId = null
         categoryResolveJob?.cancel()
         categoryResolveJob = null
