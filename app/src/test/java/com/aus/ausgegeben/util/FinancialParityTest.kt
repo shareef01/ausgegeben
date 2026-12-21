@@ -402,6 +402,39 @@ class FinancialParityTest {
     }
 
     @Test
+    fun unrecordedObligationsRemainInForecastUntilRecordedOrSkipped() {
+        val section = expected.getJSONObject("overdueBills")
+        val template = section.getJSONObject("template").let { o ->
+            RecurringTemplate.from(o.getString("id"), o.keys().asSequence().associateWith { o.get(it) })
+        }
+        fun time(day: Int) = java.time.LocalDate.of(2026, 12, day).atTime(12, 0)
+            .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        for (c in section.getJSONArray("cases").collect { it }) {
+            val state = c.getString("state")
+            val processed = state in listOf("recorded", "settled", "deleted")
+            val startDate = if (state == "backlog") "2020-12-15" else template.startDate
+            val templates = listOf(template.copy(
+                enabled = state != "paused",
+                startDate = startDate,
+                nextIndex = if (processed) 1 else 0,
+                nextDate = if (processed) "2027-01-15" else startDate,
+            ))
+            val rows = if (state in listOf("matched", "recorded", "deleted")) {
+                listOf(Expense(id = "synthetic-bill", amount = 40.0, transactionType = "expense",
+                    categoryId = "cat-rent", dateMillis = time(15), note = "", deleted = state == "deleted"))
+            } else emptyList()
+            val now = time(c.getInt("day"))
+            val (start, end) = checkNotNull(analyticsDateRangeMillis("month:2026-12", now))
+            val spending = recurringMonthSpending(templates, rows, now, start, end)
+            val label = c.getString("case")
+            assertMoney(c.getDouble("pending"), spending.pendingMinor / 100.0, label)
+            assertMoney(c.getDouble("overdue"), spending.overdueMinor / 100.0, label)
+            assertMoney(c.getDouble("fixed"), spending.fixedMinor / 100.0, label)
+            assertEquals(label, state == "matched", spending.inferredPayment)
+        }
+    }
+
+    @Test
     fun offsetsFollowLocalDatesAcrossDstLeapDaysAndNewYear() {
         for (c in expected.getJSONArray("calendarOffsets").collect { it }) {
             TimeZone.setDefault(TimeZone.getTimeZone(c.getString("zone")))

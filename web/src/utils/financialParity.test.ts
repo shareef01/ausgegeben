@@ -223,6 +223,32 @@ describe('financial parity fixture (shared with Android FinancialParityTest)', (
     expect(amounts.fixedMinor / 100).toBe(section.recordedFixed);
   });
 
+  it('carries unrecorded recurring obligations through the due date and reconnect', () => {
+    const section = expected.overdueBills;
+    const when = (day: number) => new Date(2026, 11, day, 12).getTime();
+    for (const c of section.cases) {
+      const processed = ['recorded', 'settled', 'deleted'].includes(c.state);
+      const templates: RecurringTemplate[] = [{
+        ...section.template,
+        enabled: c.state !== 'paused',
+        startDate: c.state === 'backlog' ? '2020-12-15' : section.template.startDate,
+        nextIndex: processed ? 1 : 0,
+        nextDate: processed ? '2027-01-15' : c.state === 'backlog' ? '2020-12-15' : '2026-12-15',
+      }];
+      const rows: Expense[] = ['matched', 'recorded', 'deleted'].includes(c.state) ? [{
+        id: 'synthetic-bill', amount: 40, transactionType: 'expense', categoryId: 'cat-rent',
+        dateMillis: when(15), note: '', deleted: c.state === 'deleted',
+      }] : [];
+      const now = when(c.day);
+      const range = analyticsDateRangeMillis('month:2026-12', now)!;
+      const amounts = recurringMonthSpending(templates, rows, now, range[0], range[1]);
+      expect(amounts.pendingMinor / 100, c.case).toBe(c.pending);
+      expect(amounts.overdueMinor / 100, c.case).toBe(c.overdue);
+      expect(amounts.inferredPayment, c.case).toBe(c.state === 'matched');
+      expect(amounts.fixedMinor / 100, c.case).toBe(c.fixed);
+    }
+  });
+
   it('steps by local calendar dates across DST, leap days and New Year', () => {
     try {
       for (const c of expected.calendarOffsets) {

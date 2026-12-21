@@ -100,6 +100,9 @@ export interface SpendingPace {
   actualOverBudget: boolean;
   /** Recurring bills counted once in an active month's projection (0 otherwise). */
   fixedExpenses: number;
+  pendingRecurring?: number;
+  overdueRecurring?: number;
+  inferredRecurringPayment?: boolean;
 }
 
 export interface CategoryMover {

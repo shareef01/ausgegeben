@@ -356,6 +356,10 @@ internal fun buildInsightsState(
             monthlyBudget = monthlyBudget,
             scheduledExpenses = CurrencyUtils.fromMinorUnits(scheduledExpenses + recurring.pendingMinor),
             fixedExpenses = CurrencyUtils.fromMinorUnits(recurring.fixedMinor),
+        )?.copy(
+            pendingRecurring = CurrencyUtils.fromMinorUnits(recurring.pendingMinor),
+            overdueRecurring = CurrencyUtils.fromMinorUnits(recurring.overdueMinor),
+            inferredRecurringPayment = recurring.inferredPayment,
         )
 
         // Without a prior period every category would read "0.00 → X", contradicting the

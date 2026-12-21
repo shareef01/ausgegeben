@@ -366,6 +366,8 @@ export const en = {
   insightsDailyAverage: 'daily average',
   insightsProjectedTotal: 'projected total',
   insightsPaceFixedNote: 'includes {amount} in recurring bills, counted once',
+  insightsPaceOverdueNote: 'includes {amount} in estimated overdue bills',
+  insightsPaceMatchNote: 'matching entries may already cover some bills',
   insightsDaysElapsed: 'day {day} of {total}',
   insightsProjectedOverBudget: 'projected {amount} over budget',
   insightsOnTrackBudget: 'on track for monthly budget',

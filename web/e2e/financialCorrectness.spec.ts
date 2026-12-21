@@ -119,3 +119,58 @@ test('Yesterday selects the day after a Berlin spring-forward weekend', async ({
   await dialog.getByRole('button', { name: en.addQuickYesterday, exact: true }).click();
   await expect(dialog.locator('#txn-date')).toHaveValue('2026-03-29');
 });
+
+test('keeps an overdue bill in the forecast offline and counts it once after reconnect', async ({ page }) => {
+  await resetAuthEmulator();
+  await resetFirestoreEmulator();
+  const email = 'overdue-fixture@example.test';
+  const password = 'Synthetic-profile-42';
+  await createVerifiedUser(email, password);
+  const dec14 = Date.parse('2026-12-14T12:00:00+01:00');
+  await page.clock.setFixedTime(dec14);
+  await signIn(page, email, password);
+  const id = 'a4d822ce-1392-4c8f-a12a-dd131ca20970';
+  await page.evaluate(async ({ id, dec14 }) => {
+    const paths = {
+      ledger: '/src/repositories/expenseRepository.ts',
+      recurrence: '/src/services/recurringRepository.ts',
+      auth: '/src/services/authStore.ts',
+    };
+    const { expenseRepository } = await import(/* @vite-ignore */ paths.ledger);
+    const { recurringRepository } = await import(/* @vite-ignore */ paths.recurrence);
+    const { useAuthStore } = await import(/* @vite-ignore */ paths.auth);
+    const uid = useAuthStore.getState().user.uid;
+    await expenseRepository.ensureSeeded();
+    const categories = await expenseRepository.getAllCategories();
+    const income = categories.find((c: { transactionType: string }) => c.transactionType === 'income');
+    const expense = categories.find((c: { transactionType: string }) => c.transactionType === 'expense');
+    await expenseRepository.insertExpense({ amount: 20, note: 'Synthetic income', dateMillis: dec14, categoryId: income.id, transactionType: 'income' });
+    await recurringRepository.save(uid, {
+      id, amount: 40, categoryId: expense.id, note: 'Synthetic subscription', transactionType: 'expense',
+      frequency: 'monthly', interval: 1, startDate: '2026-12-15', endDate: null, timeZone: 'Europe/Berlin',
+      enabled: true, nextIndex: 0, nextDate: '2026-12-15', createdAt: dec14, updatedAt: dec14,
+    }, null, dec14);
+  }, { id, dec14 });
+  await page.getByRole('button', { name: en.navInsights }).click();
+  const card = page.locator('.insights-metric-card').filter({ hasText: en.insightsPaceTitle });
+  const projection = card.locator('.insights-metric-card__stat').filter({ hasText: en.insightsProjectedTotal });
+  const actual = page.locator('.insights-summary-dock__row--expense .insights-summary-dock__value');
+  await expect(projection).toContainText('€40.00');
+  await expect(actual).toContainText('€0.00');
+
+  await page.context().setOffline(true);
+  for (const day of [15, 16]) {
+    await page.clock.setFixedTime(Date.parse(`2026-12-${day}T12:00:00+01:00`));
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(card).toContainText(`day ${day} of 31`);
+    await expect(projection).toContainText('€40.00');
+    await expect(actual).toContainText('€0.00');
+    if (day === 16) await expect(card).toContainText('€40.00 in estimated overdue bills');
+  }
+
+  await page.context().setOffline(false);
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(actual).toContainText('€40.00', { timeout: 15_000 });
+  await expect(card).not.toContainText('estimated overdue bills');
+  await expect(projection).toContainText('€40.00');
+});

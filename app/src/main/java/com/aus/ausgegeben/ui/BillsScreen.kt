@@ -75,10 +75,11 @@ fun BillsScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val isWide = isWideScreen()
-    val hasAnalytics = remember(uiState.expensesByCategory, uiState.incomeByCategory, uiState.transfersByCategory) {
+    val hasAnalytics = remember(uiState.expensesByCategory, uiState.incomeByCategory, uiState.transfersByCategory, uiState.pace?.pendingRecurring) {
         uiState.expensesByCategory.isNotEmpty() ||
         uiState.incomeByCategory.isNotEmpty() ||
-        uiState.transfersByCategory.isNotEmpty()
+        uiState.transfersByCategory.isNotEmpty() ||
+        (uiState.pace?.pendingRecurring ?: 0.0) > 0
     }
 
     val localDay by remember { localDayFlow() }.collectAsStateWithLifecycle(initialValue = LocalDate.now())
@@ -903,7 +904,7 @@ private fun CategoryMetricRow(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SpendingPaceCard(
+internal fun SpendingPaceCard(
     pace: SpendingPace,
     currencyCode: String,
     privacyMode: Boolean = false,
@@ -1017,6 +1018,21 @@ private fun SpendingPaceCard(
                 Text(
                     text = stringResource(R.string.insights_pace_fixed_note, fmt(pace.fixedExpenses)),
                     style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                    color = BillsAuroraTokens.slate(),
+                )
+            }
+
+            if (pace.overdueRecurring > 0.0) {
+                Text(
+                    text = stringResource(R.string.insights_pace_overdue_note, fmt(pace.overdueRecurring)),
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                    color = BillsAuroraTokens.slate(),
+                )
+            }
+            if (pace.inferredRecurringPayment) {
+                Text(
+                    text = stringResource(R.string.insights_pace_match_note),
+                    style = MaterialTheme.typography.bodySmall,
                     color = BillsAuroraTokens.slate(),
                 )
             }

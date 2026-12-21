@@ -366,6 +366,8 @@ export const de: Record<TranslationKey, string> = {
   insightsDailyAverage: 'tagesdurchschnitt',
   insightsProjectedTotal: 'prognose monatsende',
   insightsPaceFixedNote: 'inkl. {amount} wiederkehrende rechnungen, einmal gezählt',
+  insightsPaceOverdueNote: 'inkl. {amount} geschätzte überfällige rechnungen',
+  insightsPaceMatchNote: 'passende buchungen können bereits einige rechnungen abdecken',
   insightsDaysElapsed: 'tag {day} von {total}',
   insightsProjectedOverBudget: 'voraussichtlich {amount} über budget',
   insightsOnTrackBudget: 'im budgetplan',

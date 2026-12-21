@@ -381,6 +381,8 @@
     <string name="insights_daily_average">Daily average</string>
     <string name="insights_projected_total">Projected total</string>
     <string name="insights_pace_fixed_note">Includes %1$s in recurring bills, counted once</string>
+    <string name="insights_pace_overdue_note">Includes %1$s in estimated overdue bills</string>
+    <string name="insights_pace_match_note">Matching entries may already cover some bills</string>
     <string name="insights_days_elapsed">Day %1$d of %2$d</string>
     <string name="insights_projected_over_budget">Projected %1$s over budget</string>
     <string name="insights_on_track_budget">On track for budget</string>

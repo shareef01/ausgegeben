@@ -39,7 +39,8 @@ export function InsightsView({
   const hasData =
     uiState.totalExpenses > 0 ||
     uiState.totalIncome > 0 ||
-    uiState.totalTransfers > 0;
+    uiState.totalTransfers > 0 ||
+    (uiState.pace?.pendingRecurring ?? 0) > 0;
   const loading = uiState.loading;
 
   const selectedOption = useMemo(
@@ -489,6 +490,13 @@ function SpendingPaceCard({ pace, currency }: { pace: SpendingPace; currency: st
 
       {!pace.periodComplete && pace.fixedExpenses > 0 ? (
         <p className="insights-metric-card__footnote tabular-nums">{t('insightsPaceFixedNote', { amount: fmt(pace.fixedExpenses) })}</p>
+      ) : null}
+
+      {(pace.overdueRecurring ?? 0) > 0 ? (
+        <p className="insights-metric-card__footnote tabular-nums">{t('insightsPaceOverdueNote', { amount: fmt(pace.overdueRecurring!) })}</p>
+      ) : null}
+      {pace.inferredRecurringPayment ? (
+        <p className="insights-metric-card__footnote">{t('insightsPaceMatchNote')}</p>
       ) : null}
 
       <div className="insights-metric-card__progress">

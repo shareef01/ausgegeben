@@ -39,6 +39,9 @@ data class SpendingPace(
     val actualOverBudget: Boolean,
     /** Recurring bills counted once in an active month's projection (0 otherwise). */
     val fixedExpenses: Double = 0.0,
+    val pendingRecurring: Double = 0.0,
+    val overdueRecurring: Double = 0.0,
+    val inferredRecurringPayment: Boolean = false,
 )
 
 data class CategoryMover(
@@ -231,12 +234,17 @@ fun computeSpendingPace(
 
 private const val MAX_PENDING_PER_TEMPLATE = 31
 
-data class RecurringMonthSpending(val fixedMinor: Long = 0, val pendingMinor: Long = 0)
+data class RecurringMonthSpending(
+    val fixedMinor: Long = 0,
+    val pendingMinor: Long = 0,
+    val overdueMinor: Long = 0,
+    val inferredPayment: Boolean = false,
+)
 
 /**
  * Match active-month monthly and yearly obligations to rows by category and cents.
- * The occurrence count caps fixed spending. Generated or overdue obligations have
- * first claim on matching rows before subsequent bills are considered covered.
+ * The occurrence count caps fixed spending. Processed occurrences have first claim on rows.
+ * Remaining rows may cover overdue and then future obligations.
  */
 fun recurringMonthSpending(
     templates: List<RecurringTemplate>,
@@ -246,7 +254,8 @@ fun recurringMonthSpending(
     rangeEndMillis: Long,
 ): RecurringMonthSpending {
     class Bills(val amountMinor: Long) {
-        var recordedOrOverdue = 0
+        var processed = 0
+        var overdue = 0
         var due = 0
     }
     val byKey = LinkedHashMap<Pair<String, Long>, Bills>()
@@ -257,24 +266,26 @@ fun recurringMonthSpending(
         val today = runCatching { Recurrence.localDate(nowMillis, t.timeZone) }.getOrNull() ?: continue
         val amountMinor = CurrencyUtils.toMinorUnits(t.amount)
         val bills = byKey.getOrPut(t.categoryId to amountMinor) { Bills(amountMinor) }
-        // Generated this month: walk back from the cursor until the month starts.
+        // The cursor covers materialized, skipped and subsequently deleted occurrences.
         var index = t.nextIndex - 1
         var steps = 0
         while (index >= 0 && steps < MAX_PENDING_PER_TEMPLATE) {
             val date = Recurrence.date(t, index) ?: break
             val millis = Recurrence.millis(date, t.timeZone)
             if (millis < rangeStartMillis) break
-            if (millis < rangeEndMillis) bills.recordedOrOverdue++
+            if (millis < rangeEndMillis) bills.processed++
             index--
             steps++
         }
-        // Not generated yet: overdue ones the next sync records, then the ones still due.
-        for (next in t.nextIndex until t.nextIndex + MAX_PENDING_PER_TEMPLATE) {
+        // Seek near the month for long backlogs. The margin covers days shifted by a zone transition.
+        val seekDay = Recurrence.localDate(rangeStartMillis - 2 * 86_400_000L, t.timeZone)
+        val first = maxOf(t.nextIndex, Recurrence.indexAfter(t, seekDay))
+        for (next in first until first + MAX_PENDING_PER_TEMPLATE) {
             val date = Recurrence.date(t, next) ?: break
             val millis = Recurrence.millis(date, t.timeZone)
             if (millis >= rangeEndMillis) break
             if (millis < rangeStartMillis) continue
-            if (date < today) bills.recordedOrOverdue++ else bills.due++
+            if (date < today) bills.overdue++ else bills.due++
         }
     }
     val cutoff = startOfTomorrowMillis(nowMillis)
@@ -290,14 +301,19 @@ fun recurringMonthSpending(
     }
     var fixedMinor = 0L
     var pendingMinor = 0L
+    var overdueMinor = 0L
+    var inferredPayment = false
     for ((key, bills) in byKey) {
         val counts = rows[key]
-        val paidEarly = ((counts?.all ?: 0) - bills.recordedOrOverdue).coerceIn(0, bills.due)
-        val fixedCount = minOf(counts?.actual ?: 0, bills.recordedOrOverdue + bills.due)
+        val outstanding = bills.overdue + bills.due
+        val matched = ((counts?.all ?: 0) - bills.processed).coerceIn(0, outstanding)
+        val fixedCount = minOf(counts?.actual ?: 0, bills.processed + outstanding)
         fixedMinor += fixedCount * bills.amountMinor
-        pendingMinor += (bills.due - paidEarly) * bills.amountMinor
+        pendingMinor += (outstanding - matched) * bills.amountMinor
+        overdueMinor += maxOf(0, bills.overdue - matched) * bills.amountMinor
+        inferredPayment = inferredPayment || matched > 0
     }
-    return RecurringMonthSpending(fixedMinor, pendingMinor)
+    return RecurringMonthSpending(fixedMinor, pendingMinor, overdueMinor, inferredPayment)
 }
 
 fun computeCategoryMovers(
