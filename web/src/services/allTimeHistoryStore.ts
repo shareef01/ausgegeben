@@ -305,6 +305,7 @@ interface HistorySession {
   subscribers: Set<Subscriber>;
   hydratedFromStore: boolean;
   backfillRunning: boolean;
+  retryOnReconnect: boolean;
   epoch: number;
   scanGeneration: number;
   generationReadEpoch: number;
@@ -328,6 +329,16 @@ interface HistorySession {
 }
 
 const sessions = new Map<string, HistorySession>();
+let reconnectGeneration = 0;
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => {
+    reconnectGeneration++;
+    for (const session of sessions.values()) {
+      if (session.retryOnReconnect && hasDemand(session)) void runBackfill(session);
+    }
+  });
+}
 
 useAuthStore.subscribe((state, previous) => {
   const priorUid = previous.user?.uid;
@@ -808,7 +819,9 @@ async function runBackfill(session: HistorySession): Promise<void> {
   const epoch = session.epoch;
   const generation = session.scanGeneration;
   const current = () => isCurrent(session, epoch) && session.scanGeneration === generation;
+  const startedAtReconnect = reconnectGeneration;
   session.backfillRunning = true;
+  session.retryOnReconnect = false;
   try {
     if (!session.hydratedFromStore) {
       const loaded = await session.persistence?.load(session.uid);
@@ -914,8 +927,10 @@ async function runBackfill(session: HistorySession): Promise<void> {
     if (current() && session.meta.backfillComplete) {
       attachDeltaListeners(session);
     }
-  } catch {
+  } catch (error) {
     if (!current()) return;
+    const code = (error as { code?: string } | null)?.code;
+    session.retryOnReconnect = code === 'unavailable' || code === 'deadline-exceeded';
     session.hasError = true;
     emit(session);
   } finally {
@@ -923,7 +938,8 @@ async function runBackfill(session: HistorySession): Promise<void> {
     // A remount or recovery invalidation can supersede an in-flight one-shot
     // request. Start its replacement only when that request has settled.
     if (hasDemand(session) && (session.epoch !== epoch
-      || (session.scanGeneration !== generation && !session.meta.backfillComplete))) void runBackfill(session);
+      || (session.scanGeneration !== generation && !session.meta.backfillComplete)
+      || (session.retryOnReconnect && reconnectGeneration !== startedAtReconnect))) void runBackfill(session);
   }
 }
 
@@ -969,6 +985,7 @@ export const allTimeHistoryStore = {
         subscribers: new Set(),
         hydratedFromStore: false,
         backfillRunning: false,
+        retryOnReconnect: false,
         epoch: 0,
         scanGeneration: 0,
         generationReadEpoch: -1,
