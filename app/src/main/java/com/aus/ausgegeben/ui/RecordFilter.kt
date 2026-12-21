@@ -3,6 +3,7 @@ package com.aus.ausgegeben.ui
 import android.content.Context
 import com.aus.ausgegeben.R
 import com.aus.ausgegeben.data.entity.Expense
+import com.aus.ausgegeben.util.CurrencyUtils
 import java.util.Locale
 
 enum class TransactionTypeFilter {
@@ -68,19 +69,45 @@ data class CompositeRecordFilter(
         (if (minInput.isBlank() && maxInput.isBlank()) 0 else 1) + (if (sort == RecordSort.DATE_DESC) 0 else 1)
 }
 
+private val recordDateDesc = compareByDescending<Expense> { it.dateMillis }.thenBy { it.id }
+private val recordDateAsc = compareBy<Expense> { it.dateMillis }.thenBy { it.id }
+private val recordAmountDesc = compareByDescending<Expense> { CurrencyUtils.toMinorUnits(it.amount) }.then(recordDateDesc)
+private val recordAmountAsc = compareBy<Expense> { CurrencyUtils.toMinorUnits(it.amount) }.then(recordDateDesc)
+
 fun filterRecords(expenses: List<Expense>, query: String, type: TransactionTypeFilter,
     filter: CompositeRecordFilter, categoryNames: Map<String, String>): List<Expense> {
     val (min, max) = filter.bounds() ?: return emptyList()
-    val matched = expenses.filter { e ->
-        val amount = com.aus.ausgegeben.util.CurrencyUtils.toMinorUnits(e.amount)
-        type.matches(e) && (filter.categoryIds.isEmpty() || e.categoryId in filter.categoryIds) &&
-            (min == null || amount >= min) && (max == null || amount <= max)
-    }.filterByQuery(query, categoryNames)
-    val dateDesc = compareByDescending<Expense> { it.dateMillis }.thenBy { it.id }
-    return matched.sortedWith(when (filter.sort) {
-        RecordSort.DATE_DESC -> dateDesc
-        RecordSort.DATE_ASC -> compareBy<Expense> { it.dateMillis }.thenBy { it.id }
-        RecordSort.AMOUNT_DESC -> compareByDescending<Expense> { com.aus.ausgegeben.util.CurrencyUtils.toMinorUnits(it.amount) }.then(dateDesc)
-        RecordSort.AMOUNT_ASC -> compareBy<Expense> { com.aus.ausgegeben.util.CurrencyUtils.toMinorUnits(it.amount) }.then(dateDesc)
-    })
+    val search = query.trim().lowercase(Locale.ROOT)
+    val matchingCategoryIds = if (search.isEmpty()) emptySet() else categoryNames.asSequence()
+        .filter { (_, name) -> name.lowercase(Locale.ROOT).contains(search) }
+        .map { (id, _) -> id }
+        .toSet()
+    val order = when (filter.sort) {
+        RecordSort.DATE_DESC -> recordDateDesc
+        RecordSort.DATE_ASC -> recordDateAsc
+        RecordSort.AMOUNT_DESC -> recordAmountDesc
+        RecordSort.AMOUNT_ASC -> recordAmountAsc
+    }
+    val boundsActive = min != null || max != null
+    if (type == TransactionTypeFilter.ALL && filter.categoryIds.isEmpty() && !boundsActive && search.isEmpty()) {
+        // Repository snapshots already arrive in date order in the common case. Keep
+        // tie-breaking by ID and sort only when the input differs from the requested order.
+        if ((1 until expenses.size).all { order.compare(expenses[it - 1], expenses[it]) <= 0 }) return expenses
+    }
+
+    val matched = ArrayList<Expense>()
+    for (expense in expenses) {
+        if (!type.matches(expense)) continue
+        if (filter.categoryIds.isNotEmpty() && expense.categoryId !in filter.categoryIds) continue
+        if (boundsActive) {
+            val amount = CurrencyUtils.toMinorUnits(expense.amount)
+            if ((min != null && amount < min) || (max != null && amount > max)) continue
+        }
+        if (search.isNotEmpty() && expense.categoryId !in matchingCategoryIds &&
+            !expense.note.lowercase(Locale.ROOT).contains(search)
+        ) continue
+        matched += expense
+    }
+    matched.sortWith(order)
+    return matched
 }
