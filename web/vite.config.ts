@@ -60,6 +60,7 @@ export default defineConfig(({ mode }) => {
         },
       }),
     ],
+    optimizeDeps: { include: ['firebase/firestore/lite'] },
     server: { port: 5173, host: 'localhost' },
     preview: { port: 4173, host: 'localhost' },
     build: {
@@ -71,6 +72,9 @@ export default defineConfig(({ mode }) => {
       rollupOptions: {
         output: {
           manualChunks(id) {
+            if (id.includes('/firestore/dist/lite/') || id.includes('/firestore/lite/')) {
+              return 'firebase-firestore-lite';
+            }
             if (
               id.includes('@firebase/firestore') ||
               id.includes('firebase/firestore')

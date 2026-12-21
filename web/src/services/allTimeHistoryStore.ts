@@ -18,7 +18,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import type { Expense } from '@/models/types';
-import { getFirebaseFirestore, getHistoryStorageConsent, hasDeviceStorageGrant } from '@/services/firebase';
+import { getFirebaseFirestore, getFirebaseOnlineFirestore, getHistoryStorageConsent, hasDeviceStorageGrant } from '@/services/firebase';
 import { useAuthStore } from '@/services/authStore';
 import {
   EXPENSES_COLLECTION,
@@ -810,6 +810,18 @@ async function invalidateAndRescan(session: HistorySession, nextGeneration: stri
   }
 }
 
+type OnlineHistoryReader = NonNullable<Awaited<ReturnType<typeof getFirebaseOnlineFirestore>>>;
+
+function readOnlineHistoryPage(reader: OnlineHistoryReader, uid: string, afterId: string | null, size: number) {
+  const { sdk, db } = reader;
+  return sdk.getDocs(sdk.query(
+    sdk.collection(db, 'users', uid, EXPENSES_COLLECTION),
+    sdk.orderBy(sdk.documentId()),
+    ...(afterId ? [sdk.startAfter(afterId)] : []),
+    sdk.limit(size),
+  ));
+}
+
 async function runBackfill(session: HistorySession): Promise<void> {
   if (!hasDemand(session) || session.backfillRunning || session.resetting) return;
   if (session.hydratedFromStore && session.meta.backfillComplete) {
@@ -862,28 +874,32 @@ async function runBackfill(session: HistorySession): Promise<void> {
 
     const expCol = collection(session.db, 'users', session.uid, EXPENSES_COLLECTION);
     const pageSize = session.faultHooks?.pageSize ?? ALL_TIME_BACKFILL_PAGE_SIZE;
+    // Test hooks exercise the existing SDK pending-write and checkpoint seams. Browser
+    // traversal uses the authenticated online-only reader and persists our own checkpoint.
+    const reader = session.faultHooks ? null : await getFirebaseOnlineFirestore(session.uid);
+    if (!current()) return;
     let pageIndex = 0;
-    let emittedPreview = session.rows.size > 0;
+    let nextPreviewSize = Math.max(pageSize, session.rows.size * 2);
 
     while (!session.meta.backfillComplete && current()) {
       if (useAuthStore.getState().user?.uid !== session.uid) return;
       await session.faultHooks?.beforeBackfillPage?.(session.meta.backfillAfterId, pageIndex);
       if (!current()) return;
-      const pageQuery = query(
-        expCol,
-        orderBy(documentId()),
-        ...(session.meta.backfillAfterId ? [startAfter(session.meta.backfillAfterId)] : []),
-        limit(pageSize),
-      );
-      const snap = await getDocsFromServer(pageQuery);
+      const afterId = session.meta.backfillAfterId;
+      // The full-SDK fallback is also used when only a test Firestore is configured.
+      const page = reader
+        ? await readOnlineHistoryPage(reader, session.uid, afterId, pageSize)
+        : await getDocsFromServer(query(
+          expCol, orderBy(documentId()), ...(afterId ? [startAfter(afterId)] : []), limit(pageSize),
+        ));
       if (!current()) return;
-      session.faultHooks?.onBackfillPage?.(snap.docs.length);
+      session.faultHooks?.onBackfillPage?.(page.docs.length);
 
       const upserts: Expense[] = [];
       const deletes: string[] = [];
       let maxUpdated = session.meta.watermarkUpdatedAt;
       let hasLegacyRowsWithoutUpdatedAt = session.meta.hasLegacyRowsWithoutUpdatedAt === true;
-      for (const d of snap.docs) {
+      for (const d of page.docs) {
         const data = d.data();
         const updatedAt = typeof data.updatedAt === 'number' ? data.updatedAt : 0;
         if (updatedAt > maxUpdated) maxUpdated = updatedAt;
@@ -898,10 +914,10 @@ async function runBackfill(session: HistorySession): Promise<void> {
         }
       }
 
-      const complete = snap.docs.length < pageSize;
+      const complete = page.docs.length < pageSize;
       const nextAfterId = complete
         ? session.meta.backfillAfterId
-        : snap.docs[snap.docs.length - 1].id;
+        : page.docs[page.docs.length - 1].id;
       session.meta = {
         ...session.meta,
         backfillAfterId: nextAfterId,
@@ -911,15 +927,15 @@ async function runBackfill(session: HistorySession): Promise<void> {
         hasLegacyRowsWithoutUpdatedAt,
       };
       session.hasError = false;
-      if (snap.metadata.hasPendingWrites) {
+      if (('metadata' in page && page.metadata.hasPendingWrites)) {
         session.hasPendingWrites = true;
         session.persistence = null;
       } else {
         await savePage(session, upserts, deletes);
       }
-      if (!emittedPreview || complete) {
+      if (complete || session.rows.size >= nextPreviewSize) {
         emit(session);
-        emittedPreview = session.rows.size > 0;
+        nextPreviewSize = Math.max(nextPreviewSize * 2, session.rows.size * 2);
       }
       pageIndex += 1;
     }

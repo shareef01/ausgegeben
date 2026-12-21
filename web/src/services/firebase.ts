@@ -254,6 +254,30 @@ export function getFirebaseAuth(): Auth | null {
   return auth;
 }
 
+// Keep server-only history traversal out of the full SDK's IndexedDB cache.
+let onlineFirestore: Promise<{
+  sdk: typeof import('firebase/firestore/lite');
+  db: import('firebase/firestore/lite').Firestore;
+}> | undefined;
+
+export async function getFirebaseOnlineFirestore(expectedUid: string) {
+  const identity = getFirebaseAuth();
+  if (identity?.currentUser?.uid !== expectedUid) return null;
+  onlineFirestore ??= import('firebase/firestore/lite').then(sdk => {
+    const db = sdk.getFirestore(identity.app);
+    if (useEmulators) {
+      const { host, port } = emulatorHost(import.meta.env.VITE_FIRESTORE_EMULATOR_HOST, '127.0.0.1:8080');
+      sdk.connectFirestoreEmulator(db, host, port);
+    }
+    return { sdk, db };
+  }).catch(error => {
+    onlineFirestore = undefined;
+    throw error;
+  });
+  const reader = await onlineFirestore;
+  return identity.currentUser?.uid === expectedUid ? reader : null;
+}
+
 export async function prepareFirebaseFirestore(): Promise<void> {
   firestoreSdk ??= await import('firebase/firestore');
 }
