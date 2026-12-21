@@ -10,11 +10,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
-import android.os.Bundle
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.mapSaver
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.core.os.bundleOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -65,14 +63,9 @@ fun RecurringManager(
     )
 }
 
-private val recurringDraftSaver = Saver<RecurringTemplate?, Bundle>(
-    save = { template ->
-        template?.let { bundleOf(*it.payload().toList().toTypedArray(), "id" to it.id) }
-    },
-    restore = { bundle ->
-        @Suppress("DEPRECATION")
-        RecurringTemplate.from(checkNotNull(bundle.getString("id")), bundle.keySet().associateWith(bundle::get))
-    },
+private val recurringDraftSaver = mapSaver<RecurringTemplate?>(
+    save = { template -> template?.let { it.payload() + ("id" to it.id) }.orEmpty() },
+    restore = { fields -> (fields["id"] as? String)?.let { RecurringTemplate.from(it, fields) } },
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
