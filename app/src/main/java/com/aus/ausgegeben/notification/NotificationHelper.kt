@@ -67,6 +67,10 @@ object NotificationHelper {
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .build()
 
-        NotificationManagerCompat.from(context).notify(REMINDER_NOTIFICATION_ID, notification)
+        try {
+            NotificationManagerCompat.from(context).notify(REMINDER_NOTIFICATION_ID, notification)
+        } catch (_: SecurityException) {
+            // Notification permission can be revoked after the eligibility check.
+        }
     }
 }
