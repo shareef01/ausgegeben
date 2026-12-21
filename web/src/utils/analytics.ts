@@ -200,49 +200,46 @@ function dayBucketStart(millis: number): number {
  * that has data. Transfers are excluded from both series.
  */
 export function computeCashFlowTrend(expenses: Expense[], periodKey = 'all_time'): CashFlowPoint[] {
-  const billable = expenses.filter((e) => !isTransfer(e));
-  if (billable.length === 0) return [];
-  const tag = localeTag(getLocale());
-  const range = analyticsDateRangeMillis(periodKey === 'all_time' ? 'all_time' : periodKey);
-
-  let buckets: { start: number; label: string }[];
-  let keyFor: (millis: number) => number;
-
-  if (range === null) {
-    const monthFmt = new Intl.DateTimeFormat(tag, { month: 'short', year: '2-digit' });
-    keyFor = monthBucketStart;
-    buckets = [...new Set(billable.map((e) => monthBucketStart(e.dateMillis)))]
-      .sort((a, b) => a - b)
-      .map((start) => ({ start, label: monthFmt.format(new Date(start)) }));
-  } else {
-    const dayFmt = new Intl.DateTimeFormat(tag, { month: 'short', day: 'numeric' });
-    keyFor = dayBucketStart;
-    buckets = [];
-    const cursor = new Date(range[0]);
-    const end = dayBucketStart(range[1] - 1);
-    while (cursor.getTime() <= end) {
-      buckets.push({ start: cursor.getTime(), label: dayFmt.format(cursor) });
-      cursor.setDate(cursor.getDate() + 1);
-    }
-  }
-
+  const range = analyticsDateRangeMillis(periodKey);
+  const keyFor = range === null ? monthBucketStart : dayBucketStart;
   const byBucket = new Map<number, { income: number; expense: number }>();
-  for (const e of billable) {
+  for (const e of expenses) {
+    if (isTransfer(e)) continue;
     const key = keyFor(e.dateMillis);
-    const entry = byBucket.get(key) ?? { income: 0, expense: 0 };
+    let entry = byBucket.get(key);
+    if (!entry) {
+      entry = { income: 0, expense: 0 };
+      byBucket.set(key, entry);
+    }
     if (isIncome(e)) entry.income += toMinorUnits(e.amount);
     if (isExpense(e)) entry.expense += toMinorUnits(e.amount);
-    byBucket.set(key, entry);
   }
+  if (byBucket.size === 0) return [];
 
-  return buckets.map(({ start, label }) => {
+  const tag = localeTag(getLocale());
+  const formatter = new Intl.DateTimeFormat(tag, range === null
+    ? { month: 'short', year: '2-digit' }
+    : { month: 'short', day: 'numeric' });
+  const point = (start: number): CashFlowPoint => {
     const entry = byBucket.get(start);
     return {
-      label,
+      label: formatter.format(start),
       income: fromMinorUnits(entry?.income ?? 0),
       expense: fromMinorUnits(entry?.expense ?? 0),
     };
-  });
+  };
+  if (range === null) {
+    return [...byBucket.keys()].sort((a, b) => a - b).map(point);
+  }
+
+  const points: CashFlowPoint[] = [];
+  const cursor = new Date(range[0]);
+  const end = dayBucketStart(range[1] - 1);
+  while (cursor.getTime() <= end) {
+    points.push(point(cursor.getTime()));
+    cursor.setDate(cursor.getDate() + 1);
+  }
+  return points;
 }
 
 export function computePeriodComparison(

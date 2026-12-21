@@ -156,37 +156,21 @@ export function filterRecordExpenses(params: {
     });
   }
 
-  // 5. Deterministic Sorting with Tie-breaking (only when sortOrder is provided)
-  if (sortOrder) {
-    return [...list].sort((a, b) => {
-      switch (sortOrder) {
-        case 'date_asc': {
-          if (a.dateMillis !== b.dateMillis) return a.dateMillis - b.dateMillis;
-          return (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-        }
-        case 'amount_desc': {
-          const aMinor = toMinorUnits(a.amount);
-          const bMinor = toMinorUnits(b.amount);
-          if (bMinor !== aMinor) return bMinor - aMinor;
-          if (b.dateMillis !== a.dateMillis) return b.dateMillis - a.dateMillis;
-          return (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-        }
-        case 'amount_asc': {
-          const aMinor = toMinorUnits(a.amount);
-          const bMinor = toMinorUnits(b.amount);
-          if (aMinor !== bMinor) return aMinor - bMinor;
-          if (b.dateMillis !== a.dateMillis) return b.dateMillis - a.dateMillis;
-          return (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-        }
-        case 'date_desc': {
-          if (b.dateMillis !== a.dateMillis) return b.dateMillis - a.dateMillis;
-          return (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-        }
-      }
-    });
+  // Convert amounts to cents once per row before sorting. The comparator
+  // can run many times per row on a large ledger.
+  const byId = (a: Expense, b: Expense) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  const byNewest = (a: Expense, b: Expense) => b.dateMillis - a.dateMillis || byId(a, b);
+  if (sortOrder === 'amount_asc' || sortOrder === 'amount_desc') {
+    const direction = sortOrder === 'amount_asc' ? 1 : -1;
+    return list
+      .map((expense) => ({ expense, minor: toMinorUnits(expense.amount) }))
+      .sort((a, b) => direction * (a.minor - b.minor) || byNewest(a.expense, b.expense))
+      .map(({ expense }) => expense);
   }
-
-  return list;
+  if (sortOrder === 'date_asc') {
+    return [...list].sort((a, b) => a.dateMillis - b.dateMillis || byId(a, b));
+  }
+  return sortOrder === 'date_desc' ? [...list].sort(byNewest) : list;
 }
 
 export function useRecordViewModel() {
