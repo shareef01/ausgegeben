@@ -181,6 +181,48 @@ class AddExpenseViewModelTest {
         assertEquals(expenseCategory, viewModel.selectedCategory.value)
     }
 
+    @Test
+    fun queuedEditorSaveRefusesAnAccountSwitchBeforeTheCoroutineRuns() = runTest(dispatcher) {
+        fakeExpenses.accountId = "user-a"
+        viewModel.bindOwner("user-a")
+        viewModel.onCategorySelect(expenseCategory)
+        viewModel.onAmountChange("12,50")
+        viewModel.onNoteChange("account A only")
+        var saved = false
+        viewModel.saveExpense(TransactionType.EXPENSE, { saved = true }, {}, currentUid = "user-a")
+        fakeExpenses.accountId = "user-b"
+        advanceUntilIdle()
+
+        assertFalse(saved)
+        assertFalse(fakeExpenses.insertCalled)
+        assertTrue(fakePreferences.pendingOperationIds.isEmpty())
+    }
+
+    @Test
+    fun restoredUnchangedDraftRetriesTheSameInterruptedSubmission() = runTest(dispatcher) {
+        fakeExpenses.accountId = "user-a"
+        fakeExpenses.insertResult = Result.failure(IllegalStateException("response lost"))
+        val handle = SavedStateHandle()
+        val first = newViewModel(handle)
+        first.bindOwner("user-a")
+        first.onCategorySelect(expenseCategory)
+        first.onAmountChange("12,50")
+        first.onNoteChange("synthetic draft")
+        first.saveExpense(TransactionType.EXPENSE, {}, {}, currentUid = "user-a")
+        advanceUntilIdle()
+
+        val restored = newViewModel(SavedStateHandle(handle.keys().associateWith { handle.get<Any>(it) }))
+        restored.bindOwner("user-a")
+        advanceUntilIdle()
+        fakeExpenses.insertResult = Result.success("one-row")
+        restored.saveExpense(TransactionType.EXPENSE, {}, {}, currentUid = "user-a")
+        advanceUntilIdle()
+
+        assertEquals(2, fakeExpenses.idempotencyKeys.size)
+        assertEquals(fakeExpenses.idempotencyKeys[0], fakeExpenses.idempotencyKeys[1])
+        assertTrue(fakePreferences.pendingOperationIds.isEmpty())
+    }
+
     /**
      * DATA-1 regression: identity must be the submission *attempt*, never the expense's
      * field values. The previous design recovered a durable key by matching content,
@@ -897,6 +939,9 @@ class AddExpenseViewModelTest {
     private class FakeExpenseActions : ExpenseActions {
         override val allExpenses: Flow<List<Expense>> = MutableStateFlow(emptyList())
         override val dataTruncated: MutableStateFlow<Boolean> = MutableStateFlow(false)
+
+        var accountId: String? = null
+        override val currentRecordAccountId get() = accountId
 
         var insertResult: Result<String> = Result.success("new-id")
         var updateResult: Result<Unit> = Result.success(Unit)

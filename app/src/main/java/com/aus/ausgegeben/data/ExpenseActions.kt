@@ -32,11 +32,15 @@ interface ExpenseActions {
 
     fun getExpensesInRange(startMillis: Long, endMillis: Long): Flow<List<Expense>>
     suspend fun insertExpense(expense: Expense, idempotencyKey: String? = null): Result<String>
+    suspend fun insertExpenseForAccount(expense: Expense, idempotencyKey: String, expectedUid: String?): Result<String> =
+        insertExpense(expense, idempotencyKey)
     /**
      * [original] is the transaction as the editor loaded it. With it, only the fields the
      * user changed are written (AUS-104, see expenseUpdatePatch); without it, the whole row.
      */
     suspend fun updateExpense(expense: Expense, original: Expense? = null): Result<Unit>
+    suspend fun updateExpenseForAccount(expense: Expense, original: Expense?, expectedUid: String?): Result<Unit> =
+        updateExpense(expense, original)
     suspend fun deleteExpense(expense: Expense): Result<Unit>
     suspend fun duplicateExpense(expense: Expense): Result<Unit>
     suspend fun sumMonthExpenses(startMillis: Long, endMillis: Long, excludeExpenseId: String = ""): Double

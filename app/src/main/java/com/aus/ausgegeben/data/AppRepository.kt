@@ -916,6 +916,9 @@ class AppRepository @Inject constructor(
     override suspend fun insertExpense(expense: Expense, idempotencyKey: String?): Result<String> =
         insertExpenseScoped(expense, idempotencyKey, null)
 
+    override suspend fun insertExpenseForAccount(expense: Expense, idempotencyKey: String, expectedUid: String?): Result<String> =
+        insertExpenseScoped(expense, idempotencyKey, expectedUid)
+
     /**
      * Wait for a write's server acknowledgement, but only up to [graceMs].
      *
@@ -1036,8 +1039,12 @@ class AppRepository @Inject constructor(
         id
     }
 
-    override suspend fun updateExpense(expense: Expense, original: Expense?): Result<Unit> = runSuspendCatching {
+    override suspend fun updateExpense(expense: Expense, original: Expense?): Result<Unit> =
+        updateExpenseForAccount(expense, original, null)
+
+    override suspend fun updateExpenseForAccount(expense: Expense, original: Expense?, expectedUid: String?): Result<Unit> = runSuspendCatching {
         val u = uid() ?: throw IllegalStateException("Not signed in")
+        check(expectedUid == null || u == expectedUid) { "AUTH_ACCOUNT_CHANGED" }
         requireVerifiedEmail()
         val operation = readExpenseRestore(u)
         if (isActiveExpenseRestore(operation)) {

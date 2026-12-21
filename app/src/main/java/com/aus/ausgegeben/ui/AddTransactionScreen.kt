@@ -192,7 +192,8 @@ fun AddTransactionScreen(
     // click time keeps the decision current.
     fun typeNow(): TransactionType = viewModel.draftType.value
 
-    val requestClose: () -> Unit = {
+    val requestClose: () -> Unit = close@{
+        if (viewModel.isSaving.value) return@close
         if (
             discardPromptRequired(viewModel.isDraftLoading.value) {
                 viewModel.hasUnsavedChanges(typeNow())
