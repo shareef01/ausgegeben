@@ -298,6 +298,7 @@ fun BillsScreen(
                                                 pace = uiState.pace!!,
                                                 currencyCode = currencyCode,
                                                 privacyMode = privacyMode,
+                                                provisional = uiState.periodProvisional,
                                             )
                                         }
                                         Box(modifier = Modifier.weight(1f)) {
@@ -312,7 +313,12 @@ fun BillsScreen(
                                 } else {
                                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                         uiState.pace?.let {
-                                            SpendingPaceCard(pace = it, currencyCode = currencyCode, privacyMode = privacyMode)
+                                            SpendingPaceCard(
+                                                pace = it,
+                                                currencyCode = currencyCode,
+                                                privacyMode = privacyMode,
+                                                provisional = uiState.periodProvisional,
+                                            )
                                         }
                                         uiState.comparison?.let {
                                             PeriodComparisonCard(comparison = it, currencyCode = currencyCode, toDate = uiState.comparisonToDate, privacyMode = privacyMode)
@@ -909,6 +915,7 @@ internal fun SpendingPaceCard(
     currencyCode: String,
     privacyMode: Boolean = false,
     modifier: Modifier = Modifier,
+    provisional: Boolean = false,
 ) {
     val pct = (pace.daysElapsed.toFloat() / pace.daysInMonth.toFloat()).coerceIn(0f, 1f)
     val overBudget = pace.projectedOverBudget
@@ -940,7 +947,7 @@ internal fun SpendingPaceCard(
                         backgroundColor = MaterialTheme.colorScheme.surfaceVariant,
                         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                } else if (overBudget != null && CurrencyUtils.toMinorUnits(overBudget) > 0L) {
+                } else if (!provisional && overBudget != null && CurrencyUtils.toMinorUnits(overBudget) > 0L) {
                     // Approved warning rule: red only when actual spending is already
                     // over; amber when actual is within but the projection is over.
                     val actualOver = pace.actualOverBudget
@@ -953,7 +960,7 @@ internal fun SpendingPaceCard(
                             .copy(alpha = 0.15f),
                         contentColor = if (actualOver) financeExpenseTextColor() else financeWarningTextColor(),
                     )
-                } else if (pace.budget != null && pace.daysElapsed > 0 && !pace.actualOverBudget) {
+                } else if (!provisional && pace.budget != null && pace.daysElapsed > 0 && !pace.actualOverBudget) {
                     InsightsBadge(
                         text = stringResource(R.string.insights_on_track_budget),
                         backgroundColor = financeIncomeColor().copy(alpha = 0.15f),

@@ -405,7 +405,8 @@ class FinancialParityTest {
     fun unrecordedObligationsRemainInForecastUntilRecordedOrSkipped() {
         val section = expected.getJSONObject("overdueBills")
         val template = section.getJSONObject("template").let { o ->
-            RecurringTemplate.from(o.getString("id"), o.keys().asSequence().associateWith { o.get(it) })
+            val fields = o.keys().asSequence().associateWith { key -> o.get(key).takeUnless { it == JSONObject.NULL } }
+            RecurringTemplate.from(o.getString("id"), fields)
         }
         fun time(day: Int) = java.time.LocalDate.of(2026, 12, day).atTime(12, 0)
             .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
