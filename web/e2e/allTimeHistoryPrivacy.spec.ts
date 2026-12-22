@@ -460,6 +460,12 @@ test('another account can sign out without erasing a dormant edit submitted afte
       return locallyQueued;
     });
     expect(pending).toBe(true);
+    await page.getByRole('button', { name: en.navSettings }).click();
+    const trusted = page.getByRole('checkbox', { name: en.settingsTrustedDevice });
+    await expect(trusted).toBeChecked();
+    await trusted.click();
+    await expect(page.getByText(en.settingsStorageRevocationPending)).toBeVisible();
+    await expect.poll(() => page.evaluate(key => localStorage.getItem(key), TRUSTED_DEVICE_KEY)).toBeNull();
   } finally {
     await first.close();
   }
@@ -482,8 +488,10 @@ test('another account can sign out without erasing a dormant edit submitted afte
 
     await signIn(page, email, password);
     await page.getByRole('button', { name: en.navSettings }).click();
+    const trusted = page.getByRole('checkbox', { name: en.settingsTrustedDevice });
+    await expect(trusted).not.toBeChecked();
     const reloaded = page.waitForEvent('framenavigated', frame => frame === page.mainFrame());
-    await page.getByRole('checkbox', { name: en.settingsTrustedDevice }).click();
+    await trusted.click();
     await reloaded;
     await page.locator('#app-main').waitFor();
     const result = await page.evaluate(async () => {
