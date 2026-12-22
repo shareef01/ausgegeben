@@ -280,7 +280,7 @@ export function useRecordViewModel(active = true) {
       listError = error;
       setPeriodExpenses(exps);
       setHistoryStatus(status);
-      setDataTruncated(status ? status.truncated || !status.coverageComplete : incomplete);
+      setDataTruncated(status ? status.truncated || !status.verified : incomplete);
       syncLoadError();
       listReady = true;
       tryReady();

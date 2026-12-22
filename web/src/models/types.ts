@@ -71,7 +71,7 @@ export interface RecordUiState {
   dayTotalsByLabel: Record<string, [number, number]>;
   loading: boolean;
   loadError?: boolean;
-  /** True while Record data is cached or the selected period is still loading. */
+  /** True while Record coverage is incomplete or unverified. */
   dataTruncated?: boolean;
 }
 

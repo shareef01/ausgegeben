@@ -342,3 +342,57 @@ test('revoking Trusted Device while a read is held discards the replacement', as
     db => db.name === 'ausgegeben-all-time-history-v1',
   ))).toBe(false);
 });
+
+test('a change to the restore generation invalidates a held snapshot', async ({ page }) => {
+  const { expected, uid } = await seed(page);
+  const check = holdFullCheck(page);
+  await check.add();
+  await begin(page);
+  await check.ready;
+  await commit([{ update: { name: `${documents}/users/${uid}/meta/restoreOperation`, fields: {
+    operationId: stringValue('synthetic-replacement'), phase: stringValue('PREPARING'),
+  } } }]);
+  check.resume();
+  await expect.poll(() => live(page)).toMatchObject({
+    rows: expected, status: { verified: false, reconciliation: { phase: 'changed' } },
+  });
+});
+
+test('server-only traversal resumes its last completed page on browser reconnect', async ({ page, context }) => {
+  const cursors: string[] = [];
+  let interrupted = false;
+  await page.route(pattern, async route => {
+    const body = route.request().postDataJSON() as {
+      structuredQuery?: { startAt?: { values?: { referenceValue?: string }[] } };
+    } | null;
+    const cursor = body?.structuredQuery?.startAt?.values?.[0]?.referenceValue?.split('/').at(-1);
+    if (cursor) cursors.push(cursor);
+    if (!interrupted && cursor === rowId(1000)) {
+      interrupted = true;
+      await context.setOffline(true);
+      await route.abort('internetdisconnected');
+    } else {
+      await route.continue();
+    }
+  });
+  const { expected } = await seed(page, false, 1100, false);
+  await expect.poll(() => live(page), { timeout: 20_000 }).toMatchObject({
+    status: { error: true, coverageComplete: false, verified: false },
+  });
+  await context.setOffline(false);
+  await expect.poll(() => live(page), { timeout: 20_000 }).toMatchObject({
+    rows: expected, status: { coverageComplete: true, verified: false },
+  });
+  expect(cursors).toEqual([rowId(500), rowId(1000), rowId(1000)]);
+});
+
+test('Record keeps an empty filtered large preview provisional after traversal', async ({ page }) => {
+  await seed(page);
+  await page.getByRole('button', { name: en.navRecord }).click();
+  await page.locator('.record-filters .period-select__trigger').click();
+  await page.getByRole('option', { name: en.recordPeriodAllTime, exact: true }).click();
+  await expect(page.locator('.tab-panel--active').getByText(en.historyUnverified, { exact: true })).toBeVisible();
+  await page.getByRole('searchbox').fill('Absent from the provisional preview');
+  await expect(page.locator('.action-row__content')).toHaveCount(0);
+  await expect(page.getByText(en.recordNoMatchesTitle, { exact: true })).toHaveCount(0);
+});

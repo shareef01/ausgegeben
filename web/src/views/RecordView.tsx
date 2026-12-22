@@ -550,7 +550,7 @@ export function RecordView({ onEdit, onAdd, active = true }: RecordViewProps) {
                 </div>
               ) : null}
               <AllTimeHistoryStatus status={historyStatus} refresh={() => void reload()} />
-              {uiState.dataTruncated ? (
+              {uiState.dataTruncated && (!historyStatus || historyStatus.error) ? (
                 <p className="data-truncated-notice" role="status">
                   {t('recordCacheIncomplete')}
                 </p>
