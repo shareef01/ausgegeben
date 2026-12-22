@@ -253,13 +253,34 @@ export function purgeUntrustedAllTimeHistory(): Promise<void> {
   if (hasDeviceStorageGrant() || typeof indexedDB === 'undefined') return Promise.resolve();
   if (pendingHistoryPurge) return pendingHistoryPurge;
 
+  let request: IDBOpenDBRequest;
+  try {
+    request = indexedDB.deleteDatabase(DB_NAME);
+  } catch (error) {
+    return Promise.reject(error);
+  }
   pendingHistoryPurge = new Promise<void>((resolve, reject) => {
-    const request = indexedDB.deleteDatabase(DB_NAME);
-    request.onsuccess = () => resolve();
-    request.onerror = () => reject(request.error);
-    // The browser keeps the deletion queued until the old connection closes.
-    request.onblocked = () => reject(new Error('history_storage_clear_blocked'));
-  }).finally(() => { pendingHistoryPurge = null; });
+    const reportBlocked = () => {
+      clearTimeout(watchdog);
+      reject(new Error('history_storage_clear_blocked'));
+    };
+    // A connection can hold the delete open without the browser delivering onblocked.
+    // Keep the original request in flight so retries don't enqueue further deletes.
+    const watchdog = setTimeout(reportBlocked, 2_000);
+    const settled = () => {
+      clearTimeout(watchdog);
+      pendingHistoryPurge = null;
+    };
+    request.onsuccess = () => {
+      settled();
+      resolve();
+    };
+    request.onerror = () => {
+      settled();
+      reject(request.error);
+    };
+    request.onblocked = reportBlocked;
+  });
   return pendingHistoryPurge;
 }
 
