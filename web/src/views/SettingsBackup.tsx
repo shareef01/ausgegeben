@@ -1,3 +1,4 @@
+import { downloadBlob } from '@/utils/downloadBlob';
 import { useEffect, useRef, useState } from 'react';
 import { pluralKey, useTranslation } from '@/i18n';
 import { usePreferencesStore } from '@/services/preferencesStore';
@@ -81,12 +82,7 @@ export function useSettingsBackup() {
 
   const downloadBackup = (backup: AusgegebenBackup, truncated: boolean) => {
     const blob = createBackupBlob(backup);
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `ausgegeben-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadBlob(blob, `ausgegeben-backup-${new Date().toISOString().slice(0, 10)}.json`);
     const message = blob.size > MAX_BACKUP_FILE_BYTES ? 'settingsExportBackupOversize' :
       truncated ? 'settingsExportBackupTruncated' : 'settingsExportBackupOk';
     useToastStore.getState().show(t(message));

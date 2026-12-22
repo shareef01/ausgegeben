@@ -1,3 +1,4 @@
+import { downloadBlob } from '@/utils/downloadBlob';
 import { CategoryBudgetManager } from '@/components/CategoryBudgets';
 import { useState, type ReactNode, useRef, useCallback, useEffect } from 'react';
 import { RecurringManager } from '@/components/RecurringManager';
@@ -184,12 +185,7 @@ export function SettingsView({ onManageCategories, isOnline = true, pendingChang
     // is the app's data-portability promise. Added at the file layer, not in exportCsv(),
     // so the CSV string itself stays pure and its parity tests keep asserting exact bytes.
     const blob = new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'ausgegeben-export.csv';
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadBlob(blob, 'ausgegeben-export.csv');
     useToastStore.getState().show(truncated ? t('settingsExportTruncated') : t('settingsExportOk'));
   };
 
