@@ -383,7 +383,11 @@ test('server-only traversal resumes its last completed page on browser reconnect
   await expect.poll(() => live(page), { timeout: 20_000 }).toMatchObject({
     rows: expected, status: { coverageComplete: true, verified: false },
   });
-  expect(cursors).toEqual([rowId(500), rowId(1000), rowId(1000)]);
+  expect(cursors[0]).toBe(rowId(500));
+  expect(cursors.slice(1).length).toBeGreaterThanOrEqual(2);
+  // Chromium can retry the failed transport before its connectivity event settles.
+  // No attempt may replay the already completed page.
+  expect(cursors.slice(1).every(cursor => cursor === rowId(1000))).toBe(true);
 });
 
 test('Record keeps an empty filtered large preview provisional after traversal', async ({ page }) => {
