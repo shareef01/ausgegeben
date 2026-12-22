@@ -1657,6 +1657,47 @@ class FirestoreEmulatorRecoveryTest {
         assertNull(store.getCompleteCorpus(uid))
     }
 
+    @Test
+    fun completedRecordTraversalCanMissALegacyEditAndHardDelete() = runRecoveryTest {
+        val store = repository.allTimeHistoryStore
+        store.setPersistenceForTests(AllTimeHistoryStore.MemoryHistoryPersistence())
+        val revision = System.currentTimeMillis() - 60_000
+        seedExpense("legacy-older", "Synthetic older row", revision, mapOf("amount" to 186.22))
+        seedExpense("legacy-deleted", "Synthetic removed row", revision + 1)
+        seedExpense("history-marker", "Synthetic marker", revision + 2)
+
+        coroutineScope {
+            val snapshots = MutableStateFlow<AllTimeHistoryStore.SnapshotState?>(null)
+            val listener = launch { store.observe(uid).collect { snapshots.value = it } }
+            try {
+                withTimeout(15_000) {
+                    snapshots.first { it?.incomplete == false && it.items.size == 3 }
+                }
+                seedExpenseFields(
+                    "legacy-older",
+                    JSONObject().put("amount", JSONObject().put("doubleValue", 11.11)),
+                    fieldMask = listOf("amount"),
+                )
+                httpOkOrThrow("DELETE", expenseUrl("legacy-deleted"), headers = mapOf("Authorization" to "Bearer owner"))
+                seedExpense("history-marker", "Synthetic marker advanced", revision + 3)
+
+                val preview = checkNotNull(withTimeout(15_000) {
+                    snapshots.first { state ->
+                        state?.incomplete == false && state.items.any {
+                            it.id == "history-marker" && it.note == "Synthetic marker advanced"
+                        }
+                    }
+                })
+                assertEquals(11.11, expenseRef("legacy-older").get(Source.SERVER).await().getDouble("amount")!!, 0.0)
+                assertFalse(expenseRef("legacy-deleted").get(Source.SERVER).await().exists())
+                assertEquals(186.22, preview.items.single { it.id == "legacy-older" }.amount, 0.0)
+                assertTrue(preview.items.any { it.id == "legacy-deleted" })
+            } finally {
+                listener.cancel()
+            }
+        }
+    }
+
     // ---- rel11: recurring receipt identity + quarantine ---------------------------------
 
     private fun recurringTemplate(id: String) = com.aus.ausgegeben.data.entity.RecurringTemplate(
