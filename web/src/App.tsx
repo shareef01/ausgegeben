@@ -5,7 +5,7 @@ import { usePreferencesStore } from '@/services/preferencesStore';
 import { useAuthStore } from '@/services/authStore';
 import { authService } from '@/services/authService';
 import { finishFirestoreRevocation, hasPendingFirestoreRevocation, hasRetainedFirestoreStorage, onRetainedFirestoreStorageChange, prepareFirebaseFirestore, PERSISTENT_STORAGE_KEY } from '@/services/firebase';
-import { hasPendingLocalCleanup, retryPendingLocalCleanup } from '@/services/localCleanup';
+import { hasPendingLocalCleanup, onPendingLocalCleanupChange, retryPendingLocalCleanup } from '@/services/localCleanup';
 import { purgeUntrustedAllTimeHistory } from '@/services/allTimeHistoryStore';
 import { useTranslation } from '@/i18n';
 import { guardChunkImport } from '@/services/staleBuild';
@@ -30,6 +30,7 @@ export function App(): JSX.Element {
   const { t } = useTranslation();
   const [sdkCacheRetained, setSdkCacheRetained] = useState(hasRetainedFirestoreStorage);
   const [revocationPending, setRevocationPending] = useState(hasPendingFirestoreRevocation);
+  const [localCleanupPending, setLocalCleanupPending] = useState(hasPendingLocalCleanup);
   const [historyCleanupFailed, setHistoryCleanupFailed] = useState(false);
   const themeMode = usePreferencesStore((s) => s.themeMode);
   const highContrast = usePreferencesStore((s) => s.highContrast);
@@ -122,10 +123,17 @@ export function App(): JSX.Element {
     setRevocationPending(hasPendingFirestoreRevocation());
   }), []);
 
+  useEffect(() => onPendingLocalCleanupChange(() => setLocalCleanupPending(hasPendingLocalCleanup())), []);
+
   if (!authReady) return <AppLoading />;
   const historyCleanupAlert = <>
     {historyCleanupFailed && <p role="alert">{t('settingsHistoryCleanupFailed')}</p>}
-    {sdkCacheRetained && <p role="status">{t('settingsFirestoreStorageRetained')}</p>}
+    {localCleanupPending && !endingSession && <p role="status">{t('settingsLocalCleanupPending')}</p>}
+    {sdkCacheRetained && <details>
+      <summary>{t('settingsFirestoreStorageRetained')}</summary>
+      <p>{t('settingsFirestoreStorageRecovery')}</p>
+      <p>{t('settingsFirestoreStorageLeaveOff')}</p>
+    </details>}
     {revocationPending && <div role="status">
       <p>{t('settingsStorageRevocationPending')}</p>
       <button type="button" onClick={() => void finishFirestoreRevocation()}>{t('actionRetry')}</button>

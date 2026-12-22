@@ -354,13 +354,7 @@ async function finishSignOut(auth: Auth | null, uid: string | undefined): Promis
   sessionObservedUid = null;
   sessionObservedAt = 0;
   const cleanup = await runLocalCleanup({ uid: uid ?? '', mode: 'sign-out' });
-  useAuthStore.getState().setUser(null);
-  usePreferencesStore.getState().resetPreferences();
-  // A signed-out session must not leave its tab named in the URL (UX-4): the shell reads the
-  // tab from `?tab=`, so without this the next person signing in on this browser lands on
-  // whichever screen the previous one was on. Reset here because the shell unmounts on sign-out
-  // and cannot clean up after itself.
-  resetTabParamForNewSession();
+  resetEndedSessionView(uid);
   if (!cleanup.complete) throw new LocalCleanupError(cleanup);
 }
 
@@ -393,11 +387,16 @@ async function finishAccountDeletion(user: User): Promise<void> {
   sessionObservedUid = null;
   sessionObservedAt = 0;
   const cleanup = await runLocalCleanup({ uid: user.uid, mode: 'delete-account' });
+  resetEndedSessionView(user.uid);
+  if (!cleanup.complete) throw new LocalCleanupError(cleanup);
+}
+
+function resetEndedSessionView(endingUid: string | undefined): void {
+  const current = useAuthStore.getState().user;
+  if (current && current.uid !== endingUid) return;
   useAuthStore.getState().setUser(null);
   usePreferencesStore.getState().resetPreferences();
-  // Account deletion starts on Settings; without this the next sign-in lands there (UX-4).
   resetTabParamForNewSession();
-  if (!cleanup.complete) throw new LocalCleanupError(cleanup);
 }
 
 /**

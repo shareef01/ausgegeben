@@ -200,6 +200,26 @@ describe('authService persistence integration', () => {
       expect(useAuthStore.getState().endingSession).toBe(false);
     });
 
+    it('keeps a replacement account and its auth preference when earlier cleanup resumes', async () => {
+      let finish!: () => void;
+      vi.spyOn(firebaseServices, 'clearLocalFirestoreCache').mockImplementation(() =>
+        new Promise(resolve => { finish = resolve; }),
+      );
+      vi.spyOn(firebaseServices, 'getFirebaseAuth').mockReturnValue({ currentUser: { uid: 'u1' } } as any);
+      try {
+        const signingOut = authService.signOut();
+        await vi.waitFor(() => expect(finish).toBeDefined());
+        firebaseServices.setPersistentAuthEnabled(true);
+        useAuthStore.getState().setUser({ uid: 'u2' } as any);
+        finish();
+        await signingOut;
+        expect(useAuthStore.getState().user?.uid).toBe('u2');
+        expect(firebaseServices.isPersistentAuthEnabled()).toBe(true);
+      } finally {
+        useAuthStore.getState().setUser(null);
+      }
+    });
+
     it('on signOut: cleared even when the wipe fails', async () => {
       vi.spyOn(firebaseServices, 'clearLocalFirestoreCache').mockRejectedValue(new Error('blocked'));
       vi.spyOn(firebaseServices, 'getFirebaseAuth').mockReturnValue({ currentUser: { uid: 'u1' } } as any);

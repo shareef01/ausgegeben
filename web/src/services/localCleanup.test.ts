@@ -215,12 +215,27 @@ describe('account local cleanup', () => {
     expect(partial.complete).toBe(false);
     expect(first.marker.current).not.toBeNull();
 
-    const second = makeDeps({ readPending: vi.fn(() => first.marker.current) });
+    const second = makeDeps();
     second.marker.current = first.marker.current;
     const retried = await runLocalCleanup({ uid: 'alice', mode: 'delete-account' }, second.deps);
 
     expect(retried.complete).toBe(true);
     expect(second.marker.current).toBeNull();
+  });
+
+  it('preserves a replacement cleanup marker when the earlier job finishes', async () => {
+    let finish!: () => void;
+    const { deps, marker } = makeDeps({
+      clearFirestoreCache: () => new Promise(resolve => { finish = resolve; }),
+    });
+    const first = runLocalCleanup({ uid: 'alice', mode: 'sign-out' }, deps);
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    const replacement = { uid: 'bob', mode: 'delete-account', requestedAt: deps.now() } as const;
+    marker.current = replacement;
+    await Promise.resolve(finish());
+    await first;
+
+    expect(marker.current).toEqual(replacement);
   });
 
   it('bounds a blocked cache wipe so the remaining steps still run', async () => {

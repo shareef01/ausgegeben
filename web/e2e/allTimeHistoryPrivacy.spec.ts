@@ -476,6 +476,9 @@ test('another account can sign out without erasing a dormant edit submitted afte
     await page.getByRole('button', { name: en.settingsSignOut, exact: true }).click();
     await page.getByRole('alertdialog').getByRole('button', { name: en.settingsSignOut }).click();
     await expect(page.getByText(en.settingsFirestoreStorageRetained)).toBeVisible();
+    await page.getByText(en.settingsFirestoreStorageRetained).click();
+    await expect(page.getByText(en.settingsFirestoreStorageRecovery)).toBeVisible();
+    await expect(page.getByText(en.settingsFirestoreStorageLeaveOff)).toBeVisible();
 
     await signIn(page, email, password);
     await page.getByRole('button', { name: en.navSettings }).click();

@@ -488,6 +488,7 @@ export async function setPersistentStorageEnabled(enabled: boolean): Promise<voi
       const id = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
       localStorage.setItem(PERSISTENT_STORAGE_KEY, JSON.stringify({ owner: user.uid, id }));
     } else if (!enabled && (!grant || grant.owner === user.uid)) {
+      if (isFirestoreCachePersistent()) flagRetainedFirestoreStorage();
       localStorage.removeItem(PERSISTENT_STORAGE_KEY);
       localStorage.removeItem(PERSISTENT_STORAGE_OWNER_KEY);
       localStorage.removeItem(HISTORY_CONSENT_KEY);

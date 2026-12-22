@@ -95,6 +95,7 @@ export class LocalCleanupError extends Error {
 }
 
 export const LOCAL_CLEANUP_PENDING_KEY = 'ausgegeben-local-cleanup-pending-v1';
+const LOCAL_CLEANUP_CHANGED_EVENT = 'ausgegeben:local-cleanup-changed';
 
 const DEFAULT_JOURNAL_TIMEOUT_MS = 10_000;
 const DEFAULT_CACHE_TIMEOUT_MS = 20_000;
@@ -124,6 +125,7 @@ function readPendingFromStorage(): PendingLocalCleanup | null {
 function writePendingToStorage(pending: PendingLocalCleanup): boolean {
   try {
     localStorage.setItem(LOCAL_CLEANUP_PENDING_KEY, JSON.stringify(pending));
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event(LOCAL_CLEANUP_CHANGED_EVENT));
     return true;
   } catch {
     return false;
@@ -133,6 +135,7 @@ function writePendingToStorage(pending: PendingLocalCleanup): boolean {
 function removePendingFromStorage(): boolean {
   try {
     localStorage.removeItem(LOCAL_CLEANUP_PENDING_KEY);
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event(LOCAL_CLEANUP_CHANGED_EVENT));
     return true;
   } catch {
     return false;
@@ -240,9 +243,12 @@ async function runStep(
     case 'auth-storage':
       if (!deps.clearResidualAuthStorage(options.uid)) throw new Error('auth_storage_not_cleared');
       return;
-    case 'auth-persistence':
+    case 'auth-persistence': {
+      const current = useAuthStore.getState().user;
+      if (current && current.uid !== options.uid) return;
       if (!deps.disableAuthPersistence()) throw new Error('auth_persistence_not_reset');
       return;
+    }
     case 'storage-preference':
       if (!deps.disableStoragePreference(options.uid)) throw new Error('storage_preference_not_reset');
       return;
@@ -281,23 +287,18 @@ export async function runLocalCleanup(
 
   const complete = steps.every((step) => step.ok);
   const retryableFailure = steps.some(step => !step.ok && !(step.error instanceof FirestoreStorageRetainedError));
-  if (!retryableFailure) {
-    // A stale marker only causes a harmless idempotent retry, so a removal failure is
-    // not allowed to make an already-complete data wipe look incomplete.
-    try {
-      deps.removePending();
-    } catch {
-      // Ignore; the next launch re-runs the (successful) steps.
-    }
-  }
-
   let retryable = false;
-  if (retryableFailure && pendingRecorded) {
+  if (pendingRecorded) {
     try {
       const stored = deps.readPending();
-      retryable = stored?.uid === options.uid && stored.mode === options.mode;
+      const ownsMarker = stored?.uid === pending.uid && stored.mode === pending.mode
+        && stored.requestedAt === pending.requestedAt;
+      if (ownsMarker) {
+        if (retryableFailure) retryable = true;
+        else deps.removePending();
+      }
     } catch {
-      retryable = false;
+      // Re-reading or removing a marker can fail even after the cleanup finished.
     }
   }
 
@@ -306,6 +307,18 @@ export async function runLocalCleanup(
 
 export function hasPendingLocalCleanup(): boolean {
   return readPendingFromStorage() !== null;
+}
+
+export function onPendingLocalCleanupChange(listener: () => void): () => void {
+  const storageChanged = (event: StorageEvent) => {
+    if (event.key === LOCAL_CLEANUP_PENDING_KEY || event.key === null) listener();
+  };
+  window.addEventListener(LOCAL_CLEANUP_CHANGED_EVENT, listener);
+  window.addEventListener('storage', storageChanged);
+  return () => {
+    window.removeEventListener(LOCAL_CLEANUP_CHANGED_EVENT, listener);
+    window.removeEventListener('storage', storageChanged);
+  };
 }
 
 let retryInFlight: Promise<LocalCleanupResult | null> | null = null;
