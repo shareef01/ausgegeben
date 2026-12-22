@@ -49,7 +49,7 @@ async function reloadWithoutCache(): Promise<void> {
 
 function ErrorScreen({ error }: { error: unknown }): ReactNode {
   const [resetting, setResetting] = useState(false);
-  const message = error instanceof Error ? error.message : String(error);
+  const message = import.meta.env.DEV ? (error instanceof Error ? error.message : String(error)) : '';
   // The Firestore instance outlives this screen, so offline writes can still sync while it
   // shows. Say so before offering a reload that would discard them (beforeunload is not a
   // reliable guard in installed PWAs or on mobile).
