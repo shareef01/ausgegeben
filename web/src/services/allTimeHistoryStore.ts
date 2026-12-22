@@ -37,6 +37,9 @@ import { expenseRecoveryGeneration } from '@/services/restoreOperation';
 
 export const ALL_TIME_BACKFILL_PAGE_SIZE = 500;
 export const ALL_TIME_VERIFICATION_LIMIT = 500;
+export const HISTORY_RECONCILIATION_LIMIT = 30_000;
+// Same-origin tabs share the budget for an explicit full check.
+const RECONCILIATION_LOCK = 'ausgegeben-full-history-check';
 const DB_NAME = 'ausgegeben-all-time-history-v1';
 const DB_VERSION = 1;
 const META_STORE = 'meta';
@@ -70,6 +73,9 @@ export interface AllTimeHistoryFaultHooks {
   onBackfillPage?: (count: number) => void;
 }
 
+type ReconciliationPhase = 'reading' | 'cancelled' | 'checked' | 'busy' | 'changed'
+  | 'limit' | 'quota' | 'denied' | 'unavailable' | 'failed';
+
 export interface HistoryStatus {
   coverageComplete: boolean;
   verified: boolean;
@@ -78,6 +84,7 @@ export interface HistoryStatus {
   hasPendingWrites: boolean;
   error: boolean;
   truncated: boolean;
+  reconciliation?: { phase: ReconciliationPhase | null; running: boolean; canStart: boolean };
 }
 
 export const initialHistoryStatus: HistoryStatus = {
@@ -311,6 +318,9 @@ interface HistorySession {
   generationReadEpoch: number;
   resetting: Promise<unknown> | null;
   persistenceTail: Promise<void>;
+  confirmedChange: number;
+  reconciliation: ReconciliationPhase | null;
+  reconcileOperation: { cancelled: boolean } | null;
   overVerificationLimit: boolean;
   recoveryVerified: boolean;
   hasError: boolean;
@@ -354,6 +364,11 @@ function historyStatus(session: HistorySession): HistoryStatus {
     hasPendingWrites: session.hasPendingWrites,
     error: session.hasError,
     truncated: false,
+    reconciliation: session.overVerificationLimit || session.reconciliation ? {
+      phase: session.reconciliation,
+      running: session.reconcileOperation !== null,
+      canStart: canReconcile(session),
+    } : undefined,
   };
 }
 
@@ -447,6 +462,7 @@ function persist(
 }
 
 function savePage(session: HistorySession, upserts: Expense[], deletes: string[], replaceAll = false): Promise<void> {
+  session.confirmedChange++;
   const meta = session.meta;
   return persist(session, storage => storage.savePage(session.uid, meta, upserts, deletes, replaceAll));
 }
@@ -822,6 +838,99 @@ function readOnlineHistoryPage(reader: OnlineHistoryReader, uid: string, afterId
   ));
 }
 
+function canReconcile(session: HistorySession): boolean {
+  return hasDemand(session) && session.overVerificationLimit && session.meta.backfillComplete
+    && session.recoveryVerified && session.receivedSnapshot && !session.deltaFromCache
+    && !session.hasPendingWrites && !session.resetting && !session.backfillRunning
+    && !session.reconcileOperation && !useAuthStore.getState().endingSession;
+}
+
+async function reconcileHistory(session: HistorySession): Promise<void> {
+  if (!canReconcile(session)) return;
+  const operation = { cancelled: false };
+  const epoch = session.epoch;
+  const consent = getHistoryStorageConsent();
+  const current = () => isCurrent(session, epoch) && !operation.cancelled
+    && !useAuthStore.getState().endingSession
+    && useAuthStore.getState().user?.uid === session.uid
+    && getHistoryStorageConsent() === consent;
+  session.reconcileOperation = operation;
+  session.reconciliation = 'reading';
+  emit(session);
+
+  async function check(): Promise<ReconciliationPhase> {
+    if (!current()) return 'changed';
+    const reader = await getFirebaseOnlineFirestore(session.uid);
+    if (!reader || !current()) return 'changed';
+    const { sdk, db } = reader;
+    const recoveryRef = sdk.doc(db, 'users', session.uid, META_COLLECTION, RESTORE_OPERATION_DOC);
+    const safeGeneration = async () => {
+      const row = (await sdk.getDoc(recoveryRef)).data();
+      if (row && row.phase !== 'COMPLETED' && row.phase !== 'ROLLED_BACK') return null;
+      return expenseRecoveryGeneration(row);
+    };
+
+    const generation = await safeGeneration();
+    if (!current() || generation === null || generation !== session.meta.recoveryGeneration) return 'changed';
+    const changeAtStart = session.confirmedChange;
+    // One server-only query, without a local write overlay or page-to-page read times.
+    // The sentinel proves whether the result covers the collection, including tombstones.
+    const snapshot = await readOnlineHistoryPage(reader, session.uid, null, HISTORY_RECONCILIATION_LIMIT + 1);
+    if (!current()) return 'changed';
+    if (snapshot.size > HISTORY_RECONCILIATION_LIMIT) return 'limit';
+    if (await safeGeneration() !== generation || !current() || session.hasPendingWrites
+      || session.confirmedChange !== changeAtStart) return 'changed';
+
+    const rows = new Map<string, Expense>();
+    let watermarkUpdatedAt = 0;
+    let hasLegacyRowsWithoutUpdatedAt = false;
+    for (const entry of snapshot.docs) {
+      const data = entry.data();
+      if (typeof data.updatedAt === 'number') watermarkUpdatedAt = Math.max(watermarkUpdatedAt, data.updatedAt);
+      else if (data.deleted !== true) hasLegacyRowsWithoutUpdatedAt = true;
+      if (data.deleted !== true) rows.set(entry.id, { ...(data as Expense), id: entry.id });
+    }
+
+    detachListeners(session);
+    session.rows = rows;
+    session.pendingRows.clear();
+    session.hasError = false;
+    session.hasPendingWrites = false;
+    session.overVerificationLimit = snapshot.size > ALL_TIME_VERIFICATION_LIMIT;
+    session.legacyPrefixIds = null;
+    session.legacyPrefixBoundary = null;
+    session.meta = {
+      uid: session.uid,
+      recoveryGeneration: generation,
+      backfillAfterId: null,
+      backfillComplete: true,
+      watermarkUpdatedAt,
+      verificationLimitExceeded: session.overVerificationLimit,
+      hasLegacyRowsWithoutUpdatedAt,
+    };
+    void savePage(session, Array.from(rows.values()), [], true);
+    attachDeltaListeners(session);
+    return 'checked';
+  }
+
+  try {
+    const locks = globalThis.navigator?.locks;
+    const result = locks
+      ? await locks.request(RECONCILIATION_LOCK, { ifAvailable: true }, lock => lock ? check() : 'busy')
+      : 'unavailable';
+    if (!operation.cancelled) session.reconciliation = result;
+  } catch (error) {
+    if (!operation.cancelled) {
+      const code = (error as { code?: string } | null)?.code;
+      session.reconciliation = code === 'resource-exhausted' ? 'quota'
+        : code === 'permission-denied' || code === 'unauthenticated' ? 'denied' : 'failed';
+    }
+  } finally {
+    session.reconcileOperation = null;
+    emit(session);
+  }
+}
+
 async function runBackfill(session: HistorySession): Promise<void> {
   if (!hasDemand(session) || session.backfillRunning || session.resetting) return;
   if (session.hydratedFromStore && session.meta.backfillComplete) {
@@ -1007,6 +1116,9 @@ export const allTimeHistoryStore = {
         generationReadEpoch: -1,
         resetting: null,
         persistenceTail: Promise.resolve(),
+        confirmedChange: 0,
+        reconciliation: null,
+        reconcileOperation: null,
         overVerificationLimit: false,
         recoveryVerified: false,
         hasError: false,
@@ -1054,11 +1166,24 @@ export const allTimeHistoryStore = {
   /** Reconnects active targets or resumes an interrupted scan without erasing offline history. */
   refresh(uid: string): void {
     const session = sessions.get(uid);
-    if (!session || !hasDemand(session) || session.resetting || session.backfillRunning) return;
+    if (!session || !hasDemand(session) || session.resetting || session.backfillRunning || session.reconcileOperation) return;
     detachListeners(session);
     session.hasError = false;
     emit(session);
     void runBackfill(session);
+  },
+
+  async reconcile(uid: string): Promise<void> {
+    const session = sessions.get(uid);
+    if (session) await reconcileHistory(session);
+  },
+
+  cancelReconciliation(uid: string): void {
+    const session = sessions.get(uid);
+    if (!session?.reconcileOperation) return;
+    session.reconcileOperation.cancelled = true;
+    session.reconciliation = 'cancelled';
+    emit(session);
   },
 
   /** Clears all in-memory and persisted All-Time history for `uid`. */
