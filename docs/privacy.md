@@ -46,7 +46,8 @@ Keystore through platform APIs when available, with a compatibility fallback. Th
 cache lives in the app sandbox and uses the device's storage protections.
 
 The app disables Android backup and excludes its data in cloud-backup and device-transfer
-rules. On Android 13 and later, it asks the system to hide the activity snapshot in Recents.
+rules. On Android 13 and later, it asks the system to hide the background activity snapshot in Recents.
+The system can still show a live preview when entering Recents directly from the app.
 Normal screenshots, sharing, and accessibility continue to use system behavior. Reminder
 notifications contain a generic prompt. Display privacy mode masks amounts in the app.
 
