@@ -29,87 +29,48 @@ import { getBackendAppCheckToken } from '@/services/firebase';
  */
 const MAX_SENDS_PER_SESSION = 10;
 
-interface SerializedError {
-  name: string;
-  message: string;
-  stack?: string;
-}
+const ERROR_NAMES = new Set([
+  'Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError',
+  'URIError', 'AggregateError', 'AbortError', 'FirebaseError',
+]);
+const DIAGNOSTIC_STAGES = new Set(['bootstrapTheme', 'reloadWithoutCache', 'installConfiguredErrorSink']);
+const CLOUD_FAILURE_CODES = new Set([
+  'aborted', 'cancelled', 'deadline-exceeded', 'failed-precondition', 'internal',
+  'permission-denied', 'resource-exhausted', 'unauthenticated', 'unavailable',
+]);
 
-const TEXT_LIMIT = 500;
-const STACK_LIMIT = 4_000;
-
-/**
- * Credential-shaped redaction — this is NOT a PII or financial-data filter. It only
- * recognizes tokens/secrets/emails by their own shape; ordinary free text (a merchant
- * name, a note, an amount) has no such shape and passes through untouched. That gap is
- * closed structurally instead, by keeping user-entered field values out of
- * error.message/.stack in the first place (see the throw sites this ships next to, and
- * `scripts/check-telemetry-throw-sites.mjs`, which fails CI if a future one smuggles
- * interpolated field data into a thrown Error) — not by chasing every possible
- * secret-shaped regex here. See TEL-1.
- */
-function redact(value: unknown, limit: number): string {
-  return String(value ?? '')
-    .replace(/[\u2028\u2029]/g, ' ')
-    .replace(/Bearer\s+[A-Za-z0-9._~+\/-]+=*/gi, 'Bearer [REDACTED]')
-    // The final segment (signature) is optional: an unsigned/`alg:none` JWT has an
-    // empty third segment, which `+` (one-or-more) previously failed to match. No
-    // trailing \b either: a `\b` immediately after an empty match preceded by the
-    // literal "." separator is not a real word-boundary transition (the character
-    // before is already non-word, and there is nothing after at end-of-string), so it
-    // silently failed to match a trailing-dot JWT even with `*`.
-    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g, '[JWT REDACTED]')
-    .replace(/\bAIza[0-9A-Za-z_-]{30,}\b/g, '[APIKEY REDACTED]')
-    .replace(/\busers\/[A-Za-z0-9_-]{6,}(?=\/|$|\s)/g, 'users/[UID REDACTED]')
-    .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '[EMAIL REDACTED]')
-    // Consume to the next field separator (or end of string), not just to the next
-    // space — `password: correct horse battery staple` previously redacted only
-    // "correct" and shipped the rest of the passphrase unredacted.
-    .replace(/(password|refresh[_-]?token|access[_-]?token|authorization|cookie|secret)\s*[:=]\s*[^,;\n]+/gi, '$1=[REDACTED]')
-    .slice(0, limit);
-}
-
-function sanitizeContext(raw: unknown): DiagnosticContext | undefined {
-  if (!raw || typeof raw !== 'object') return undefined;
-  const source = raw as Record<string, unknown>;
+function sanitizeContext(raw?: DiagnosticContext): DiagnosticContext | undefined {
   const out: DiagnosticContext = {};
-  for (const key of ['during', 'operation', 'component', 'componentStack', 'filename', 'route'] as const) {
-    if (typeof source[key] === 'string') out[key] = redact(source[key], key === 'componentStack' ? 2_000 : 256);
+  if (raw?.during && DIAGNOSTIC_STAGES.has(raw.during)) out.during = raw.during;
+  for (const key of ['line', 'column'] as const) {
+    const value = raw?.[key];
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) out[key] = value;
   }
-  if (typeof source.line === 'number' && Number.isFinite(source.line)) out.line = source.line;
-  if (typeof source.column === 'number' && Number.isFinite(source.column)) out.column = source.column;
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-function serializeError(error: unknown): SerializedError {
-  if (error instanceof Error) {
-    return {
-      name: redact(error.name, 128),
-      message: redact(error.message, TEXT_LIMIT),
-      stack: error.stack ? redact(error.stack, STACK_LIMIT) : undefined,
-    };
-  }
-  return { name: 'NonError', message: redact(error, TEXT_LIMIT) };
+function classifyError(error: unknown): ErrorSinkPayload['error'] {
+  if (!(error instanceof Error)) return { name: 'NonError', message: 'Unexpected failure' };
+  const name = ERROR_NAMES.has(error.name) ? error.name : 'Error';
+  const code = name === 'FirebaseError' ? (error as Error & { code?: string }).code : undefined;
+  return { name, message: typeof code === 'string' && CLOUD_FAILURE_CODES.has(code) ? code : 'Application error' };
 }
 
 export interface ErrorSinkPayload {
   source: AppErrorReport['source'];
   at: number;
-  error: SerializedError;
+  error: { name: string; message: string };
   context?: DiagnosticContext;
-  url: string;
-  userAgent: string;
   release: string;
 }
 
 export function buildPayload(report: AppErrorReport): ErrorSinkPayload {
+  // Exception messages, stacks and URLs may contain financial data or other identifiers.
   return {
     source: report.source,
     at: report.at,
-    error: serializeError(report.error),
+    error: classifyError(report.error),
     context: sanitizeContext(report.context),
-    url: typeof location === 'undefined' ? '' : location.pathname,
-    userAgent: typeof navigator === 'undefined' ? '' : navigator.userAgent,
     release: import.meta.env.MODE,
   };
 }
@@ -142,7 +103,7 @@ export function createEndpointSink(url: string): (report: AppErrorReport) => voi
   return (report) => {
     if (sent >= MAX_SENDS_PER_SESSION) return;
     const payload = buildPayload(report);
-    const fingerprint = `${payload.source}:${payload.error.name}:${payload.error.message}`;
+    const fingerprint = JSON.stringify([payload.source, payload.error, payload.context]);
     if (seen.has(fingerprint)) return;
     seen.add(fingerprint);
     sent += 1;

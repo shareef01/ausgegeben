@@ -196,13 +196,13 @@ describe('backupRestore on real Firestore emulator with rules enforced', () => {
     expect(failure?.message).not.toContain('Food & Dining');
     expect(failure?.message).not.toContain('Existing Income');
 
-    // …and that holds for the actual outbound telemetry payload, not just the message: the
-    // sink serializes message and stack, so both are checked through the production builder.
+    // The exported diagnostic has a fixed classification and omits the category ID too.
     const payload = buildPayload({ source: 'promise', error: failure, at: Date.now() });
     const serialized = JSON.stringify(payload);
     expect(serialized).not.toContain('Food & Dining');
     expect(serialized).not.toContain('Existing Income');
-    expect(payload.error.message).toContain('CATEGORY_TYPE_CONFLICT');
+    expect(serialized).not.toContain('cat-food');
+    expect(payload.error).toEqual({ name: 'Error', message: 'Application error' });
 
     // Verify expenses were NOT written
     const expSnap = await getDoc(doc(db, 'users', TEST_UID, 'expenses', 'exp-0'));

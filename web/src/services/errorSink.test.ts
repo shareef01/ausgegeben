@@ -39,41 +39,13 @@ describe('errorSink', () => {
     vi.restoreAllMocks();
   });
 
-  it('serializes an Error into name, message and stack', () => {
+  it('sends a fixed classification while omitting unstructured error details', () => {
     const payload = buildPayload(report());
-
-    expect(payload.error.name).toBe('Error');
-    expect(payload.error.message).toBe('boom');
-    expect(payload.error.stack).toBeTruthy();
+    expect(payload.error).toEqual({ name: 'Error', message: 'Application error' });
     expect(payload.source).toBe('render');
-  });
-
-  it('serializes a thrown non-Error without losing it', () => {
-    const payload = buildPayload(report({ error: 'just a string' }));
-
-    expect(payload.error.name).toBe('NonError');
-    expect(payload.error.message).toBe('just a string');
-  });
-
-  it('allowlists context and redacts identity, credentials, and tokens', () => {
-    const payload = buildPayload(report({
-      error: new Error('user alice@example.com Authorization: Bearer abc.def.ghi password=hunter2'),
-      context: {
-        operation: 'bootstrap for alice@example.com',
-        // Runtime defense must drop fields even when an unsafe caller bypasses TypeScript.
-        amount: 99.95,
-        note: 'private memo',
-        uid: 'account-123',
-        refreshToken: 'secret-token',
-      } as never,
-    }));
-    const serialized = JSON.stringify(payload);
-    expect(serialized).not.toContain('alice@example.com');
-    expect(serialized).not.toContain('hunter2');
-    expect(serialized).not.toContain('private memo');
-    expect(serialized).not.toContain('account-123');
-    expect(serialized).not.toContain('secret-token');
-    expect(payload.context?.operation).toContain('[EMAIL REDACTED]');
+    expect(buildPayload(report({ error: 'synthetic thrown text' })).error).toEqual({
+      name: 'NonError', message: 'Unexpected failure',
+    });
   });
 
   it('sends the report to the configured endpoint with App Check', async () => {
@@ -82,7 +54,7 @@ describe('errorSink', () => {
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
     const [url, init] = vi.mocked(fetch).mock.calls[0]!;
     expect(url).toBe(URL_UNDER_TEST);
-    expect(JSON.parse(String(init?.body)).error.message).toBe('boom');
+    expect(JSON.parse(String(init?.body)).error.message).toBe('Application error');
     expect(new Headers(init?.headers).get('X-Firebase-AppCheck')).toBe('valid-app-check-token');
   });
 
@@ -100,7 +72,7 @@ describe('errorSink', () => {
   it('stops after the per-session cap even for distinct errors', async () => {
     const sink = createEndpointSink(URL_UNDER_TEST);
 
-    for (let i = 0; i < 25; i++) sink(report({ error: new Error(`distinct-${i}`) }));
+    for (let i = 0; i < 25; i++) sink(report({ context: { line: i + 1 } }));
 
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(10));
   });
@@ -117,69 +89,10 @@ describe('errorSink', () => {
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
   });
 
-  it('redacts Firestore user paths, Google API keys, and Unicode line separators (AUS-A13)', () => {
-    const payload = buildPayload(report({
-      error: new Error('Failed at users/secret_uid_999/expenses/e1 key AIzaSyB1234567890abcdefghijklmnopqrs\u2028next'),
-    }));
-    expect(payload.error.message).not.toContain('secret_uid_999');
-    expect(payload.error.message).not.toContain('AIzaSyB1234567890');
-    expect(payload.error.message).not.toContain('\u2028');
-    expect(payload.error.message).toContain('users/[UID REDACTED]');
-    expect(payload.error.message).toContain('[APIKEY REDACTED]');
-  });
-
   it('never throws when delivery fails', () => {
     vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('offline'))));
 
     expect(() => createEndpointSink(URL_UNDER_TEST)(report())).not.toThrow();
-  });
-
-  // TEL-1: redaction is credential-shaped, not a PII/financial-data filter. These pin
-  // the two real regex bugs that are now fixed, and explicitly document the two known,
-  // accepted gaps (structural prevention — keeping field data out of throw sites in
-  // the first place, not chasing every possible secret-shaped regex — is the actual
-  // defense; see scripts/check-telemetry-throw-sites.mjs).
-  describe('redaction bypass strings (TEL-1)', () => {
-    it('redacts a multi-word secret in full, not just its first token (fixed)', () => {
-      const payload = buildPayload(report({
-        error: new Error('password: correct horse battery staple'),
-      }));
-      expect(payload.error.message).not.toContain('horse battery staple');
-    });
-
-    it('redacts a JWT with an empty trailing (unsigned) segment (fixed)', () => {
-      const payload = buildPayload(report({
-        error: new Error('token was eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.'),
-      }));
-      expect(payload.error.message).not.toContain('eyJhbGciOiJIUzI1NiJ9');
-      expect(payload.error.message).toContain('[JWT REDACTED]');
-    });
-
-    it('does NOT redact a bare-hostname email like admin@localhost (known, accepted gap)', () => {
-      const payload = buildPayload(report({ error: new Error('sent from admin@localhost') }));
-      // Documenting current behavior, not asserting it is desirable — the email regex
-      // requires a dotted TLD by design, matching the shape of a real email address.
-      expect(payload.error.message).toContain('admin@localhost');
-    });
-
-    it('does NOT redact credential-shaped keys outside the fixed keyword list, e.g. sid= (known, accepted gap)', () => {
-      const payload = buildPayload(report({ error: new Error('sid=abc123 x-api-key=sk_live_1') }));
-      // Documenting current behavior — chasing every possible key name is the "endless
-      // regexes" this design deliberately avoids; see the module doc comment on redact().
-      expect(payload.error.message).toContain('sid=abc123');
-      expect(payload.error.message).toContain('sk_live_1');
-    });
-
-    it('does not redact ordinary financial free text — it is not credential-shaped (known, accepted gap)', () => {
-      const payload = buildPayload(report({
-        error: new Error('refund of $4,532.10 to merchant "Acme Corp" invoice INV-2024-0088'),
-      }));
-      // This is exactly why structural prevention matters more here than more regexes:
-      // no regex over the message string can distinguish "safe free text" from "a
-      // leaked note/merchant name" — the fix is never putting one there. See the
-      // exhaustive throw-site audit referenced in redact()'s doc comment.
-      expect(payload.error.message).toContain('Acme Corp');
-    });
   });
 
   it('does not attach the sink when error reporting is opted out', () => {
@@ -299,10 +212,10 @@ describe('startup error handling (PRIV-1)', () => {
 
     // The reporting pipeline itself is live after the opt-in — an error from after it
     // is transmitted, proving the earlier silence is suppression, not breakage.
-    reportError('manual', new Error('after opting in'));
+    reportError('manual', new TypeError('after opting in'));
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
     const body = JSON.parse(String(vi.mocked(fetch).mock.calls[0]?.[1]?.body));
-    expect(body.error.message).toBe('after opting in');
+    expect(body.error.name).toBe('TypeError');
 
     remove();
   });
@@ -320,12 +233,12 @@ describe('startup error handling (PRIV-1)', () => {
     // Module-level side effects can report before the startup wiring runs; with
     // reporting already enabled such an error must survive buffering and ship.
     writeErrorReportingEnabled(true);
-    reportError('manual', new Error('pre-main early crash'));
+    reportError('manual', new RangeError('pre-main early crash'));
 
     installStartupErrorHandling(new EventTarget());
 
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
     const body = JSON.parse(String(vi.mocked(fetch).mock.calls[0]?.[1]?.body));
-    expect(body.error.message).toBe('pre-main early crash');
+    expect(body.error.name).toBe('RangeError');
   });
 });
