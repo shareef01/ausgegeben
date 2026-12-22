@@ -12,6 +12,7 @@ import {
   allTimeHistoryStore,
   clearAllTimeHistory,
   createMemoryHistoryPersistence,
+  resetHistorySessionsForTests,
   setHistoryPersistenceForTests,
 } from '@/services/allTimeHistoryStore';
 import { expenseRepository } from '@/repositories/expenseRepository';
@@ -46,7 +47,7 @@ describe('PE-11 bounded resumable All-Time history store (enforced emulator)', (
 
   beforeEach(async () => {
     await resetEnforcedHarness();
-    allTimeHistoryStore.resetInMemoryForTests();
+    resetHistorySessionsForTests();
     setHistoryPersistenceForTests(createMemoryHistoryPersistence());
     const db = enforcedFirestore();
     await setDoc(doc(db, 'users', TEST_UID, 'categories', 'cat-1'), {
@@ -99,7 +100,7 @@ describe('PE-11 bounded resumable All-Time history store (enforced emulator)', (
     expect(firstPassReads).toBe(3);
 
     // 2. Simulate full app reload (drop in-memory session, keep persistence) and resume.
-    allTimeHistoryStore.resetInMemoryForTests();
+    resetHistorySessionsForTests();
     let resumedReads = 0;
     let latest: Expense[] = [];
     let latestIncomplete = true;

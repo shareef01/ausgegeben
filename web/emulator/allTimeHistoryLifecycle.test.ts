@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { collection, doc, getDocFromServer, getDocsFromServer, onSnapshot, setDoc } from 'firebase/firestore';
 import { enforcedFirestore, resetEnforcedHarness, startEnforcedHarness, stopEnforcedHarness, TEST_UID } from './enforcedHarness';
-import { allTimeHistoryStore as history, createMemoryHistoryPersistence, setHistoryPersistenceForTests } from '@/services/allTimeHistoryStore';
+import { allTimeHistoryStore as history, createMemoryHistoryPersistence, resetHistorySessionsForTests, setHistoryPersistenceForTests } from '@/services/allTimeHistoryStore';
 import type { Firestore } from 'firebase/firestore';
 
 vi.mock('@/services/firebase', async importOriginal => ({
@@ -20,11 +20,11 @@ const row = (amount: number, updatedAt: number) => ({
 const expenses = (db: Firestore) => collection(db, 'users', TEST_UID, 'expenses');
 beforeAll(startEnforcedHarness);
 afterAll(async () => {
-  history.resetInMemoryForTests();
+  resetHistorySessionsForTests();
   await stopEnforcedHarness();
 });
 beforeEach(async () => {
-  history.resetInMemoryForTests();
+  resetHistorySessionsForTests();
   setHistoryPersistenceForTests(createMemoryHistoryPersistence());
   await resetEnforcedHarness();
   vi.clearAllMocks();

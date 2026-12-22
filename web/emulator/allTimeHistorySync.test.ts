@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { collection, deleteDoc, disableNetwork, doc, enableNetwork, getDocsFromServer, setDoc, updateDoc, waitForPendingWrites, writeBatch } from 'firebase/firestore';
 import { enforcedFirestore, recreateEnforcedFirestore, resetEnforcedHarness, rulesEnv, startEnforcedHarness, stopEnforcedHarness, TEST_UID } from './enforcedHarness';
-import { allTimeHistoryStore as history, createMemoryHistoryPersistence, setHistoryPersistenceForTests } from '@/services/allTimeHistoryStore';
+import { allTimeHistoryStore as history, createMemoryHistoryPersistence, resetHistorySessionsForTests, setHistoryPersistenceForTests } from '@/services/allTimeHistoryStore';
 import { useAuthStore } from '@/services/authStore';
 import { executeReplace, rollbackReplace } from '@/services/backupReplace';
 import { BACKUP_FORMAT_IDENTIFIER } from '@/services/backupFormat';
@@ -30,11 +30,11 @@ beforeAll(async () => {
   second = rulesEnv().authenticatedContext(TEST_UID, { email_verified: true }).firestore() as unknown as Firestore;
 });
 afterAll(async () => {
-  history.resetInMemoryForTests();
+  resetHistorySessionsForTests();
   await stopEnforcedHarness();
 });
 beforeEach(async () => {
-  history.resetInMemoryForTests();
+  resetHistorySessionsForTests();
   setHistoryPersistenceForTests(createMemoryHistoryPersistence());
   await resetEnforcedHarness();
   vi.clearAllMocks();
@@ -71,7 +71,7 @@ it('AUS-02 reconciles delayed lower-revision writes, deletion and restoration', 
   const warm = await hydrate();
   expect(warm.rows()).toEqual(authoritative);
   warm.unsubscribe();
-  history.resetInMemoryForTests();
+  resetHistorySessionsForTests();
   const reloaded = await hydrate();
   expect(reloaded.rows()).toEqual(authoritative);
   await expenseRepository.deleteExpense('edit');
@@ -117,7 +117,7 @@ it('AUS-02 recovers an insertion behind a persisted backfill cursor', async () =
   await vi.waitFor(() => expect(interrupted).toBe(true));
   stop();
   await setDoc(doc(expenses(second), 'a'), row(2.34, now));
-  history.resetInMemoryForTests();
+  resetHistorySessionsForTests();
   const resumed = await hydrate();
   expect(resumed.rows()).toEqual({ ids: ['a', 'm', 'z'], cents: 813 });
   expect(await serverInfo(second)).toEqual({ ids: ['a', 'm', 'z'], cents: 813 });
@@ -182,7 +182,7 @@ it('does not advance a durable cursor beyond a page whose transaction failed', a
   expect(saves).toHaveBeenCalledTimes(2);
   expect((await memory.load(TEST_UID)).meta?.backfillAfterId).toBe('a');
   stop();
-  history.resetInMemoryForTests();
+  resetHistorySessionsForTests();
   const restarted = await hydrate();
   expect(restarted.rows()).toEqual(await serverInfo(second));
   restarted.unsubscribe();

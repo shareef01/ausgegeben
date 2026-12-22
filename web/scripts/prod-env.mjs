@@ -47,3 +47,29 @@ export function validateBuiltBundle(values, cwd = process.cwd()) {
     .join('\n');
   return REQUIRED_PRODUCTION_ENV.filter((key) => !bundle.includes(String(values[key])));
 }
+
+export function validateReleaseAssets(cwd = process.cwd()) {
+  const dist = path.join(cwd, 'dist');
+  if (!fs.existsSync(dist)) return ['missing dist'];
+  const fileNames = fs.readdirSync(dist, { recursive: true });
+  const errors = [];
+  if (fileNames.some((name) => name.endsWith('.map'))) errors.push('source map emitted');
+
+  const testOrEmulatorMarker = /reset(?:InMemory|HistorySessions)ForTests|resetFirebaseAuthForTests|127\.0\.0\.1:(?:8080|9099)/;
+  for (const name of fileNames.filter((name) => name.endsWith('.js'))) {
+    const script = fs.readFileSync(path.join(dist, name), 'utf8');
+    if (testOrEmulatorMarker.test(script)) errors.push('test or emulator marker in ' + name);
+    if (/\/\/[#@]\s*sourceMappingURL=/.test(script)) errors.push('source map directive in ' + name);
+  }
+
+  const worker = path.join(dist, 'sw.js');
+  const source = fs.existsSync(worker) ? fs.readFileSync(worker, 'utf8') : '';
+  const urls = [...source.matchAll(/\burl:\s*"([^"]+)"/g)].map((match) => match[1]);
+  const shellAsset = /^(?:index\.html|manifest\.webmanifest|favicon(?:-32\.png|\.ico)|icons\/(?:icon\.svg|(?:apple-touch-icon|icon-192|icon-512|icon-maskable-512)\.png)|assets\/[\w.-]+\.(?:js|css|woff2))$/;
+  // Generated Workbox navigation falls back to the public HTML shell.
+  const runtimeRoutes = source.replace(/\.registerRoute\(new \w+\.NavigationRoute\(\w+\.createHandlerBoundToURL\("index\.html"\)\)\)/g, '');
+  if (!urls.includes('index.html') || !urls.every((url) => shellAsset.test(url)) || /\.registerRoute\(/.test(runtimeRoutes)) {
+    errors.push('service worker routes differ from the static shell allowlist');
+  }
+  return errors;
+}

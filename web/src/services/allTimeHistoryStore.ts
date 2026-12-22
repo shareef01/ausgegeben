@@ -1205,13 +1205,12 @@ export const allTimeHistoryStore = {
     }
   },
 
-  /** Test-only: detach active in-memory sessions without wiping persistence (simulates reload). */
-  resetInMemoryForTests(): void {
-    for (const uid of Array.from(sessions.keys())) {
-      disposeSession(uid);
-    }
-  },
 };
+
+/** Detach active in-memory sessions without wiping persistence in emulator tests. */
+export function resetHistorySessionsForTests(): void {
+  for (const uid of sessions.keys()) disposeSession(uid);
+}
 
 export async function clearAllTimeHistory(uid: string): Promise<boolean> {
   return allTimeHistoryStore.clear(uid);
