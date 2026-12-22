@@ -251,19 +251,12 @@ The counts are from the v2.2.2 release candidate run. The current numbers and ex
 
 ## Security and privacy
 
-- No analytics, no ads, no third-party SDKs beyond Firebase.
-- Every document path is owner-scoped. Writes require a verified email. Account deletion
-  writes a tombstone that freezes the account before data is swept.
-- The web stores nothing financial on disk unless the device is explicitly trusted. Privacy
-  mode hides amounts on screen.
-- Android excludes app data from device backups, and release builds forbid cleartext
-  traffic, strip debug logging and are minified with R8.
-- Crash reports are off by default. When enabled, they go to a first-party Worker and are redacted (no amounts, notes,
-  user ids or tokens).
-- Firebase web configuration is public by design. Secrets (signing keys, Worker
-  configuration) live only in CI secrets and are never committed.
+Firestore access is owner-scoped. Ordinary writes require a verified email, and
+account deletion freezes ordinary writes before draining the account.
 
-Reporting a vulnerability: [SECURITY.md](SECURITY.md).
+[Privacy and local data](docs/privacy.md) describes Web Trusted Device storage,
+Android offline recovery, exports, deletion and optional diagnostics.
+Use the [security policy](SECURITY.md) to report a vulnerability.
 
 ---
 
