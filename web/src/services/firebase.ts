@@ -260,9 +260,11 @@ let onlineFirestore: Promise<{
   db: import('firebase/firestore/lite').Firestore;
 }> | undefined;
 
-export async function getFirebaseOnlineFirestore(expectedUid: string) {
-  const identity = getFirebaseAuth();
-  if (identity?.currentUser?.uid !== expectedUid) return null;
+export async function getFirebaseOnlineFirestore(expectedUid: string, expectedApp: FirebaseApp) {
+  // The online reader belongs to the already active Auth/Firestore pair. A caller
+  // with an injected Firestore must not initialize a separate configured app.
+  const identity = auth;
+  if (identity?.app !== expectedApp || identity.currentUser?.uid !== expectedUid) return null;
   onlineFirestore ??= import('firebase/firestore/lite').then(sdk => {
     const db = sdk.getFirestore(identity.app);
     if (useEmulators) {

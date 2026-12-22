@@ -860,7 +860,7 @@ async function reconcileHistory(session: HistorySession): Promise<void> {
 
   async function check(): Promise<ReconciliationPhase> {
     if (!current()) return 'changed';
-    const reader = await getFirebaseOnlineFirestore(session.uid);
+    const reader = await getFirebaseOnlineFirestore(session.uid, session.db.app);
     if (!reader || !current()) return 'changed';
     const { sdk, db } = reader;
     const recoveryRef = sdk.doc(db, 'users', session.uid, META_COLLECTION, RESTORE_OPERATION_DOC);
@@ -985,7 +985,7 @@ async function runBackfill(session: HistorySession): Promise<void> {
     const pageSize = session.faultHooks?.pageSize ?? ALL_TIME_BACKFILL_PAGE_SIZE;
     // Test hooks exercise the existing SDK pending-write and checkpoint seams. Browser
     // traversal uses the authenticated online-only reader and persists our own checkpoint.
-    const reader = session.faultHooks ? null : await getFirebaseOnlineFirestore(session.uid);
+    const reader = session.faultHooks ? null : await getFirebaseOnlineFirestore(session.uid, session.db.app);
     if (!current()) return;
     let pageIndex = 0;
     let nextPreviewSize = Math.max(pageSize, session.rows.size * 2);
@@ -1055,7 +1055,11 @@ async function runBackfill(session: HistorySession): Promise<void> {
   } catch (error) {
     if (!current()) return;
     const code = (error as { code?: string } | null)?.code;
-    session.retryOnReconnect = code === 'unavailable' || code === 'deadline-exceeded';
+    // Lite reports a browser-aborted fetch as "unknown". Treat it as a
+    // transport failure only when the browser actually went offline or reconnected.
+    const networkChanged = globalThis.navigator?.onLine === false || reconnectGeneration !== startedAtReconnect;
+    session.retryOnReconnect = code === 'unavailable' || code === 'deadline-exceeded'
+      || (code === 'unknown' && networkChanged);
     session.hasError = true;
     emit(session);
   } finally {
