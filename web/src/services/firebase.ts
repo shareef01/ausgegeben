@@ -473,15 +473,21 @@ export function finishFirestoreRevocation(): Promise<void> {
 }
 
 export async function setPersistentStorageEnabled(enabled: boolean): Promise<void> {
+  const user = auth?.currentUser;
+  if (!user) throw new Error('storage_consent_requires_account');
+  const grant = readStorageGrant();
   const { purgeUntrustedAllTimeHistory } = await import('@/services/allTimeHistoryStore');
-  if (enabled && !isPersistentStorageEnabled()) await purgeUntrustedAllTimeHistory();
+  if (enabled && grant?.owner !== user.uid) await purgeUntrustedAllTimeHistory();
+  if (auth?.currentUser !== user) throw new Error('storage_consent_session_changed');
+  const currentGrant = readStorageGrant();
+  if (currentGrant?.owner !== grant?.owner || currentGrant?.id !== grant?.id) {
+    throw new Error('storage_consent_changed_elsewhere');
+  }
   try {
-    if (enabled && !isPersistentStorageEnabled()) {
-      const owner = auth?.currentUser?.uid;
-      if (!owner) throw new Error('storage_consent_requires_account');
+    if (enabled && grant?.owner !== user.uid) {
       const id = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
-      localStorage.setItem(PERSISTENT_STORAGE_KEY, JSON.stringify({ owner, id }));
-    } else if (!enabled) {
+      localStorage.setItem(PERSISTENT_STORAGE_KEY, JSON.stringify({ owner: user.uid, id }));
+    } else if (!enabled && (!grant || grant.owner === user.uid)) {
       localStorage.removeItem(PERSISTENT_STORAGE_KEY);
       localStorage.removeItem(PERSISTENT_STORAGE_OWNER_KEY);
       localStorage.removeItem(HISTORY_CONSENT_KEY);

@@ -58,6 +58,13 @@ describe('trusted-device storage policy', () => {
     expect(isPersistentStorageEnabled()).toBe(false);
   });
 
+  it('does not apply pending consent to the account that replaces the initiating user', async () => {
+    const enabling = setPersistentStorageEnabled(true);
+    resetFirebaseAuthForTests({ currentUser: { uid: 'other-owner' } } as import('firebase/auth').Auth);
+    await expect(enabling).rejects.toThrow('storage_consent_session_changed');
+    expect(values.has(PERSISTENT_STORAGE_KEY)).toBe(false);
+  });
+
   it('keeps another owner’s grant during local account cleanup', async () => {
     await setPersistentStorageEnabled(true);
     expect(resetPersistentStorageEnabled('other-owner')).toBe(true);
