@@ -252,7 +252,7 @@ export const en = {
   settingsLocalCleanupRetrying: 'signed out. some cached data could not be cleared yet; it will be retried automatically on the next launch. close other app tabs to speed it up.',
   settingsDeleteAccountLocalCleanupFailed: 'Account deleted. Some local data was retained.',
   settingsDeleteAccountLocalCleanupRetrying: 'account deleted. some cached data could not be cleared yet; it will be retried automatically on the next launch. close other app tabs to speed it up.',
-  settingsSignOutConfirm: 'sign out? you will need to sign in again to access your data.',
+  settingsSignOutConfirm: 'Sign out? This clears unfinished transaction drafts in open tabs signed in to this account.',
   settingsSyncErrorPermission: 'cloud sync could not access your account. try signing out and back in.',
   settingsSyncErrorNetwork: 'no internet connection. check your network and try again.',
   settingsSyncErrorGeneric: 'cloud sync is temporarily unavailable. please try again.',

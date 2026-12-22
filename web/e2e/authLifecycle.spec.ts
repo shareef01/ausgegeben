@@ -201,3 +201,28 @@ test.describe('onboarding persistence', () => {
     await expect(page.getByText(en.onboardingPage1Title, { exact: true })).toHaveCount(0);
   });
 });
+
+test('explicit sign-out removes unsubmitted drafts in both tabs', async ({ context, page }) => {
+  const email = 'draft-privacy@example.com';
+  await createVerifiedUser(email, PASSWORD);
+  await signIn(page, email, PASSWORD);
+  const peer = await context.newPage();
+  await signIn(peer, email, PASSWORD);
+
+  const draftCount = (tab: typeof page) => tab.evaluate(() =>
+    Object.keys(sessionStorage).filter(key => key.startsWith('ausgegeben-txn-draft:')).length,
+  );
+  for (const [tab, amount] of [[page, '14.50'], [peer, '17.50']] as const) {
+    await tab.locator('.fab-add:visible').click();
+    await tab.getByRole('dialog', { name: en.addTransaction })
+      .getByRole('textbox', { name: en.addAmountLabel }).fill(amount);
+    await expect.poll(() => draftCount(tab)).toBe(1);
+    await tab.reload();
+    await expect(tab.locator('#app-main')).toBeVisible();
+  }
+
+  await openSettings(page);
+  await signOut(page);
+  await expect(peer.locator('#auth-email')).toBeVisible();
+  await expect.poll(() => Promise.all([draftCount(page), draftCount(peer)])).toEqual([0, 0]);
+});

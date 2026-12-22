@@ -252,7 +252,7 @@ export const de: Record<TranslationKey, string> = {
   settingsLocalCleanupRetrying: 'abgemeldet. einige zwischengespeicherte daten konnten noch nicht gelöscht werden; der nächste start versucht es erneut. schließe andere app-tabs, um es zu beschleunigen.',
   settingsDeleteAccountLocalCleanupFailed: 'Konto gelöscht. Einige lokale Daten wurden behalten.',
   settingsDeleteAccountLocalCleanupRetrying: 'konto gelöscht. einige zwischengespeicherte daten konnten noch nicht entfernt werden; der nächste start versucht es erneut. schließe andere app-tabs, um es zu beschleunigen.',
-  settingsSignOutConfirm: 'abmelden? zum erneuten zugriff musst du dich anmelden.',
+  settingsSignOutConfirm: 'Abmelden? Dadurch werden unfertige Buchungsentwürfe in geöffneten Tabs dieses Kontos entfernt.',
   settingsSyncErrorPermission: 'cloud-sync konnte nicht auf dein konto zugreifen. melde dich ab und wieder an.',
   settingsSyncErrorNetwork: 'keine internetverbindung. prüfe dein netzwerk und versuche es erneut.',
   settingsSyncErrorGeneric: 'cloud-sync ist vorübergehend nicht verfügbar. bitte erneut versuchen.',

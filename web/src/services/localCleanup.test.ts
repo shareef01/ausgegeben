@@ -12,6 +12,7 @@ import {
 import { useAuthStore } from './authStore';
 
 const DELETE_STEPS: LocalCleanupStepId[] = [
+  'transaction-draft',
   'firestore-cache',
   'all-time-history',
   'submission-journal',
@@ -21,6 +22,7 @@ const DELETE_STEPS: LocalCleanupStepId[] = [
   'storage-preference',
 ];
 const SIGN_OUT_STEPS: LocalCleanupStepId[] = [
+  'transaction-draft',
   'firestore-cache',
   'all-time-history',
   'auth-storage',
@@ -38,6 +40,10 @@ function makeDeps(overrides: Partial<LocalCleanupDeps> = {}): Harness {
   const calls: string[] = [];
   const marker: Harness['marker'] = { current: null };
   const deps: LocalCleanupDeps = {
+    clearTransactionDraft: vi.fn((uid: string) => {
+      calls.push(`draft:${uid}`);
+      return true;
+    }),
     clearAllTimeHistory: vi.fn(async (uid: string) => {
       calls.push(`history:${uid}`);
       return true;
@@ -107,6 +113,7 @@ describe('account local cleanup', () => {
     expect(result).toMatchObject({ complete: true, retryable: false, pendingRecorded: true });
     expect(result.steps.map((step) => step.id)).toEqual(DELETE_STEPS);
     expect(calls).toEqual([
+      'draft:alice',
       'cache',
       'history:alice',
       'journal:alice',
@@ -138,6 +145,7 @@ describe('account local cleanup', () => {
     expect(failedIds(result)).toEqual(['submission-journal']);
     // Every later step still ran.
     expect(calls).toEqual([
+      'draft:alice',
       'cache',
       'history:alice',
       'onboarding:alice',

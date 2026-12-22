@@ -8,6 +8,7 @@ import {
   setPersistentAuthEnabled,
 } from '@/services/firebase';
 import { clearStoredOnboarding } from '@/services/preferencesStore';
+import { clearStoredDraft } from '@/utils/draftStorage';
 import { useAuthStore } from '@/services/authStore';
 
 /**
@@ -19,13 +20,14 @@ import { useAuthStore } from '@/services/authStore';
  * collects the outcomes, and leaves a durable marker when anything failed so the next
  * launch can retry the remaining local cleanup without an authentication token.
  *
- * Ordering is deliberate: the Firestore cache is the largest financial-data store and is
- * attempted first. No step depends on a previous one having succeeded.
+ * The per-tab draft is cleared before awaited storage operations. No step depends on
+ * a previous one having succeeded.
  */
 
 export type LocalCleanupMode = 'sign-out' | 'delete-account';
 
 export type LocalCleanupStepId =
+  | 'transaction-draft'
   | 'firestore-cache'
   | 'all-time-history'
   | 'submission-journal'
@@ -70,6 +72,7 @@ export interface PendingLocalCleanup {
  * browser or real IndexedDB. The defaults are the production implementations.
  */
 export interface LocalCleanupDeps {
+  clearTransactionDraft: (uid: string) => boolean;
   clearAllTimeHistory: (uid: string) => Promise<boolean>;
   clearSubmissionJournal: (uid: string) => Promise<boolean>;
   clearOnboardingFlag: (uid: string) => boolean;
@@ -139,6 +142,7 @@ function removePendingFromStorage(): boolean {
 const defaultDeps: LocalCleanupDeps = {
   // Arrow wrappers, not direct references: the exported bindings stay live, so tests and
   // future instrumentation can observe/replace a step without rebuilding this object.
+  clearTransactionDraft: (uid) => clearStoredDraft(uid),
   clearAllTimeHistory: (uid) => clearAllTimeHistory(uid),
   clearSubmissionJournal: (uid) => clearExpenseSubmissionJournal(uid),
   clearOnboardingFlag: (uid) => clearStoredOnboarding(uid),
@@ -156,6 +160,7 @@ const defaultDeps: LocalCleanupDeps = {
 
 const STEPS_BY_MODE: Record<LocalCleanupMode, readonly LocalCleanupStepId[]> = {
   'sign-out': [
+    'transaction-draft',
     'firestore-cache',
     'all-time-history',
     'auth-storage',
@@ -163,6 +168,7 @@ const STEPS_BY_MODE: Record<LocalCleanupMode, readonly LocalCleanupStepId[]> = {
     'storage-preference',
   ],
   'delete-account': [
+    'transaction-draft',
     'firestore-cache',
     'all-time-history',
     'submission-journal',
@@ -200,6 +206,9 @@ async function runStep(
   deps: LocalCleanupDeps,
 ): Promise<void> {
   switch (id) {
+    case 'transaction-draft':
+      if (!deps.clearTransactionDraft(options.uid)) throw new Error('transaction_draft_not_cleared');
+      return;
     case 'firestore-cache':
       await withTimeout(
         deps.clearFirestoreCache(),

@@ -27,6 +27,7 @@ import { LocalCleanupError, runLocalCleanup } from '@/services/localCleanup';
 import { recurringRepository } from '@/services/recurringRepository';
 import { hasQueuedWrites } from '@/services/queuedWrites';
 import { beginCriticalOperation } from '@/services/staleBuild';
+import { clearStoredDraft } from '@/utils/draftStorage';
 import { TAB_PARAM } from '@/utils/tabHistory';
 
 let unsubscribe: (() => void) | null = null;
@@ -108,6 +109,9 @@ function endSessionFromElsewhere(): void {
   sessionObservedAt = 0;
   const release = useAuthStore.getState().beginEndingSession();
   useAuthStore.getState().setUser(null);
+  if (!clearStoredDraft(endingUid)) {
+    console.warn('[auth] cross-tab invalidation could not clear the transaction draft');
+  }
   usePreferencesStore.getState().resetPreferences();
   resetTabParamForNewSession();
   void clearFirebaseAuthSessionLocally().finally(release).catch((error) => {

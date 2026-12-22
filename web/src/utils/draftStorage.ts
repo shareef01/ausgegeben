@@ -60,11 +60,12 @@ export function writeStoredDraft(uid: string | null | undefined, draft: Omit<Sto
   }
 }
 
-export function clearStoredDraft(uid: string | null | undefined): void {
-  if (!uid) return;
+export function clearStoredDraft(uid: string | null | undefined): boolean {
+  if (!uid || typeof sessionStorage === 'undefined') return true;
   try {
     sessionStorage.removeItem(keyFor(uid));
+    return true;
   } catch {
-    // Ignore storage failures
+    return false;
   }
 }

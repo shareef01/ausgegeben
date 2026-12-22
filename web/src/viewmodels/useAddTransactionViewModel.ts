@@ -461,7 +461,8 @@ export function useAddTransactionViewModel(expenseId?: string) {
 
   // Persist unfinished new-transaction drafts in sessionStorage so accidental reloads keep work.
   useEffect(() => {
-    if (!ready || expenseId) return;
+    const session = useAuthStore.getState();
+    if (!ready || expenseId || session.endingSession || session.user?.uid !== editorOwnerUid.current) return;
     if (isDirty) {
       writeStoredDraft(editorOwnerUid.current, form);
     } else {
