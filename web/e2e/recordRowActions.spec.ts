@@ -86,6 +86,13 @@ test('row actions: the more button is visible on a touch phone at 320px', async 
   expect(box?.width).toBeGreaterThanOrEqual(44);
   expect(box?.height).toBeGreaterThanOrEqual(44);
 
+  // Let the scroll to the row settle before dispatching the touch gesture.
+  await more.evaluate((button) => {
+    button.scrollIntoView({ block: 'center', behavior: 'instant' });
+    return new Promise<void>((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    });
+  });
   await more.tap();
   const menu = page.getByRole('menu');
   await expect(menu).toBeVisible();
