@@ -1,4 +1,5 @@
 import { useEffect, useState, lazy, Suspense, type JSX } from 'react';
+import { ChevronDown } from 'lucide-react';
 import { AppLoading } from '@/components/AppLoading';
 import { AuthView } from '@/views/AuthView';
 import { usePreferencesStore } from '@/services/preferencesStore';
@@ -126,26 +127,36 @@ export function App(): JSX.Element {
   useEffect(() => onPendingLocalCleanupChange(() => setLocalCleanupPending(hasPendingLocalCleanup())), []);
 
   if (!authReady) return <AppLoading />;
-  const historyCleanupAlert = <>
-    {historyCleanupFailed && <p role="alert">{t('settingsHistoryCleanupFailed')}</p>}
-    {localCleanupPending && !endingSession && <p role="status">{t('settingsLocalCleanupPending')}</p>}
-    {sdkCacheRetained && <details>
-      <summary>{t('settingsFirestoreStorageRetained')}</summary>
-      <p>{t('settingsFirestoreStorageRecovery')}</p>
-      <p>{t('settingsFirestoreStorageLeaveOff')}</p>
-    </details>}
-    {revocationPending && <div role="status">
-      <p>{t('settingsStorageRevocationPending')}</p>
-      <button type="button" onClick={() => void finishFirestoreRevocation()}>{t('actionRetry')}</button>
-    </div>}
-  </>;
-  // The sign-in form waits for a sign-out's local wipe to finish (AuthStore.endingSession).
-  if (!user) return endingSession ? <AppLoading /> : <>{historyCleanupAlert}<AuthView /></>;
+  const showCleanupPending = localCleanupPending && !endingSession;
+  const storageNotices = (historyCleanupFailed || showCleanupPending || sdkCacheRetained || revocationPending) ? (
+    <section className="storage-notices" aria-label={t('settingsLocalStorageStatus')}>
+      {historyCleanupFailed && <p className="storage-notices__item" role="alert">{t('settingsHistoryCleanupFailed')}</p>}
+      {showCleanupPending && <p className="storage-notices__item" role="status">{t('settingsLocalCleanupPending')}</p>}
+      {sdkCacheRetained && (
+        <details className="storage-notices__item storage-notices__disclosure">
+          <summary className="storage-notices__summary">
+            <span>{t('settingsFirestoreStorageRetained')}</span>
+            <ChevronDown size={18} aria-hidden="true" />
+          </summary>
+          <div className="storage-notices__details">
+            <p>{t('settingsFirestoreStorageRecovery')}</p>
+            <p>{t('settingsFirestoreStorageLeaveOff')}</p>
+          </div>
+        </details>
+      )}
+      {revocationPending && (
+        <div className="storage-notices__item storage-notices__item--action">
+          <p role="status">{t('settingsStorageRevocationPending')}</p>
+          <button type="button" className="btn btn-secondary" onClick={() => void finishFirestoreRevocation()}>{t('actionRetry')}</button>
+        </div>
+      )}
+    </section>
+  ) : null;
+  if (!user) return endingSession ? <AppLoading /> : <AuthView storageNotices={storageNotices} />;
 
   return (
     <Suspense fallback={<AppLoading />}>
-      {historyCleanupAlert}
-      <SignedInApp key={user.uid} user={user} />
+      <SignedInApp key={user.uid} user={user} storageNotices={storageNotices} />
     </Suspense>
   );
 }

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect } from 'react';
+import { lazy, Suspense, useEffect, type ReactNode } from 'react';
 import { AppLoading } from '@/components/AppLoading';
 import { MainShell } from '@/views/MainShell';
 import { PreferencesRecoveryView } from '@/views/PreferencesRecoveryView';
@@ -15,7 +15,7 @@ const OnboardingView = lazy(guardChunkImport(
   () => staleBuildModule as never,
 ));
 
-export function SignedInApp({ user }: { user: AuthUser }) {
+export function SignedInApp({ user, storageNotices }: { user: AuthUser; storageNotices?: ReactNode }) {
   const onboardingComplete = usePreferencesStore((s) => s.onboardingComplete);
   const onboardingKnown = usePreferencesStore((s) => s.onboardingKnown);
   const preferencesStatus = usePreferencesStore((s) => s.preferencesStatus);
@@ -35,15 +35,16 @@ export function SignedInApp({ user }: { user: AuthUser }) {
   }, [uid, preferencesSettled, emailVerified]);
 
   const screen = preferencesScreenFor({ status: preferencesStatus, onboardingKnown, onboardingComplete });
-  if (screen === 'loading') return <AppLoading />;
-  if (screen === 'recovery') return <PreferencesRecoveryView />;
+  if (screen === 'loading') return <>{storageNotices}<AppLoading /></>;
+  if (screen === 'recovery') return <>{storageNotices}<PreferencesRecoveryView /></>;
   if (screen === 'onboarding') {
     return (
       <Suspense fallback={<AppLoading />}>
+        {storageNotices}
         <OnboardingView onComplete={completeOnboarding} />
       </Suspense>
     );
   }
 
-  return <MainShell />;
+  return <MainShell storageNotices={storageNotices} />;
 }

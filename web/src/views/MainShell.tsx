@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, lazy, Suspense, type JSX } from 'react';
+import { useState, useEffect, useRef, useCallback, lazy, Suspense, type JSX, type ReactNode } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 import { useCssProps } from '@/utils/cssVars';
 import { usePreferencesStore } from '@/services/preferencesStore';
@@ -47,7 +47,7 @@ import type { TransactionType } from '@/models/types';
 
 type TxnOverlay = null | { type: 'add' } | { type: 'edit'; expenseId: string };
 
-export function MainShell() {
+export function MainShell({ storageNotices }: { storageNotices?: ReactNode }) {
   useRecurringSync();
   const { t } = useTranslation();
   const user = useAuthStore((s) => s.user);
@@ -365,6 +365,7 @@ export function MainShell() {
 
         {/* Main content */}
         <main id="app-main" className="app-shell__main" tabIndex={-1}>
+          {storageNotices}
           {APP_TABS.map((tabId) => {
             const active = tab === tabId;
             if (!visitedTabs.has(tabId) && !active) return null;

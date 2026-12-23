@@ -4273,6 +4273,89 @@
   gap: 10px;
 }
 
+.storage-notices {
+  display: grid;
+  gap: 8px;
+  max-width: 46rem;
+  margin: 0 auto 12px;
+  padding-inline: 8px;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.app-shell__main > .storage-notices,
+.auth-page__card > .storage-notices {
+  max-width: none;
+  padding-inline: 0;
+}
+
+.storage-notices__item {
+  margin: 0;
+  padding: 12px 16px;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+  color: var(--color-on-surface);
+}
+
+.storage-notices__item--action {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.storage-notices__item--action p {
+  flex: 1 1 18rem;
+  margin: 0;
+}
+
+.storage-notices__item--action button {
+  min-height: 44px;
+}
+
+.storage-notices__disclosure {
+  padding: 0;
+}
+
+.storage-notices__summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 16px;
+  border-radius: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.storage-notices__summary::-webkit-details-marker {
+  display: none;
+}
+
+.storage-notices__summary svg {
+  flex: none;
+}
+
+.storage-notices__disclosure[open] .storage-notices__summary svg {
+  transform: rotate(180deg);
+}
+
+.storage-notices__details {
+  padding: 0 16px 12px;
+  color: var(--color-on-surface-variant);
+}
+
+.storage-notices__details p {
+  margin: 0;
+}
+
+.storage-notices__details p + p {
+  margin-block-start: 8px;
+}
+
 .offline-banner {
   display: flex;
   flex-wrap: wrap;
