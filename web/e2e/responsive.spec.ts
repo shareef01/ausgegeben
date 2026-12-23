@@ -368,22 +368,29 @@ test('German settings and the mobile dock reflow with 200% text', async ({ brows
     await page.locator('#app-main').focus();
     for (let i = 0; i < 32; i += 1) {
       await page.keyboard.press('Tab');
-      const visible = await page.evaluate(() => {
+      await settleLayout(page);
+      const focused = await page.evaluate(() => {
         const target = document.activeElement;
         if (!target?.closest('#app-main') || target.id === 'app-main') return null;
         const bounds = target.getBoundingClientRect();
         const inset = Math.min(4, bounds.width / 4, bounds.height / 4);
         const middleX = bounds.left + bounds.width / 2;
         const middleY = bounds.top + bounds.height / 2;
-        return [
+        const points = [
           [bounds.left + inset, bounds.top + inset], [bounds.right - inset, bounds.top + inset],
           [bounds.left + inset, bounds.bottom - inset], [bounds.right - inset, bounds.bottom - inset],
           [middleX, middleY],
-        ].some(([x, y]) => target.contains(document.elementFromPoint(x, y)));
+        ];
+        return {
+          visible: points.some(([x, y]) => target.contains(document.elementFromPoint(x, y))),
+          target: target.className,
+          y: bounds.top,
+          hits: points.map(([x, y]) => document.elementFromPoint(x, y)?.className),
+        };
       });
-      if (visible === null) continue;
+      if (focused === null) continue;
       visited += 1;
-      expect(visible).toBe(true);
+      expect(focused.visible, JSON.stringify(focused)).toBe(true);
     }
     expect(visited).toBeGreaterThan(0);
   } finally {
