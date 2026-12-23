@@ -1,6 +1,6 @@
 import { chromium, expect, test, type Page } from '@playwright/test';
 import { en } from '../src/i18n/en';
-import { createVerifiedUser, FIRESTORE_EMULATOR, PROJECT_ID, resetAuthEmulator, resetFirestoreEmulator, seedScopedTrust, signIn, TRUSTED_DEVICE_KEY } from './helpers';
+import { createVerifiedUser, FIRESTORE_EMULATOR, PROJECT_ID, reloadPage, resetAuthEmulator, resetFirestoreEmulator, seedScopedTrust, signIn, TRUSTED_DEVICE_KEY } from './helpers';
 
 const email = 'history-durability@example.test';
 const password = 'Synthetic-profile-42';
@@ -243,7 +243,7 @@ test('ownerless and incomplete grants never authorize another account', async ({
     return (await import(path)).isFirestoreCachePersistent();
   });
   expect(await persistent()).toBe(false);
-  await page.reload();
+  await reloadPage(page);
   await page.locator('#app-main').waitFor();
   expect(await persistent()).toBe(false);
 
@@ -260,7 +260,7 @@ test('ownerless and incomplete grants never authorize another account', async ({
   }, { key: TRUSTED_DEVICE_KEY, owner });
   await signIn(page, other, password, true);
   expect(await persistent()).toBe(false);
-  await page.reload();
+  await reloadPage(page);
   await page.locator('#app-main').waitFor();
   expect(await persistent()).toBe(false);
 

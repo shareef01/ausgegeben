@@ -4,6 +4,7 @@ import {
   createVerifiedUser,
   firestoreIndexedDbExists,
   readLocalStorage,
+  reloadPage,
   resetAuthEmulator,
   resetFirestoreEmulator,
   signIn,
@@ -200,10 +201,7 @@ test.describe('onboarding persistence', () => {
     await signIn(page, email, PASSWORD);
     await expect(page.locator('#app-main')).toBeVisible({ timeout: 15_000 });
 
-    await Promise.all([
-      page.waitForEvent('domcontentloaded'),
-      page.evaluate(() => { setTimeout(() => location.reload(), 0); }),
-    ]);
+    await reloadPage(page);
     await expect(page.locator('#app-main')).toBeVisible({ timeout: 15_000 });
     await expect(page.getByRole('button', { name: en.onboardingSkip })).toHaveCount(0);
     await expect(page.getByText(en.onboardingPage1Title, { exact: true })).toHaveCount(0);

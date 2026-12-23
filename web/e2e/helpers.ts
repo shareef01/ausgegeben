@@ -94,6 +94,14 @@ export async function readLocalStorage(page: Page, key: string): Promise<string 
   return page.evaluate((k) => window.localStorage.getItem(k), key);
 }
 
+/** Reload from the page and wait for the next document, including during route updates. */
+export async function reloadPage(page: Page): Promise<void> {
+  await Promise.all([
+    page.waitForEvent('domcontentloaded'),
+    page.evaluate(() => { setTimeout(() => location.reload(), 0); }),
+  ]);
+}
+
 export const TRUSTED_DEVICE_KEY = 'ausgegeben-trusted-device-persistence';
 
 /** Seed an already authorized profile using all fields of the previous grant format. */
