@@ -84,7 +84,7 @@ receipts, preferences, restore journal and snapshot).
 
 | Layer | Choice | Why |
 |---|---|---|
-| Android | Kotlin, Jetpack Compose, Material 3, Hilt, WorkManager, DataStore | Native feel, reliable background reminders, and a phone that works fully offline. |
+| Android | Kotlin, Jetpack Compose, Material 3, Hilt, WorkManager, DataStore | Native UI, background reminders, and offline recording with a durable write queue. |
 | Web | React 19, TypeScript, Vite, Zustand, vite-plugin-pwa | Fast on a laptop, installable, and no framework heavier than the problem. |
 | Backend | Firebase Authentication + Cloud Firestore | Offline sync and per-user security without running a server. Spark (free) plan by design. |
 | Contracts | JSON fixtures in `testdata/` run by both test suites | The two clients cannot share code, so they share test cases. |
@@ -161,8 +161,9 @@ are scheduled records in a ledger, not bank payments, and the app does not claim
 Losing one silently is worse than refusing to save it.
 
 **Decision.** Writes go through the Firestore SDK's offline queue. Android keeps a persistent
-disk cache. The web defaults to a memory cache, so a shared computer keeps nothing after the
-tab closes. IndexedDB persistence is opt-in per device ("trusted device offline storage").
+disk cache. Web ledger reads and the active write queue default to memory. Trusted Device
+enables IndexedDB persistence for the signed-in account in that browser profile. See
+[Privacy and local data](docs/privacy.md) for tab drafts, recovery metadata and retained queues.
 Rows with unacknowledged writes show a pending badge. Sign-out, account switching and PWA
 updates check the pending-write queue first and warn instead of discarding it. An expense
 submission journal makes a retried save idempotent: the same operation id always lands as
@@ -176,7 +177,7 @@ increasing revisions.
 
 **Verification.** Emulator tests cut the network with a TCP proxy mid-write and check that
 exactly one remote document results. Playwright covers multiple tabs, account switching and
-sign-out with queued writes. The Android recovery suite (15 scenarios) rebuilds the production
+sign-out with queued writes. The Android recovery suite rebuilds the production
 object graph against the emulators.
 
 ### 4. Restore turned out to be a concurrency problem
@@ -235,17 +236,17 @@ are marked "upcoming" and left out of "spent so far". The
 
 | Suite | What it proves |
 |---|---|
-| Web unit (Vitest), about 800 tests | Parsing, aggregation, budgets, recurrence, backup format, auth/session lifecycle |
-| Android unit (JUnit + Robolectric), about 530 tests | The same contracts in Kotlin, ViewModels, repositories, backup and restore planning |
+| Web unit (Vitest) | Parsing, aggregation, budgets, recurrence, backup format, auth/session lifecycle |
+| Android unit (JUnit + Robolectric) | The same contracts in Kotlin, ViewModels, repositories, backup and restore planning |
 | Shared fixtures (`testdata/`) | Kotlin and TypeScript produce identical results for money, totals, budgets, receipts and snapshots |
-| Firestore rules (emulator), 155 tests | Ownership, schema, cent precision, revisions, restore fencing, account-deletion tombstone |
-| Emulator integration, 190 tests | Repositories, restore failure injection, recurring races, offline cut-over |
-| Android recovery (emulator), 15 scenarios | Ambiguous outcomes, retries, sign-out with pending writes, receipt quarantine |
+| Firestore rules (emulator) | Ownership, schema, cent precision, revisions, restore fencing, account-deletion tombstone |
+| Emulator integration | Repositories, restore failure injection, recurring races, offline cut-over |
+| Android recovery (emulator) | Ambiguous outcomes, retries, sign-out with pending writes, receipt quarantine |
 | Playwright e2e (Chromium) | Session lifecycle, cross-tab accounts, filters, budgets, recurring, responsive layouts |
 | CI | Every action pinned by SHA, dependency review, signed-release verification and an emulator boot of the release APK before publishing |
 
-The counts are from the v2.2.2 release candidate run. The current numbers and exact commands are in
-[docs/audits/2026-12-release-audit.md](docs/audits/2026-12-release-audit.md).
+See the [development guide](docs/development.md) for test commands and the
+[Android recovery guide](docs/android-recovery-integration.md) for emulator coverage.
 
 ---
 
@@ -283,8 +284,13 @@ Firebase Hosting.
 
 - Recurring transactions materialise when a client opens, not on a server schedule.
 - Concurrent edits are last-writer-wins per transaction; there is no merge UI.
-- The spending-pace projection is linear, so a large bill early in the month (rent on the
-  1st) inflates it.
+- Spending pace projects variable spending and adds fixed and scheduled commitments. When a
+  manual payment and a recurring obligation could cover the same bill, the projection flags
+  that uncertainty.
+- Android All Time Insights uses at most the newest 5,000 transactions and labels capped
+  results. All Time Record and Web Insights can show a provisional history preview. Use
+  the Web full-history check when available to load a confirmed server snapshot within its
+  supported size.
 - The web app's offline queue lives in the open tab unless the device is trusted.
 - App Check is not enforced (see above). The free plan's quota is shared across accounts.
 - Screen-reader support is tested with automated checks and labelled controls; a full manual
