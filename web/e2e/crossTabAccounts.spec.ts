@@ -11,8 +11,12 @@ import {
   signIn,
   TRUSTED_DEVICE_KEY,
 } from './helpers';
-/** Same key as LOCAL_CLEANUP_PENDING_KEY in src/services/localCleanup.ts. */
-const LOCAL_CLEANUP_PENDING_KEY = 'ausgegeben-local-cleanup-pending-v1';
+async function hasPendingCleanup(page: Page): Promise<boolean> {
+  return page.evaluate(async () => {
+    const path = '/src/services/localCleanup.ts';
+    return (await import(/* @vite-ignore */ path)).hasPendingLocalCleanup();
+  });
+}
 
 /**
  * Cross-tab account lifecycle in a real browser, beyond the sign-out case in
@@ -122,7 +126,7 @@ test('switching to another account on a remember-me device never shows the first
   // The sign-in form must not appear before the sign-out's local wipe has finished: a
   // sign-in racing that wipe had its Firestore instance terminated and was signed out
   // again when the wipe ended. The wipe's pending marker is removed only once it is done.
-  expect(await readLocalStorage(tab2, LOCAL_CLEANUP_PENDING_KEY)).toBeNull();
+  expect(await hasPendingCleanup(tab2)).toBe(false);
   await signIn(tab2, emailB, PASSWORD, /* rememberMe */ true);
   // signIn() navigates tab2, which drops its watcher: watch again from here on.
   await watchForLeak(tab2, bUid);
@@ -160,7 +164,7 @@ test('signing out in one session-only tab leaves a different account in another 
   await tabA.getByRole('button', { name: en.settingsSignOut, exact: true }).click();
   await tabA.getByRole('alertdialog').getByRole('button', { name: en.settingsSignOut }).click();
   await tabA.locator('#auth-email').waitFor({ state: 'visible', timeout: 25_000 });
-  expect(await readLocalStorage(tabA, LOCAL_CLEANUP_PENDING_KEY)).toBeNull();
+  expect(await hasPendingCleanup(tabA)).toBe(false);
 
   // Before the sign-out message named its account, B was signed out here as well and its
   // Firestore instance was terminated, losing any writes not yet on the server.
@@ -217,7 +221,7 @@ test('another account signing out never deletes a trusted-device tab’s writes 
   await tabA.getByRole('alertdialog').getByRole('button', { name: en.settingsSignOut }).click();
   await tabA.locator('#auth-email').waitFor({ state: 'visible', timeout: 30_000 });
   // The wipe could not run without dropping B's write, so it is left pending for a retry.
-  expect(await readLocalStorage(tabA, LOCAL_CLEANUP_PENDING_KEY)).toBeNull();
+  expect(await hasPendingCleanup(tabA)).toBe(false);
   await expect(tabA.getByText(en.settingsFirestoreStorageRetained)).toBeVisible();
 
   // Before, B closed its instance at once and A deleted the shared cache with the queued

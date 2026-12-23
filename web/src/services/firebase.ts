@@ -506,6 +506,11 @@ export async function setPersistentStorageEnabled(enabled: boolean): Promise<voi
   }
 }
 
+export function getStorageGrantIdForCleanup(uid: string): string | null {
+  const grant = readStorageGrant();
+  return grant && grant.owner === uid ? grant.id : null;
+}
+
 /**
  * Best-effort reset of the "trusted device" preference — never throws, matching
  * setPersistentAuthEnabled's pattern. Callers that need the stricter, error-surfacing
@@ -517,11 +522,6 @@ export async function setPersistentStorageEnabled(enabled: boolean): Promise<voi
  * next on a shared browser — see AUTH-1. Does not itself clear the Firestore cache;
  * callers assess retained storage separately via clearLocalFirestoreCache().
  */
-export function getStorageGrantIdForCleanup(uid: string): string | null {
-  const grant = readStorageGrant();
-  return grant && grant.owner === uid ? grant.id : null;
-}
-
 export function resetPersistentStorageEnabled(endingUid?: string, expectedGrant?: string | null): boolean {
   try {
     const grant = readStorageGrant();

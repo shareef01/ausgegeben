@@ -251,6 +251,8 @@ async function runStep(
       );
       return;
     case 'all-time-history': {
+      const grantId = resuming ? getStorageGrantIdForCleanup(options.uid) : null;
+      if (grantId && grantId !== storageGrantId) return;
       const cleared = await withTimeout(
         deps.clearAllTimeHistory(options.uid),
         options.journalTimeoutMs ?? DEFAULT_JOURNAL_TIMEOUT_MS,

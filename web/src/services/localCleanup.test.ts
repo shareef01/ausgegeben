@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   LOCAL_CLEANUP_PENDING_KEY,
+  LOCAL_CLEANUP_PENDING_PREFIX,
   hasPendingLocalCleanup,
   resetLocalCleanupForTests,
   retryPendingLocalCleanup,
@@ -9,6 +10,8 @@ import {
   type LocalCleanupResult,
   type LocalCleanupStepId,
 } from './localCleanup';
+import * as history from './allTimeHistoryStore';
+import { PERSISTENT_STORAGE_KEY } from './firebase';
 import { useAuthStore } from './authStore';
 
 const DELETE_STEPS: LocalCleanupStepId[] = [
@@ -284,6 +287,24 @@ describe('pending cleanup retry on launch', () => {
 
     expect(result?.complete).toBe(true);
     expect(hasPendingLocalCleanup()).toBe(false);
+  });
+
+  it('preserves a newer trusted grant and its history during an interrupted cleanup retry', async () => {
+    const key = LOCAL_CLEANUP_PENDING_PREFIX + 'sign-out:alice';
+    const currentGrant = JSON.stringify({ owner: 'alice', id: 'later-grant' });
+    values.set(PERSISTENT_STORAGE_KEY, currentGrant);
+    values.set(key, JSON.stringify({
+      uid: 'alice', mode: 'sign-out', requestedAt: 1, storageGrantId: 'earlier-grant',
+    }));
+    const clearHistory = vi.spyOn(history, 'clearAllTimeHistory');
+    try {
+      expect((await retryPendingLocalCleanup())?.complete).toBe(true);
+      expect(clearHistory).not.toHaveBeenCalled();
+      expect(values.get(PERSISTENT_STORAGE_KEY)).toBe(currentGrant);
+      expect(values.has(key)).toBe(false);
+    } finally {
+      clearHistory.mockRestore();
+    }
   });
 
   it('does not clear the shared cache while another account is active', async () => {
