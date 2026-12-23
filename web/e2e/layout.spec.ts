@@ -75,21 +75,16 @@ test('mobile dock: labels are visible and nothing overflows at 320-430px', async
 
 test('desktop switches to the header rail and still has no overflow', async ({ page }) => {
   await createVerifiedUser('layout-b@example.com', password);
+  await page.setViewportSize({ width: 768, height: 900 });
+  await signIn(page, 'layout-b@example.com', password);
 
   for (const width of [768, 1024, 1440] as const) {
     await page.setViewportSize({ width, height: 900 });
-    await signIn(page, 'layout-b@example.com', password);
 
     // The mobile dock is not mounted at all on desktop, so it is neither visible nor tabbable.
     await expect(page.locator('.mobile-dock')).toHaveCount(0);
     const rail = page.getByRole('navigation', { name: en.navMain }).first();
     await expect(rail).toBeVisible();
     await expectNoHorizontalOverflow(page, width);
-
-    await page.evaluate(async () => {
-      const path = '/src/services/authService.ts';
-      const mod = await import(/* @vite-ignore */ path);
-      await mod.authService.signOut();
-    });
   }
 });
