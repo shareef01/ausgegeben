@@ -355,7 +355,7 @@ test('German settings and the mobile dock reflow with 200% text', async ({ brows
       usePreferencesStore.getState().setLocale('de');
     });
     await page.getByRole('button', { name: de.navSettings, exact: true }).click();
-    await expect(page.getByRole('heading', { name: de.navSettings, exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: de.navSettings, exact: true, level: 1 })).toBeVisible();
     await page.addStyleTag({ content: 'html { font-size: 200% !important; }' });
     await expectNoHorizontalOverflow(page, 'German Settings at 200%');
 
