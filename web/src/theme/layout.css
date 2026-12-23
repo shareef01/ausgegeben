@@ -548,6 +548,11 @@ html {
   }
 }
 
+.mobile-dock .fab-add {
+  width: max(48px, var(--touch-target));
+  height: max(48px, var(--touch-target));
+}
+
 /* Bottom nav + FAB chrome */
 .bottom-nav-pill {
   background: color-mix(in srgb, var(--color-background) 92%, transparent);
@@ -555,18 +560,19 @@ html {
   box-shadow: var(--shadow-nav-pill);
   backdrop-filter: blur(24px);
   -webkit-backdrop-filter: blur(24px);
-  /* The pill shares the dock with the FAB: it must be able to shrink, or the two overlap once
-     the items carry labels (caught by the captured mobile screenshot, not by the overflow test). */
+  /* Wrap whole controls when the available width cannot fit all the translated labels. */
   flex: 0 1 auto;
+  flex-wrap: wrap;
   min-width: 0;
 }
 
 .bottom-nav-pill__item {
   position: relative;
-  flex: 1 1 auto;
+  flex: 1 1 max-content;
   align-self: stretch;
   min-width: var(--touch-target);
-  min-height: max(3rem, var(--touch-target));
+  max-width: 100%;
+  min-height: max(48px, var(--touch-target));
   padding: 5px 6px;
   border: none;
   border-radius: 999px;
@@ -582,7 +588,7 @@ html {
   transition: color 0.2s ease, background-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
 }
 
-/* Keep the visible label complete when translated text needs a second line. */
+/* Allow a label to break if it is wider than the whole navigation. */
 .bottom-nav-pill__label {
   font-size: 0.6875rem;
   font-weight: 600;
@@ -591,7 +597,6 @@ html {
   max-width: 100%;
   min-width: 0;
   overflow-wrap: anywhere;
-  hyphens: auto;
   white-space: normal;
   text-align: center;
 }

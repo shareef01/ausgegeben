@@ -439,7 +439,7 @@ export function MainShell({ storageNotices }: { storageNotices?: ReactNode }) {
           </nav>
           <button
             type="button"
-            className="fab-add flex items-center justify-center w-12 h-12 rounded-full transition-all duration-200 active:scale-90 hover:brightness-110 hover:-translate-y-0.5"
+            className="fab-add flex items-center justify-center rounded-full transition-all duration-200 active:scale-90 hover:brightness-110 hover:-translate-y-0.5"
             aria-label={t('navAdd')}
             onClick={() => setTxnOverlay({ type: 'add' })}
           >

@@ -359,12 +359,34 @@ test('German settings and the mobile dock reflow with 200% text', async ({ brows
     await page.addStyleTag({ content: 'html { font-size: 200% !important; }' });
     await expectNoHorizontalOverflow(page, 'German Settings at 200%');
 
-    const add = await page.getByRole('button', { name: de.navAdd, exact: true }).boundingBox();
-    const settings = await page.getByRole('button', { name: de.navSettings, exact: true }).boundingBox();
-    expect(settings!.x + settings!.width).toBeLessThanOrEqual(add!.x);
-    expect(settings!.width).toBeGreaterThanOrEqual(44);
+    const dock = page.locator('.mobile-dock');
+    const add = dock.getByRole('button', { name: de.navAdd, exact: true });
+    for (const width of [320, 375]) {
+      await page.setViewportSize({ width, height: 568 });
+      await settleLayout(page);
+      await expectNoHorizontalOverflow(page, `German Settings @${width} at 200%`);
+      const addBounds = (await add.boundingBox())!;
+      expect(addBounds.width).toBeGreaterThanOrEqual(44);
+      expect(addBounds.height).toBeGreaterThanOrEqual(44);
+
+      for (const name of [de.navRecord, de.navInsights, de.navSettings]) {
+        const button = dock.getByRole('button', { name, exact: true });
+        const label = button.locator('.bottom-nav-pill__label');
+        const fragments = await label.evaluate((element) => {
+          const range = document.createRange();
+          range.selectNodeContents(element);
+          return range.getClientRects().length;
+        });
+        expect(fragments, `${name} at ${width}px`).toBe(1);
+        const bounds = (await button.boundingBox())!;
+        expect(bounds.width).toBeGreaterThanOrEqual(44);
+        expect(bounds.height).toBeGreaterThanOrEqual(44);
+        expect(bounds.x + bounds.width).toBeLessThanOrEqual(addBounds.x);
+      }
+    }
 
     let visited = 0;
+    await page.setViewportSize({ width: 320, height: 568 });
     await page.locator('#app-main').focus();
     for (let i = 0; i < 32; i += 1) {
       await page.keyboard.press('Tab');
