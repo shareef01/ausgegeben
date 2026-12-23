@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { de } from '../src/i18n/de';
 import { en } from '../src/i18n/en';
 import { createVerifiedUser, resetAuthEmulator, resetFirestoreEmulator, signIn } from './helpers';
 
@@ -336,4 +337,52 @@ test('Insights splits the category cards by the content column, not the viewport
   // At 1280px it is ~860px: two side by side.
   expect(await columns(1280)).toBe(2);
   await context.close();
+});
+
+
+test('German settings and the mobile dock reflow with 200% text', async ({ browser }) => {
+  const email = 'responsive-settings@example.com';
+  await createVerifiedUser(email, password);
+  const context = await browser.newContext({
+    viewport: { width: 320, height: 568 }, colorScheme: 'dark', hasTouch: true, reducedMotion: 'reduce',
+  });
+  const page = await context.newPage();
+  try {
+    await signIn(page, email, password);
+    await page.evaluate(async () => {
+      const path = '/src/services/preferencesStore.ts';
+      const { usePreferencesStore } = await import(/* @vite-ignore */ path);
+      usePreferencesStore.getState().setLocale('de');
+    });
+    await page.getByRole('button', { name: de.navSettings, exact: true }).click();
+    await expect(page.getByRole('heading', { name: de.navSettings, exact: true })).toBeVisible();
+    await page.addStyleTag({ content: 'html { font-size: 200% !important; }' });
+    await expectNoHorizontalOverflow(page, 'German Settings at 200%');
+
+    const add = await page.getByRole('button', { name: de.navAdd, exact: true }).boundingBox();
+    const settings = await page.getByRole('button', { name: de.navSettings, exact: true }).boundingBox();
+    expect(settings!.x + settings!.width).toBeLessThanOrEqual(add!.x);
+    expect(settings!.width).toBeGreaterThanOrEqual(44);
+  } finally {
+    await context.close();
+  }
+});
+
+test('retained storage guidance is inside the page and opens from the keyboard', async ({ page }) => {
+  const email = 'responsive-storage@example.com';
+  await createVerifiedUser(email, password);
+  await page.addInitScript(() => localStorage.setItem('ausgegeben-firestore-storage-retained', 'true'));
+  await page.goto('/');
+  const notice = page.getByRole('main').getByRole('region', { name: en.settingsLocalStorageStatus });
+  const summary = notice.locator('summary');
+  await summary.focus();
+  await page.keyboard.press('Enter');
+  await expect(notice.getByText(en.settingsFirestoreStorageRecovery)).toBeVisible();
+
+  await signIn(page, email, password);
+  const signedInNotice = page.locator('#app-main').getByRole('region', { name: en.settingsLocalStorageStatus });
+  await expect(signedInNotice).toBeVisible();
+  await signedInNotice.locator('summary').focus();
+  await page.keyboard.press('Space');
+  await expect(signedInNotice.getByText(en.settingsFirestoreStorageLeaveOff)).toBeVisible();
 });
