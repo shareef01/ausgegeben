@@ -452,11 +452,11 @@
     <string name="record_totals_filtered">tagessummen folgen den aktiven filtern</string>
     <string name="record_cache_incomplete">Cache-Ergebnisse sind möglicherweise unvollständig. Verbinde dich, um den gesamten gewählten Verlauf zu durchsuchen.</string>
     <string name="record_history_unverified">Gesamt zeigt eine Vorschau des Verlaufs. Buchungen oder Änderungen können fehlen.</string>
-    <string name="category_budget_title">Kategoriebudgets</string>
+    <string name="category_budget_title">Budgets je Kategorie</string>
     <string name="category_budget_repeat">Limits gelten jeden Kalendermonat. Währungsänderungen rechnen Beträge nicht um.</string>
     <string name="category_budget_limit">Monatliches Limit</string>
     <string name="category_budget_threshold">Warnschwelle (%)</string>
-    <string name="category_budget_empty">Keine Kategoriebudgets eingerichtet</string>
+    <string name="category_budget_empty">Noch keine Budgets eingerichtet</string>
     <string name="category_budget_setup">Einrichten</string>
     <string name="category_budget_remove">Budget entfernen</string>
     <string name="category_budget_remove_confirm">Monatslimit für %1$s entfernen? Die Buchungen bleiben erhalten.</string>
