@@ -4,6 +4,8 @@
   flex-direction: column;
   gap: 24px;
   max-width: 920px;
+  overflow-wrap: anywhere;
+  hyphens: auto;
 }
 
 .settings-page__header {
@@ -48,7 +50,7 @@
 
 .settings-account__meta {
   flex: 1;
-  min-width: 140px;
+  min-width: min(140px, 100%);
 }
 
 .settings-account__name {
@@ -62,9 +64,7 @@
   margin-top: 2px;
   font-size: 0.875rem;
   color: var(--color-on-surface-variant);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  hyphens: none;
 }
 
 .settings-account__badge {
