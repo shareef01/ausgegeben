@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 import { en } from '../src/i18n/en';
 
 /** Matches `.env.emulator` and `firebase.json`'s `emulators` block. */
@@ -100,6 +100,17 @@ export async function reloadPage(page: Page): Promise<void> {
     page.waitForEvent('domcontentloaded'),
     page.evaluate(() => { setTimeout(() => location.reload(), 0); }),
   ]);
+}
+
+/** Request a CSS breakpoint width even when a classic scrollbar consumes part of it. */
+export async function setLayoutViewport(page: Page, width: number, height: number, minimum: number): Promise<void> {
+  const media = `(min-width: ${minimum}px)`;
+  await page.setViewportSize({ width, height });
+  const gutter = await page.evaluate((query) => (
+    matchMedia(query).matches ? 0 : innerWidth - document.documentElement.clientWidth
+  ), media);
+  if (gutter > 0) await page.setViewportSize({ width: width + gutter, height });
+  await expect.poll(() => page.evaluate((query) => matchMedia(query).matches, media)).toBe(true);
 }
 
 export const TRUSTED_DEVICE_KEY = 'ausgegeben-trusted-device-persistence';

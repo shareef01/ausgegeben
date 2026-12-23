@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { de } from '../src/i18n/de';
 import { en } from '../src/i18n/en';
-import { createVerifiedUser, resetAuthEmulator, resetFirestoreEmulator, signIn } from './helpers';
+import { createVerifiedUser, resetAuthEmulator, resetFirestoreEmulator, setLayoutViewport, signIn } from './helpers';
 
 /**
  * Responsive and interaction checks from the 2026-11 UI/UX audit. Each test pins a defect that
@@ -272,7 +272,7 @@ test('wide Record: columns, reading order and tab order agree, and nothing scrol
   await seedTransactions(page, 8);
 
   for (const [width, height] of [[1440, 900], [1920, 1080]] as const) {
-    await page.setViewportSize({ width, height });
+    await setLayoutViewport(page, width, height, 1440);
     await settleLayout(page);
 
     const x = async (selector: string) => (await page.locator(selector).first().boundingBox())!.x;

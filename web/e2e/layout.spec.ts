@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { en } from '../src/i18n/en';
-import { createVerifiedUser, resetAuthEmulator, resetFirestoreEmulator, signIn } from './helpers';
+import { createVerifiedUser, resetAuthEmulator, resetFirestoreEmulator, setLayoutViewport, signIn } from './helpers';
 
 /**
  * DW-1 — the mobile dock now carries visible labels, and the acceptance criterion "all primary
@@ -79,14 +79,7 @@ test('desktop switches to the header rail and still has no overflow', async ({ p
   await signIn(page, 'layout-b@example.com', password);
 
   for (const width of [768, 1024, 1440] as const) {
-    await page.setViewportSize({ width, height: 900 });
-    // WebKit WPE can subtract a classic scrollbar from the media-query width.
-    // If it falls below the breakpoint, request the extra gutter explicitly.
-    const gutter = await page.evaluate(() => (
-      matchMedia('(min-width: 768px)').matches ? 0 : innerWidth - document.documentElement.clientWidth
-    ));
-    if (gutter > 0) await page.setViewportSize({ width: width + gutter, height: 900 });
-    await expect.poll(() => page.evaluate(() => matchMedia('(min-width: 768px)').matches)).toBe(true);
+    await setLayoutViewport(page, width, 900, 768);
 
     // The mobile dock is not mounted at all on desktop, so it is neither visible nor tabbable.
     await expect(page.locator('.mobile-dock')).toHaveCount(0);
