@@ -258,6 +258,8 @@ describe('pending cleanup retry on launch', () => {
   beforeEach(() => {
     values.clear();
     vi.stubGlobal('localStorage', {
+      get length() { return values.size; },
+      key: (index: number) => Array.from(values.keys())[index] ?? null,
       getItem: (key: string) => values.get(key) ?? null,
       setItem: (key: string, value: string) => values.set(key, value),
       removeItem: (key: string) => values.delete(key),

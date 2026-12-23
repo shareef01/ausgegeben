@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { authService } from './authService';
 import * as firebaseServices from './firebase';
 import * as journal from './expenseSubmissionJournal';
-import { LocalCleanupError, LOCAL_CLEANUP_PENDING_KEY, resetLocalCleanupForTests } from './localCleanup';
+import { LocalCleanupError, LOCAL_CLEANUP_PENDING_PREFIX, resetLocalCleanupForTests } from './localCleanup';
 import { expenseRepository } from '@/repositories/expenseRepository';
 import { useAuthStore } from './authStore';
 import { deleteUser } from 'firebase/auth';
@@ -113,7 +113,7 @@ describe('authService persistence integration', () => {
     expect(residualSpy).toHaveBeenCalled();
     // The account is signed out (Auth and in-memory state) even though local cleanup is
     // incomplete; a durable marker lets the next launch finish the wipe.
-    expect(storageValues.get(LOCAL_CLEANUP_PENDING_KEY)).toContain('u1');
+    expect(storageValues.get(LOCAL_CLEANUP_PENDING_PREFIX + 'sign-out:u1')).toContain('u1');
   });
 
   // UX-4: the shell mounts on whatever `?tab=` names, so every path that ends a session must
