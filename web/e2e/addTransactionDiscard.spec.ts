@@ -21,7 +21,7 @@ test.beforeEach(async () => {
   await resetFirestoreEmulator();
 });
 
-test('editing a transaction requires confirmation before discarding changes', async ({ page }) => {
+test('editing a transaction requires confirmation before discarding changes', async ({ page, browserName }) => {
   await createVerifiedUser('discard-edit@example.com', password);
   await signIn(page, 'discard-edit@example.com', password);
 
@@ -83,17 +83,25 @@ test('editing a transaction requires confirmation before discarding changes', as
   // Keep the currency hint and the dedicated field error in the description.
   await expect(amount).toHaveAttribute('aria-describedby', 'txn-currency add-txn-amount-error');
   await expect(page.locator('#add-txn-amount-error')).toHaveCount(1);
-  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
-  const paste = async (value: string) => {
-    await page.evaluate((text) => navigator.clipboard.writeText(text), value);
-    await amount.selectText();
-    await amount.press('Control+v');
+  // Playwright's clipboard grants are Chromium-only. Exercise the same grouped
+  // input and save assertions elsewhere through the field's normal input event.
+  if (browserName === 'chromium') {
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  }
+  const enterGroupedAmount = async (value: string) => {
+    if (browserName === 'chromium') {
+      await page.evaluate((text) => navigator.clipboard.writeText(text), value);
+      await amount.selectText();
+      await amount.press('Control+v');
+    } else {
+      await amount.fill(value);
+    }
     await expect(amount).toHaveValue(value);
   };
-  await paste('1,234.567');
+  await enterGroupedAmount('1,234.567');
   await save.click();
   await expect(amount).toHaveAttribute('aria-invalid', 'true');
-  await paste('1,234.56');
+  await enterGroupedAmount('1,234.56');
   await save.click();
   await expect(dialog).toHaveCount(0);
   await page.locator('.action-row__content').first().click();

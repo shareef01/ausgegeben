@@ -29,6 +29,14 @@ async function signOut(page: import('@playwright/test').Page) {
   await page.locator('#auth-email').waitFor({ state: 'attached', timeout: 15_000 });
 }
 
+async function enableTrustedDevice(page: import('@playwright/test').Page) {
+  await Promise.all([
+    page.waitForEvent('framenavigated', (frame) => frame === page.mainFrame()),
+    page.getByRole('checkbox', { name: en.settingsTrustedDevice }).click(),
+  ]);
+  await expect(page.locator('#app-main')).toBeVisible({ timeout: 15_000 });
+}
+
 test.describe('session-only auth persistence', () => {
   test('a plain reload keeps a session-only sign-in, but a fresh browser context does not', async ({ page, context }) => {
     const email = `session-${test.info().workerIndex}@example.com`;
@@ -73,9 +81,7 @@ test.describe('AUTH-1: trusted-device persistence does not leak across accounts'
     // 1-2: User A signs in and enables persistent storage.
     await signIn(page, userA, PASSWORD);
     await openSettings(page);
-    await page.getByRole('checkbox', { name: en.settingsTrustedDevice }).click();
-    // The app reloads itself after this toggle to re-initialize Firestore with the new cache.
-    await page.locator('#app-main').waitFor({ state: 'attached', timeout: 15_000 });
+    await enableTrustedDevice(page);
 
     // 3: IndexedDB now holds a persistent Firestore cache for User A.
     expect(JSON.parse((await readLocalStorage(page, TRUSTED_DEVICE_KEY))!).owner).toBeTruthy();
@@ -116,8 +122,7 @@ test.describe('AUTH-1: trusted-device persistence does not leak across accounts'
     await signIn(page, userB, PASSWORD);
 
     await openSettings(page);
-    await page.getByRole('checkbox', { name: en.settingsTrustedDevice }).click();
-    await page.locator('#app-main').waitFor({ state: 'attached', timeout: 15_000 });
+    await enableTrustedDevice(page);
 
     expect(JSON.parse((await readLocalStorage(page, TRUSTED_DEVICE_KEY))!).owner).toBeTruthy();
     expect(await firestoreIndexedDbExists(page)).toBe(true);
@@ -195,7 +200,10 @@ test.describe('onboarding persistence', () => {
     await signIn(page, email, PASSWORD);
     await expect(page.locator('#app-main')).toBeVisible({ timeout: 15_000 });
 
-    await page.reload();
+    await Promise.all([
+      page.waitForEvent('domcontentloaded'),
+      page.evaluate(() => { setTimeout(() => location.reload(), 0); }),
+    ]);
     await expect(page.locator('#app-main')).toBeVisible({ timeout: 15_000 });
     await expect(page.getByRole('button', { name: en.onboardingSkip })).toHaveCount(0);
     await expect(page.getByText(en.onboardingPage1Title, { exact: true })).toHaveCount(0);
