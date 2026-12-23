@@ -529,6 +529,13 @@ html {
   box-sizing: border-box;
 }
 
+@media (max-width: 767px) {
+  /* Leave room for enlarged dock labels when the browser scrolls a new keyboard target into view. */
+  :root:has(.mobile-dock) {
+    scroll-padding-block-end: calc(6rem + var(--safe-bottom-pad, var(--safe-bottom, 0px)));
+  }
+}
+
 @media (min-width: 768px) {
   .mobile-dock {
     display: none;
