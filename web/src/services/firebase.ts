@@ -59,6 +59,19 @@ const HISTORY_CONSENT_KEY = 'ausgegeben-history-storage-consent';
 const PERSISTENT_AUTH_KEY = 'ausgegeben-trusted-device-auth';
 const PERSISTENT_STORAGE_OWNER_KEY = 'ausgegeben-trusted-device-owner';
 const FIRESTORE_STORAGE_RETAINED_KEY = 'ausgegeben-firestore-storage-retained';
+/**
+ * Databases that never hold ledger rows or queued writes: our own stores (cleared by their
+ * own cleanup steps) and the Firebase SDK's Auth, App Check and usage bookkeeping. Every
+ * signed-in session creates some of them, so they say nothing about a Firestore cache.
+ * An unlisted name still counts as possible Firestore storage.
+ */
+const NON_FIRESTORE_DATABASES = new Set([
+  'ausgegeben-all-time-history-v1',
+  'ausgegeben-operations',
+  'firebaseLocalStorageDb',
+  'firebase-app-check-database',
+  'firebase-heartbeat-database',
+]);
 const FIRESTORE_STORAGE_RETAINED_EVENT = 'ausgegeben:firestore-storage-retained';
 let firestoreOwner: string | null = null;
 let firestoreConsent: string | null = null;
@@ -364,7 +377,7 @@ export function onRetainedFirestoreStorageChange(listener: () => void): () => vo
 /**
  * The SDK can wait for already submitted writes of the current UID. It cannot
  * prove an origin-wide queue is empty, so never request destructive erasure.
- * The standard catalog can prove absence of storage outside our own databases.
+ * The standard catalog can prove absence when every database is known not to be Firestore's.
  */
 export async function clearLocalFirestoreCache(): Promise<void> {
   if (typeof indexedDB === 'undefined') return;
@@ -372,7 +385,7 @@ export async function clearLocalFirestoreCache(): Promise<void> {
   try {
     absent = !isFirestoreCachePersistent() && typeof indexedDB.databases === 'function'
       && (await indexedDB.databases()).every(db =>
-        db.name === 'ausgegeben-all-time-history-v1' || db.name === 'ausgegeben-operations');
+        db.name !== undefined && NON_FIRESTORE_DATABASES.has(db.name));
   } catch {
     // Inaccessible storage cannot establish an empty SDK cache.
   }

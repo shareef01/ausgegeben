@@ -39,6 +39,22 @@ async function enableTrustedDevice(page: import('@playwright/test').Page) {
 }
 
 test.describe('session-only auth persistence', () => {
+  test('signing out of a memory-only session does not report retained Firestore storage', async ({ page }) => {
+    const email = `memory-only-${test.info().workerIndex}@example.com`;
+    await createVerifiedUser(email, PASSWORD);
+    await signIn(page, email, PASSWORD, /* rememberMe */ true);
+    expect(await firestoreIndexedDbExists(page)).toBe(false);
+
+    await openSettings(page);
+    await signOut(page);
+    await expect(page.locator('#auth-email')).toBeVisible();
+    await expect.poll(() => page.evaluate(() =>
+      Object.keys(localStorage).filter((key) => key.startsWith('ausgegeben-local-cleanup-pending')).length,
+    )).toBe(0);
+    expect(await readLocalStorage(page, 'ausgegeben-firestore-storage-retained')).toBeNull();
+    await expect(page.getByText(en.settingsFirestoreStorageRetained)).toHaveCount(0);
+  });
+
   test('a plain reload keeps a session-only sign-in, but a fresh browser context does not', async ({ page, context }) => {
     const email = `session-${test.info().workerIndex}@example.com`;
     await createVerifiedUser(email, PASSWORD);

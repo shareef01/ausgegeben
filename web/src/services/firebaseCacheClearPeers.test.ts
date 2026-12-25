@@ -34,3 +34,17 @@ it('reports absence when only the application-owned databases exist', async () =
   await expect(clearLocalFirestoreCache()).resolves.toBeUndefined();
   expect(hasRetainedFirestoreStorage()).toBe(false);
 });
+
+it('ignores the Firebase Auth, App Check and heartbeat databases a memory-only session creates', async () => {
+  const sdkDatabases = ['ausgegeben-operations', 'firebaseLocalStorageDb', 'firebase-app-check-database', 'firebase-heartbeat-database']
+    .map(name => ({ name }));
+  vi.stubGlobal('indexedDB', { databases: async () => sdkDatabases });
+  await expect(clearLocalFirestoreCache()).resolves.toBeUndefined();
+  expect(hasRetainedFirestoreStorage()).toBe(false);
+
+  vi.stubGlobal('indexedDB', {
+    databases: async () => [...sdkDatabases, { name: 'firestore/[DEFAULT]/demo-ausgegeben/main' }],
+  });
+  await expect(clearLocalFirestoreCache()).rejects.toBeInstanceOf(FirestoreStorageRetainedError);
+  expect(hasRetainedFirestoreStorage()).toBe(true);
+});
