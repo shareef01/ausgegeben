@@ -1,6 +1,8 @@
 package com.aus.ausgegeben.data
 
 import android.app.Application
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Looper
 import androidx.datastore.preferences.core.edit
 import androidx.test.core.app.ApplicationProvider
@@ -39,6 +41,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowNetworkCapabilities
 import java.net.HttpURLConnection
 import java.net.URI
 import java.util.UUID
@@ -255,6 +258,12 @@ class FirestoreEmulatorRecoveryTest {
         }
 
         val context = ApplicationProvider.getApplicationContext<Application>()
+        // Robolectric's default network has no INTERNET capability, which the repository
+        // reads as "offline". Declare it, as a real device does, so tests use the online path.
+        val connectivity = context.getSystemService(ConnectivityManager::class.java)
+        val online = ShadowNetworkCapabilities.newInstance()
+        Shadows.shadowOf(online).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        Shadows.shadowOf(connectivity).setNetworkCapabilities(connectivity.activeNetwork, online)
         // FirestoreClient's production constructor uses the default app. A fresh
         // default app per serial JUnit test preserves that exact composition without
         // reflection or production changes. A unique application ID also isolates
@@ -602,6 +611,47 @@ class FirestoreEmulatorRecoveryTest {
             assertEquals(expenseDocumentId(operationId), remote.keys.single())
             assertEquals(operationId, fieldString(remote.values.single(), "idempotencyKey"))
             assertTrue(pendingJournalIds().isEmpty())
+        }
+    }
+
+    // ---- INT-3c ------------------------------------------------------------------
+
+    /**
+     * With no network at all, Save must hand the write to the SDK's queue at once. The online
+     * transaction retries for about ten seconds before it gives up, and until then the entry
+     * exists only in memory: a process killed in that window lost it without a trace.
+     */
+    @Test
+    fun int3c_offlineInsertQueuesBeforeTheTransactionRetryWindow() = runRecoveryTest {
+        CuttableProxy(FIRESTORE_HOST.substringBefore(':'), FIRESTORE_PORT).use { proxy ->
+            db.terminate().await()
+            db = FirebaseFirestore.getInstance(firebaseApp)
+            configureFirestore(db, proxy.port)
+            buildProductionGraph()
+
+            val connectivity = ApplicationProvider.getApplicationContext<Application>()
+                .getSystemService(ConnectivityManager::class.java)
+            val operationId = preferenceManager.beginExpenseSubmission()
+            proxy.cut()
+            Shadows.shadowOf(connectivity).setDefaultNetworkActive(false)
+            try {
+                val started = System.nanoTime()
+                val saved = repository.insertExpense(expense("INT-3c offline"), operationId)
+                val elapsedMs = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+                assertTrue("offline insert failed: ${saved.exceptionOrNull()}", saved.isSuccess)
+                assertTrue("offline save took ${elapsedMs}ms to queue", elapsedMs < 5_000)
+                val queued = db.document("users/$uid/expenses/${saved.getOrThrow()}").get(Source.CACHE).await()
+                assertTrue("the entry must be queued", queued.exists() && queued.metadata.hasPendingWrites())
+                assertTrue("nothing may reach the server while offline", remoteExpenses().isEmpty())
+            } finally {
+                Shadows.shadowOf(connectivity).setDefaultNetworkActive(true)
+            }
+
+            proxy.restore()
+            db.disableNetwork().await()
+            db.enableNetwork().await()
+            db.waitForPendingWrites().await()
+            assertEquals("exactly one remote document", 1, remoteExpenses().size)
         }
     }
 

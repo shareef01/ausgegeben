@@ -11,6 +11,7 @@ import com.aus.ausgegeben.data.entity.Expense
 import com.aus.ausgegeben.data.auth.AuthRepository
 import com.aus.ausgegeben.util.BackupFormat
 import com.aus.ausgegeben.util.CategoryDedupe
+import com.aus.ausgegeben.util.ConnectivityObserver
 import com.aus.ausgegeben.util.CurrencyUtils
 import com.aus.ausgegeben.util.RestoreUtils
 import com.aus.ausgegeben.util.ReplacePlanner
@@ -949,8 +950,8 @@ class AppRepository @Inject constructor(
             submit()
         }
 
-    private suspend fun readExpenseRestore(uid: String): DocumentSnapshot? = try {
-        restoreOpDoc(uid).get().await()
+    private suspend fun readExpenseRestore(uid: String, source: Source = Source.DEFAULT): DocumentSnapshot? = try {
+        restoreOpDoc(uid).get(source).await()
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
@@ -970,7 +971,11 @@ class AppRepository @Inject constructor(
         val u = uid() ?: throw IllegalStateException("Not signed in")
         check(expectedUid == null || u == expectedUid) { "AUTH_ACCOUNT_CHANGED" }
         requireVerifiedEmail()
-        val operation = readExpenseRestore(u)
+        // With no network, every server read or transaction below only delays the durable
+        // local write, and a process killed in that window loses the entry (web parity).
+        val offline = ConnectivityObserver.isKnownOffline(appContext)
+        val source = if (offline) Source.CACHE else Source.DEFAULT
+        val operation = readExpenseRestore(u, source)
         if (isActiveExpenseRestore(operation)) {
             throw IllegalStateException("ACCOUNT_RESTORE_IN_PROGRESS")
         }
@@ -982,7 +987,7 @@ class AppRepository @Inject constructor(
                 expCol(u)
                     .whereEqualTo("idempotencyKey", idempotencyKey)
                     .limit(1)
-                    .get()
+                    .get(source)
                     .await()
             } catch (_: Exception) { null }
             existing?.documents?.firstOrNull()?.let { return@runSuspendCatching it.id }
@@ -1001,6 +1006,11 @@ class AppRepository @Inject constructor(
             // Cache-first lookup to allow offline idempotent insertion
             val cached = try { ref.get(Source.CACHE).await() } catch (_: Exception) { null }
             if (cached != null && cached.exists()) return@runSuspendCatching id
+
+            if (offline) {
+                submitExpenseWrite(u) { ref.set(payload) }.awaitOrQueue(0L)
+                return@runSuspendCatching id
+            }
 
             try {
                 submitExpenseWrite(u) {
