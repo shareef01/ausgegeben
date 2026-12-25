@@ -71,7 +71,7 @@ export interface RecordUiState {
   dayTotalsByLabel: Record<string, [number, number]>;
   loading: boolean;
   loadError?: boolean;
-  /** True while the Records snapshot is from cache and coverage is unconfirmed. */
+  /** True while Record coverage is incomplete or unverified. */
   dataTruncated?: boolean;
 }
 
@@ -89,6 +89,7 @@ export interface PeriodComparison {
 export interface SpendingPace {
   daysElapsed: number;
   daysInMonth: number;
+  periodComplete: boolean;
   dailyAverage: number;
   projectedTotal: number;
   budget: number | null;
@@ -99,6 +100,9 @@ export interface SpendingPace {
   actualOverBudget: boolean;
   /** Recurring bills counted once in an active month's projection (0 otherwise). */
   fixedExpenses: number;
+  pendingRecurring?: number;
+  overdueRecurring?: number;
+  inferredRecurringPayment?: boolean;
 }
 
 export interface CategoryMover {

@@ -550,11 +550,14 @@ describe('Records complete corpus', () => {
     let rows: import('@/models/types').Expense[] = [];
     let incomplete = true;
     let failed = false;
-    const stop = expenseRepository.onRecordExpenses(null, null, (items, error, cached) => {
-      rows = items; incomplete = cached; failed = error;
+    let verified = false;
+    const stop = expenseRepository.onRecordExpenses(null, null, (items, error, cached, history) => {
+      rows = items; incomplete = cached; failed = error; verified = history?.verified ?? false;
     });
     try {
       await vi.waitFor(() => { expect(incomplete).toBe(false); expect(rows).toHaveLength(5002); }, { timeout: 15000 });
+      expect(verified).toBe(false);
+      const prefixBoundaryId = rows.map(row => row.id).sort()[500];
       const { filterRecordExpenses } = await import('@/viewmodels/useRecordViewModel');
       const search = () => filterRecordExpenses({ expenses: rows, typeFilter: 'expense', searchQuery: 'coffee',
         categoryIdsFilter: ['search-cat'], minAmount: 12.5, maxAmount: 12.5, categories: [] }).map(e => e.id);
@@ -571,6 +574,7 @@ describe('Records complete corpus', () => {
       await vi.waitFor(() => expect(search()).toEqual([]));
       await setDoc(doc(expCol(), 'new-match'), { amount: 12.5, dateMillis: 6000, categoryId: 'search-cat', note: 'coffee', transactionType: 'expense' });
       await vi.waitFor(() => expect(search()).toEqual(['new-match']));
+      expect(rows.some(row => row.id === prefixBoundaryId)).toBe(true);
       await deleteDoc(doc(expCol(), 'new-match'));
       await vi.waitFor(() => expect(search()).toEqual([]));
     } finally { stop(); await enableNetwork(emulatorFirestore()); }
@@ -632,4 +636,38 @@ describe('Category budget lifecycle', () => {
     expect(await repo.getAll(TEST_UID)).toEqual([]);
     expect((await getDoc(doc(catCol(),'migrate-budget'))).data()?.transactionType).toBe(target);
   });
+});
+
+it('publishes a bounded Record slice before the complete range and continues to observe older rows', async () => {
+  const batch = writeBatch(emulatorFirestore());
+  for (let index = 0; index < 126; index++) {
+    batch.set(doc(expCol(), `range-${index}`), {
+      amount: (index + 1) / 100, dateMillis: index + 15_000, categoryId: '0',
+      note: 'Synthetic range fixture', transactionType: 'expense',
+    });
+  }
+  await batch.commit();
+  const snapshots: { ids: string[]; cents: number; incomplete: boolean }[] = [];
+  const stop = expenseRepository.onRecordExpenses(15_000, 15_126, (rows, error, incomplete) => {
+    if (!error) snapshots.push({
+      ids: rows.map(row => row.id),
+      cents: rows.reduce((total, row) => total + Math.round(row.amount * 100), 0),
+      incomplete,
+    });
+  }, true);
+  stop.setForeground?.(false);
+  try {
+    await vi.waitFor(() => expect(snapshots.at(-1)).toMatchObject({ incomplete: true, ids: expect.any(Array) }),
+      { timeout: 10_000 });
+    await vi.waitFor(() => expect(snapshots.at(-1)?.ids).toHaveLength(121), { timeout: 10_000 });
+    stop.setForeground?.(true);
+    await vi.waitFor(() => expect(snapshots.at(-1)).toMatchObject({ incomplete: false, cents: 8001 }), { timeout: 10_000 });
+    const preview = snapshots.find(snapshot => snapshot.incomplete && snapshot.ids.length === 121);
+    expect(preview?.ids).toEqual(Array.from({ length: 121 }, (_, i) => `range-${125 - i}`));
+    expect(snapshots.at(-1)?.ids).toEqual(Array.from({ length: 126 }, (_, i) => `range-${125 - i}`));
+    await updateDoc(doc(expCol(), 'range-0'), { amount: 12.34 });
+    await vi.waitFor(() => expect(snapshots.at(-1)).toMatchObject({ incomplete: false, cents: 9234 }), { timeout: 10_000 });
+  } finally {
+    stop();
+  }
 });

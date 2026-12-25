@@ -23,6 +23,14 @@ describe('amountExpression', () => {
     expect(parseAmountExpression('15 ÷ 2', 'en')).toBe(7.5);
   });
 
+  it.each([
+    ['0.07 / 0.56', 0.13],
+    ['0.15 * 4.10', 0.62],
+    ['1000000000 - 999999999.99', null],
+  ])('evaluates %s at the supported cent precision', (input, value) => {
+    expect(parseAmountExpression(input, 'en')).toBe(value);
+  });
+
   it('rejects malformed or divide-by-zero expressions safely', () => {
     expect(parseAmountExpression('', 'en')).toBeNull();
     expect(parseAmountExpression('10 / 0', 'en')).toBeNull();

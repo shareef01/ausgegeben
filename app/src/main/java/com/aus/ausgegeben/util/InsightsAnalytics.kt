@@ -13,6 +13,8 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToLong
 
+private const val SAFE_MONEY_MINOR = 9_007_199_254_740_991L
+
 data class PeriodComparison(
     val hasPriorData: Boolean,
     val priorExpenses: Double,
@@ -27,14 +29,19 @@ data class PeriodComparison(
 data class SpendingPace(
     val daysElapsed: Int,
     val daysInMonth: Int,
+    val periodComplete: Boolean,
     val dailyAverage: Double,
     val projectedTotal: Double,
     val budget: Double?,
     val projectedOverBudget: Double?,
     /** Actual expense spending used for the projection (before future-dated rows). */
     val actualExpenses: Double = 0.0,
+    val actualOverBudget: Boolean,
     /** Recurring bills counted once in an active month's projection (0 otherwise). */
     val fixedExpenses: Double = 0.0,
+    val pendingRecurring: Double = 0.0,
+    val overdueRecurring: Double = 0.0,
+    val inferredRecurringPayment: Boolean = false,
 )
 
 data class CategoryMover(
@@ -112,14 +119,7 @@ fun computePeriodComparison(
 
 /** Local midnight at the start of tomorrow: rows dated at or after it have not happened yet. */
 fun startOfTomorrowMillis(nowMillis: Long = System.currentTimeMillis()): Long =
-    Calendar.getInstance().apply {
-        timeInMillis = nowMillis
-        set(Calendar.HOUR_OF_DAY, 0)
-        set(Calendar.MINUTE, 0)
-        set(Calendar.SECOND, 0)
-        set(Calendar.MILLISECOND, 0)
-        add(Calendar.DAY_OF_MONTH, 1)
-    }.timeInMillis
+    localDayStartMillis(nowMillis, plusDays = 1)
 
 /**
  * Rows that count toward a period's totals on [todayStartMillis]: while the period includes
@@ -146,7 +146,7 @@ fun rowsCountedToDate(
  * @param scheduledExpenses spending dated after today in an active month. People log rent or a
  *   bill before it is due; it is added to the projection once rather than extrapolated as daily
  *   spending, and ignored for past and future months. Mirrors web's computeSpendingPace.
- * @param fixedExpenses the part of [currentExpenses] that is a recurring bill ([isFixedCost]).
+ * @param fixedExpenses the part of [currentExpenses] that is a matched recurring bill.
  *   In an active month it is counted once, and only the rest sets the daily average that is
  *   projected over the month: rent paid on the 1st no longer reads as rent every day.
  */
@@ -167,8 +167,9 @@ fun computeSpendingPace(
 
     val daysElapsed: Int
     val dailyAverage: Double
-    val projectedTotal: Double
+    val projectedMinor: Long
     val currentExpMinor = CurrencyUtils.toMinorUnits(currentExpenses)
+    if (!currentExpenses.isFinite() || currentExpMinor !in -SAFE_MONEY_MINOR..SAFE_MONEY_MINOR) return null
     // Never more than what was spent: the fixed part is a subset of currentExpenses.
     val fixedMinor = CurrencyUtils.toMinorUnits(fixedExpenses).coerceIn(0L, max(currentExpMinor, 0L))
     var countedFixedMinor = 0L
@@ -177,29 +178,36 @@ fun computeSpendingPace(
         nowMillis >= end -> {
             daysElapsed = daysInMonth
             dailyAverage = CurrencyUtils.fromMinorUnits((currentExpMinor.toDouble() / daysInMonth.toDouble()).roundToLong())
-            projectedTotal = currentExpenses
+            projectedMinor = currentExpMinor
         }
         nowMillis < start -> {
             daysElapsed = 0
             dailyAverage = 0.0
-            projectedTotal = 0.0
+            projectedMinor = 0L
         }
         else -> {
             val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
             val dayOfMonth = cal.get(Calendar.DAY_OF_MONTH)
             daysElapsed = min(max(dayOfMonth, 1), daysInMonth)
-            val dailyAverageMinor = ((currentExpMinor - fixedMinor).toDouble() / daysElapsed.toDouble()).roundToLong()
-            dailyAverage = CurrencyUtils.fromMinorUnits(dailyAverageMinor)
+            val variableMinor = currentExpMinor - fixedMinor
+            dailyAverage = CurrencyUtils.fromMinorUnits((variableMinor.toDouble() / daysElapsed).roundToLong())
             countedFixedMinor = fixedMinor
-            projectedTotal = CurrencyUtils.fromMinorUnits(
-                dailyAverageMinor * daysInMonth + fixedMinor + CurrencyUtils.toMinorUnits(scheduledExpenses),
-            )
+            // The quotient is integral. Scale its remainder separately, and round once at the final cent.
+            val projectedVariableMinor = (variableMinor / daysElapsed) * daysInMonth +
+                ((variableMinor % daysElapsed) * daysInMonth.toDouble() / daysElapsed).roundToLong()
+            val scheduledMinor = CurrencyUtils.toMinorUnits(scheduledExpenses)
+            if (!scheduledExpenses.isFinite() || scheduledMinor !in -SAFE_MONEY_MINOR..SAFE_MONEY_MINOR) return null
+            projectedMinor = projectedVariableMinor + fixedMinor + max(0L, scheduledMinor)
         }
     }
 
-    val budget = if (monthlyBudget != null && monthlyBudget > 0) monthlyBudget else null
+    val projectedTotal = CurrencyUtils.fromMinorUnits(projectedMinor)
+    if (projectedMinor !in -SAFE_MONEY_MINOR..SAFE_MONEY_MINOR ||
+        CurrencyUtils.toMinorUnits(projectedTotal) != projectedMinor) return null
+    val budget = monthlyBudget?.takeIf {
+        it.isFinite() && it > 0 && CurrencyUtils.toMinorUnits(it) <= SAFE_MONEY_MINOR
+    }
     val projectedOverBudget = if (budget != null) {
-        val projectedMinor = CurrencyUtils.toMinorUnits(projectedTotal)
         val budgetMinor = CurrencyUtils.toMinorUnits(budget)
         if (projectedMinor > budgetMinor) {
             CurrencyUtils.fromMinorUnits(projectedMinor - budgetMinor)
@@ -213,65 +221,41 @@ fun computeSpendingPace(
     return SpendingPace(
         daysElapsed = daysElapsed,
         daysInMonth = daysInMonth,
+        periodComplete = nowMillis >= end,
         dailyAverage = dailyAverage,
         projectedTotal = projectedTotal,
         budget = budget,
         projectedOverBudget = projectedOverBudget,
         actualExpenses = currentExpenses,
+        actualOverBudget = budget != null && currentExpMinor > CurrencyUtils.toMinorUnits(budget),
         fixedExpenses = CurrencyUtils.fromMinorUnits(countedFixedMinor),
     )
 }
 
-/**
- * Whether [expense] is a recurring bill for the spending pace: an expense with the same
- * category and amount (to the cent) as an enabled monthly or yearly expense template.
- *
- * Rows a template generates always match it, and so does the same bill logged by hand
- * (rent entered before its template existed). Daily and weekly templates are left out on
- * purpose: they recur within the month, so extrapolating them is already right.
- * Mirrors web `isFixedCost`.
- */
-fun isFixedCost(expense: Expense, templates: List<RecurringTemplate>): Boolean {
-    if (!expense.isExpense()) return false
-    val minor = CurrencyUtils.toMinorUnits(expense.amount)
-    return templates.any { t ->
-        t.enabled &&
-            t.transactionType == "expense" &&
-            (t.frequency == "monthly" || t.frequency == "yearly") &&
-            t.categoryId == expense.categoryId &&
-            CurrencyUtils.toMinorUnits(t.amount) == minor
-    }
-}
-
-/** Upper bound per template: a monthly or yearly bill is due at most a few times in a month. */
 private const val MAX_PENDING_PER_TEMPLATE = 31
 
+data class RecurringMonthSpending(
+    val fixedMinor: Long = 0,
+    val pendingMinor: Long = 0,
+    val overdueMinor: Long = 0,
+    val inferredPayment: Boolean = false,
+)
+
 /**
- * Recurring bills due from [nowMillis] to the end of the month that have not been recorded
- * yet, for the spending pace. Only enabled monthly and yearly expense templates count (the
- * same ones [isFixedCost] counts once); daily and weekly ones are already in the daily
- * average. "Today" and the dates are each template's local days. An occurrence belongs to
- * the month its generated row will land in: the row is stamped at the start of its day in
- * the template's zone ([Recurrence.millis]), so that instant is compared with the range.
- *
- * Bills are matched to the month's rows by category and amount, the way [isFixedCost]
- * matches them, and by count rather than by date: a bill paid by hand a few days before or
- * after its due date still covers it. For each category and amount, the month's
- * occurrences are those already generated (before the template's cursor, `nextIndex`),
- * those overdue (the next sync generates them) and those still due. Rows cover the
- * generated and overdue ones first; any rows left over cover bills still due, and only
- * the rest are added. [expenses] must be the month's rows.
- * Returns the total in currency units. Mirrors web `pendingRecurringBills`.
+ * Match active-month monthly and yearly obligations to rows by category and cents.
+ * The occurrence count caps fixed spending. Processed occurrences have first claim on rows.
+ * Remaining rows may cover overdue and then future obligations.
  */
-fun pendingRecurringBills(
+fun recurringMonthSpending(
     templates: List<RecurringTemplate>,
     expenses: List<Expense>,
     nowMillis: Long,
     rangeStartMillis: Long,
     rangeEndMillis: Long,
-): Double {
+): RecurringMonthSpending {
     class Bills(val amountMinor: Long) {
-        var recordedOrOverdue = 0
+        var processed = 0
+        var overdue = 0
         var due = 0
     }
     val byKey = LinkedHashMap<Pair<String, Long>, Bills>()
@@ -282,38 +266,54 @@ fun pendingRecurringBills(
         val today = runCatching { Recurrence.localDate(nowMillis, t.timeZone) }.getOrNull() ?: continue
         val amountMinor = CurrencyUtils.toMinorUnits(t.amount)
         val bills = byKey.getOrPut(t.categoryId to amountMinor) { Bills(amountMinor) }
-        // Generated this month: walk back from the cursor until the month starts.
+        // The cursor covers materialized, skipped and subsequently deleted occurrences.
         var index = t.nextIndex - 1
         var steps = 0
         while (index >= 0 && steps < MAX_PENDING_PER_TEMPLATE) {
             val date = Recurrence.date(t, index) ?: break
             val millis = Recurrence.millis(date, t.timeZone)
             if (millis < rangeStartMillis) break
-            if (millis < rangeEndMillis) bills.recordedOrOverdue++
+            if (millis < rangeEndMillis) bills.processed++
             index--
             steps++
         }
-        // Not generated yet: overdue ones the next sync records, then the ones still due.
-        for (next in t.nextIndex until t.nextIndex + MAX_PENDING_PER_TEMPLATE) {
+        // Seek near the month for long backlogs. The margin covers days shifted by a zone transition.
+        val seekDay = Recurrence.localDate(rangeStartMillis - 2 * 86_400_000L, t.timeZone)
+        val first = maxOf(t.nextIndex, Recurrence.indexAfter(t, seekDay))
+        for (next in first until first + MAX_PENDING_PER_TEMPLATE) {
             val date = Recurrence.date(t, next) ?: break
             val millis = Recurrence.millis(date, t.timeZone)
             if (millis >= rangeEndMillis) break
             if (millis < rangeStartMillis) continue
-            if (date < today) bills.recordedOrOverdue++ else bills.due++
+            if (date < today) bills.overdue++ else bills.due++
         }
     }
-    val rows = HashMap<Pair<String, Long>, Int>()
-    for (e in expenses) {
-        if (!e.isExpense()) continue
-        val key = e.categoryId to CurrencyUtils.toMinorUnits(e.amount)
-        if (key in byKey) rows[key] = (rows[key] ?: 0) + 1
+    val cutoff = startOfTomorrowMillis(nowMillis)
+    class RowCounts(var all: Int = 0, var actual: Int = 0)
+    val rows = HashMap<Pair<String, Long>, RowCounts>()
+    for (expense in expenses) {
+        if (!expense.isExpense() || expense.deleted || expense.dateMillis !in rangeStartMillis until rangeEndMillis) continue
+        val key = expense.categoryId to CurrencyUtils.toMinorUnits(expense.amount)
+        if (key !in byKey) continue
+        val counts = rows.getOrPut(key) { RowCounts() }
+        counts.all++
+        if (expense.dateMillis < cutoff) counts.actual++
     }
-    var totalMinor = 0L
+    var fixedMinor = 0L
+    var pendingMinor = 0L
+    var overdueMinor = 0L
+    var inferredPayment = false
     for ((key, bills) in byKey) {
-        val paidEarly = ((rows[key] ?: 0) - bills.recordedOrOverdue).coerceIn(0, bills.due)
-        totalMinor += (bills.due - paidEarly) * bills.amountMinor
+        val counts = rows[key]
+        val outstanding = bills.overdue + bills.due
+        val matched = ((counts?.all ?: 0) - bills.processed).coerceIn(0, outstanding)
+        val fixedCount = minOf(counts?.actual ?: 0, bills.processed + outstanding)
+        fixedMinor += fixedCount * bills.amountMinor
+        pendingMinor += (outstanding - matched) * bills.amountMinor
+        overdueMinor += maxOf(0, bills.overdue - matched) * bills.amountMinor
+        inferredPayment = inferredPayment || matched > 0
     }
-    return CurrencyUtils.fromMinorUnits(totalMinor)
+    return RecurringMonthSpending(fixedMinor, pendingMinor, overdueMinor, inferredPayment)
 }
 
 fun computeCategoryMovers(

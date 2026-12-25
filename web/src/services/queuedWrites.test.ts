@@ -1,8 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const persistent = vi.hoisted(() => ({ value: false }));
-vi.mock('@/services/firebase', () => ({ isFirestoreCachePersistent: () => persistent.value }));
-
 const { hasQueuedWrites, resetQueuedWritesForTests, trackQueuedWrite } = await import('@/services/queuedWrites');
 const { useToastStore } = await import('@/services/toastStore');
 const { useAuthStore } = await import('@/services/authStore');
@@ -19,7 +16,6 @@ describe('queued writes', () => {
   const listeners = new Map<string, EventListener>();
 
   beforeEach(() => {
-    persistent.value = false;
     listeners.clear();
     vi.stubGlobal('window', {
       addEventListener: (type: string, fn: EventListener) => listeners.set(type, fn),
@@ -53,13 +49,6 @@ describe('queued writes', () => {
     expect(listeners.has('beforeunload')).toBe(false);
   });
 
-  it('does not ask when the write queue is kept on disk (trusted device)', () => {
-    persistent.value = true;
-    trackQueuedWrite(pendingAck().promise);
-    expect(hasQueuedWrites()).toBe(true);
-    expect(listeners.has('beforeunload')).toBe(false);
-  });
-
   it('tells the user when the server later rejects a queued write', async () => {
     const ack = pendingAck();
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -78,8 +67,8 @@ describe('queued writes', () => {
     useAuthStore.setState({ user: { uid: 'first', email: null, displayName: null, emailVerified: true } });
     trackQueuedWrite(first.promise);
     useAuthStore.getState().setUser(null);
-    expect(hasQueuedWrites()).toBe(false);
-    expect(listeners.has('beforeunload')).toBe(false);
+    expect(hasQueuedWrites()).toBe(true);
+    expect(listeners.has('beforeunload')).toBe(true);
 
     useAuthStore.setState({ user: { uid: 'second', email: null, displayName: null, emailVerified: true } });
     trackQueuedWrite(second.promise);

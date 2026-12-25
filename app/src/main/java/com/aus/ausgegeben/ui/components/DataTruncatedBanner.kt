@@ -15,14 +15,17 @@ import com.aus.ausgegeben.ui.theme.AppRadius
 import com.aus.ausgegeben.ui.theme.AppSpacing
 
 @Composable
-fun DataTruncatedBanner(modifier: Modifier = Modifier) {
+fun DataTruncatedBanner(
+    modifier: Modifier = Modifier,
+    message: String = stringResource(R.string.data_truncated_notice),
+) {
     Box(
         modifier = modifier
             .fillMaxWidth()
             .appGlassCard(shape = RoundedCornerShape(AppRadius.card)),
     ) {
         Text(
-            text = stringResource(R.string.data_truncated_notice),
+            text = message,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = AppSpacing.md, vertical = 12.dp),

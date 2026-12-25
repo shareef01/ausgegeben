@@ -3,9 +3,13 @@ package com.aus.ausgegeben.data
 import android.app.Application
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -319,6 +323,101 @@ class PreferenceManagerTest {
         var checked = false
         prefs.reconcilePendingExpenseSubmissions { checked = true; false }
         assertFalse("no pending submission should survive sign-out/account deletion", checked)
+    }
+
+    @Test
+    fun signedOutOwnersCanRecoverOnlyTheirOwnArchivedJournal() = runTest {
+        val prefs = newManager()
+        val first = prefs.beginExpenseSubmission()
+        prefs.archiveExpenseJournal("first-owner")
+        prefs.clearAccountLocalState(retainJournal = true)
+        val second = prefs.beginExpenseSubmission()
+        prefs.archiveExpenseJournal("second-owner")
+
+        val firstRecovered = mutableListOf<String>()
+        prefs.restoreExpenseJournal("first-owner")
+        prefs.reconcilePendingExpenseSubmissions { firstRecovered += it; true }
+        assertEquals(listOf(first), firstRecovered)
+
+        val secondRecovered = mutableListOf<String>()
+        prefs.restoreExpenseJournal("second-owner")
+        prefs.reconcilePendingExpenseSubmissions { secondRecovered += it; true }
+        assertEquals(listOf(second), secondRecovered)
+    }
+
+    @Test
+    fun deletingAnUnrestoredArchivePreservesOtherOwnersAndTheirActiveJournal() = runTest {
+        val prefs = newManager()
+        prefs.beginExpenseSubmission("deleted-owner")
+        prefs.archiveExpenseJournal("deleted-owner")
+        val archived = prefs.beginExpenseSubmission("another-owner")
+        prefs.archiveExpenseJournal("another-owner")
+        val active = prefs.beginExpenseSubmission("active-owner")
+
+        newManager().clearExpenseJournal("deleted-owner")
+        val checked = mutableListOf<String>()
+        prefs.reconcileExpenseJournal("active-owner") { checked += it; false }
+        assertEquals(listOf(active), checked)
+        checked.clear()
+        prefs.restoreExpenseJournal("deleted-owner")
+        prefs.reconcileExpenseJournal("deleted-owner") { checked += it; false }
+        assertTrue(checked.isEmpty())
+        prefs.restoreExpenseJournal("another-owner")
+        prefs.reconcileExpenseJournal("another-owner") { checked += it; false }
+        assertEquals(listOf(archived), checked)
+        checked.clear()
+        prefs.restoreExpenseJournal("active-owner")
+        prefs.reconcileExpenseJournal("active-owner") { checked += it; false }
+        assertEquals(listOf(active), checked)
+    }
+
+    @Test
+    fun archiveRestorationSurvivesReopeningAndPreservesUnreadableCiphertext() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val prefs = newManager()
+        val entry = prefs.beginExpenseSubmission("owner")
+        val active = stringSetPreferencesKey("pending_expense_operations_enc")
+        val unreadable = "enc:broken-ciphertext"
+        context.dataStore.edit { state -> state[active] = state[active].orEmpty() + unreadable }
+        prefs.archiveExpenseJournal("owner")
+
+        val interrupted = launch(start = CoroutineStart.UNDISPATCHED) {
+            newManager().restoreExpenseJournal("owner")
+        }
+        interrupted.cancelAndJoin()
+        newManager().restoreExpenseJournal("owner")
+        newManager().restoreExpenseJournal("owner")
+        val checked = mutableListOf<String>()
+        prefs.reconcileExpenseJournal("owner") { checked += it; false }
+        assertEquals(listOf(entry), checked)
+        context.dataStore.edit { state ->
+            assertTrue(state.asMap().any { (key, value) ->
+                key.name.startsWith("pending_expense_owner_") && (value as? Set<*>)?.contains(unreadable) == true
+            })
+        }
+        prefs.clearExpenseJournal("owner")
+        context.dataStore.edit { state ->
+            assertFalse(state.asMap().values.any { (it as? Set<*>)?.contains(unreadable) == true })
+        }
+    }
+
+    @Test
+    fun ownedJournalRetainsOldUnconfirmedEntriesUntilServerAcknowledgement() = runTest {
+        val prefs = newManager()
+        prefs.restoreExpenseJournal("owner")
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val active = stringSetPreferencesKey("pending_expense_operations_enc")
+        context.dataStore.edit { state -> state[active] = setOf("older-outstanding|1") }
+        prefs.archiveExpenseJournal("owner")
+        prefs.restoreExpenseJournal("owner")
+        repeat(2) {
+            val checked = mutableListOf<String>()
+            prefs.reconcileExpenseJournal("owner") { checked += it; false }
+            assertEquals(listOf("older-outstanding"), checked)
+        }
+        prefs.reconcileExpenseJournal("owner") { true }
+        prefs.reconcileExpenseJournal("owner") { error("acknowledged entry should be removed") }
+        context.dataStore.edit { state -> assertFalse(state.contains(active)) }
     }
 
     // STOR-1: a CSV export sat in app-private cache indefinitely because neither

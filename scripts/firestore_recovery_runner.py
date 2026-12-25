@@ -24,6 +24,7 @@ TESTS = (
     "int2_ambiguousA_thenExplicitB_yieldsExactlyTwoRemoteRecords",
     "int3_retryWithSameOperationId_commitsExactlyOneRemoteDocument",
     "int3b_offlineInsertAndRetryWithSameOperationId_commitsExactlyOneRemoteDocument",
+    "int3c_offlineInsertQueuesBeforeTheTransactionRetryWindow",
     "int4_recoveryFromReconstructedProductionGraph_usesServerWithEmptyCache",
     "int5_lateCompletionOfA_removesOnlyA_andBReconcilesIndependently",
     "int6_signOutClearsPendingOperations_nextAccountCannotReconcileThem",
@@ -40,6 +41,12 @@ TESTS = (
     "rel14_queuedAndroidCreatesAndEditsCannotCrossWebRecovery",
     "rel15_mergeResumesBudgetsAndRecurringFromServerCursor",
     "rel16_allTimeHistoryResumesBackfillAndTracksDeltasAndReplace",
+    "rel17_unsupportedHistoricalExpenseStopsBeforeOverwrite",
+    "rel18_verificationRejectsWrongAmountBeforeCompletion",
+    "rel19_directRollbackRefusesIncompleteUntouchedSnapshot",
+    "budgetAggregateRefusesToConfirmAnOfflineSubtotal",
+    "financialAggregateExcludesFutureDeletedAndNonExpenseRows",
+    "financialAllTimeSnapshotsDiscloseCacheUntilServerConfirmation",
 )
 REPORT = f"TEST-{TEST_CLASS}.xml"
 

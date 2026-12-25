@@ -1,10 +1,9 @@
 import { useEffect, useState } from 'react';
-import { startOfTomorrowMillis } from '@/utils/analytics';
+import { localDayStartMillis } from '@/utils/periodUtils';
 
 /** Local midnight at the start of the day containing [nowMillis]. */
 export function startOfLocalDay(nowMillis = Date.now()): number {
-  const d = new Date(nowMillis);
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0).getTime();
+  return localDayStartMillis(nowMillis);
 }
 
 /** Minimal event source, so the watcher can run against `document`/`window` or a test target. */
@@ -44,7 +43,7 @@ export function watchLocalDay(
     timer = setTimeout(() => {
       check();
       schedule();
-    }, startOfTomorrowMillis(now()) - now() + 1000);
+    }, localDayStartMillis(now(), 1) - now() + 1000);
   };
   const onVisibleAgain = () => {
     if (!isVisible()) return;

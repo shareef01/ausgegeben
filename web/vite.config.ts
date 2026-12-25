@@ -3,7 +3,10 @@ import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
 import path from 'node:path';
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ mode, command }) => {
+  if (command === 'build' && mode === 'production' && process.env.NODE_ENV !== 'production') {
+    throw new Error('Production builds require NODE_ENV=production.');
+  }
   const env = loadEnv(mode, process.cwd(), '');
   if (
     mode === 'production' &&
@@ -55,14 +58,24 @@ export default defineConfig(({ mode }) => {
           ],
         },
         workbox: {
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
-          globIgnores: ['icons/splash-*.png'],
+          // Only build-time shell assets. No runtime cache routes or account data.
+          globPatterns: [
+            'index.html',
+            'favicon.ico',
+            'favicon-32.png',
+            'icons/{apple-touch-icon,icon-192,icon-512,icon-maskable-512}.png',
+            'icons/icon.svg',
+            'assets/*.{js,css,woff2}',
+          ],
+          cleanupOutdatedCaches: true,
         },
       }),
     ],
+    optimizeDeps: { include: ['firebase/firestore/lite'] },
     server: { port: 5173, host: 'localhost' },
     preview: { port: 4173, host: 'localhost' },
     build: {
+      sourcemap: false,
       // The firebase-firestore chunk is ~506 kB minified (~147 kB gzip). It is needed at
       // startup for the signed-in app and is already split from firebase-core and React,
       // so the default 500 kB warning only flags something we accept. Raise the limit a
@@ -71,6 +84,9 @@ export default defineConfig(({ mode }) => {
       rollupOptions: {
         output: {
           manualChunks(id) {
+            if (id.includes('/firestore/dist/lite/') || id.includes('/firestore/lite/')) {
+              return 'firebase-firestore-lite';
+            }
             if (
               id.includes('@firebase/firestore') ||
               id.includes('firebase/firestore')

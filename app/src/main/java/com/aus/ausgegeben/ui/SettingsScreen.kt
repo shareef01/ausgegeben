@@ -15,6 +15,7 @@ import androidx.compose.material.icons.automirrored.rounded.Help
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -112,9 +113,9 @@ fun SettingsScreen(
     var showThemeSheet by remember { mutableStateOf(false) }
     var showLanguageSheet by remember { mutableStateOf(false) }
     var showCurrencySheet by remember { mutableStateOf(false) }
-    var showBudgetDialog by remember { mutableStateOf(false) }
+    var budgetDialogOwner by rememberSaveable { mutableStateOf<String?>(null) }
     var showReminderTimeDialog by remember { mutableStateOf(false) }
-    var showRecurringSheet by remember { mutableStateOf(false) }
+    var recurringSheetOwner by rememberSaveable { mutableStateOf<String?>(null) }
     var showSignOutConfirm by remember { mutableStateOf(false) }
     var showDeleteAccountConfirm by remember { mutableStateOf(false) }
     var showExportTruncatedConfirm by remember { mutableStateOf(false) }
@@ -242,7 +243,7 @@ fun SettingsScreen(
                     SettingsBudgetSection(
                         monthlyBudget = monthlyBudget,
                         currency = currency,
-                        onShowBudgetDialog = { showBudgetDialog = true },
+                        onShowBudgetDialog = { budgetDialogOwner = currentUser?.uid },
                     )
                     key(currentUser?.uid) { currentUser?.uid?.let { CategoryBudgetManager(repository, it, currency, monthlyBudget) } }
                     }
@@ -263,7 +264,7 @@ fun SettingsScreen(
                             if (currentUser == null) {
                                 onShowMessage(context.getString(R.string.recurring_offline))
                             } else {
-                                showRecurringSheet = true
+                                recurringSheetOwner = currentUser?.uid
                             }
                         },
                         onExportCsv = ::exportCsv,
@@ -398,8 +399,8 @@ fun SettingsScreen(
     }
 
     RecurringManagerSheet(
-        isOpen = showRecurringSheet,
-        onDismissRequest = { showRecurringSheet = false },
+        isOpen = recurringSheetOwner != null && recurringSheetOwner == currentUser?.uid,
+        onDismissRequest = { recurringSheetOwner = null },
         vm = recurringViewModel,
         categories = recurringCategories,
         owner = currentUser?.uid,
@@ -464,11 +465,11 @@ fun SettingsScreen(
         )
     }
 
-    if (showBudgetDialog) {
+    if (budgetDialogOwner != null && budgetDialogOwner == currentUser?.uid) {
         MonthlyBudgetSheet(
             currencyCode = currency,
             currentBudget = monthlyBudget,
-            onDismiss = { showBudgetDialog = false },
+            onDismiss = { budgetDialogOwner = null },
             onSave = { amount ->
                 scope.launch {
                     preferenceManager.updateMonthlyBudget(amount)
@@ -479,7 +480,7 @@ fun SettingsScreen(
                         ),
                     )
                 }
-                showBudgetDialog = false
+                budgetDialogOwner = null
             },
         )
     }
@@ -533,7 +534,7 @@ fun SettingsScreen(
             confirmLabel = stringResource(R.string.settings_sign_out),
             onConfirm = {
                 showSignOutConfirm = false
-                authViewModel.signOut(onFailure = onShowMessage)
+                authViewModel.signOut { message -> message?.let(onShowMessage) }
             },
             title = {
                 Text(
@@ -589,7 +590,7 @@ fun SettingsScreen(
                                     AccountDeletionToast.NEEDS_REAUTH ->
                                         R.string.settings_delete_account_needs_reauth
                                     AccountDeletionToast.LOCAL_DATA_REMAINS ->
-                                        R.string.settings_local_cleanup_failed
+                                        R.string.settings_cloud_deleted_local_data_retained
                                     else -> R.string.settings_delete_account_failed
                                 }
                                 onShowMessage(context.getString(msg))
@@ -1115,14 +1116,14 @@ fun MonthlyBudgetSheet(
     // "%.2f".format(...) used the device locale, so on German devices the comma-formatted
     // prefill failed the digit/dot input filter and toDoubleOrNull(), silently clearing
     // the budget when Save was tapped without edits.
-    var amountText by remember {
+    var amountText by rememberSaveable {
         mutableStateOf(currentBudget?.let { CurrencyUtils.formatAmountForInput(it) } ?: "")
     }
 
     // Save only commits a valid positive amount; invalid or empty text can't silently
-    // wipe the budget (use Clear for that). Parse mirrors the currency's separators.
+    // wipe the budget (use Clear for that). Parse follows the app language.
     val parsedBudget = CurrencyUtils.parseAmount(amountText)
-    val canSave = parsedBudget != null && parsedBudget > 0.0
+    val canSave = parsedBudget != null && parsedBudget > 0.0 && parsedBudget < 1e9
     val sheetState = rememberFullSheetState()
     val focusManager = LocalFocusManager.current
 
@@ -1152,14 +1153,8 @@ fun MonthlyBudgetSheet(
             
             OutlinedTextField(
                 value = amountText,
-                onValueChange = { input ->
-                    // Digits plus at most one decimal separator — blocks "9,9,9" that
-                    // would parse to null and clear the budget.
-                    val separators = input.count { it == '.' || it == ',' }
-                    if (input.all { c -> c.isDigit() || c == '.' || c == ',' } && separators <= 1) {
-                        amountText = input
-                    }
-                },
+                onValueChange = { amountText = it },
+                isError = amountText.isNotBlank() && !canSave,
                 label = { Text(stringResource(R.string.settings_budget_amount_label, currencyCode)) },
                 modifier = Modifier.fillMaxWidth(),
                 keyboardOptions = KeyboardOptions(

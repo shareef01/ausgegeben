@@ -4,6 +4,7 @@ import {
   createVerifiedUser,
   firestoreIndexedDbExists,
   readLocalStorage,
+  reloadPage,
   resetAuthEmulator,
   resetFirestoreEmulator,
   signIn,
@@ -29,7 +30,31 @@ async function signOut(page: import('@playwright/test').Page) {
   await page.locator('#auth-email').waitFor({ state: 'attached', timeout: 15_000 });
 }
 
+async function enableTrustedDevice(page: import('@playwright/test').Page) {
+  await Promise.all([
+    page.waitForEvent('framenavigated', (frame) => frame === page.mainFrame()),
+    page.getByRole('checkbox', { name: en.settingsTrustedDevice }).click(),
+  ]);
+  await expect(page.locator('#app-main')).toBeVisible({ timeout: 15_000 });
+}
+
 test.describe('session-only auth persistence', () => {
+  test('signing out of a memory-only session does not report retained Firestore storage', async ({ page }) => {
+    const email = `memory-only-${test.info().workerIndex}@example.com`;
+    await createVerifiedUser(email, PASSWORD);
+    await signIn(page, email, PASSWORD, /* rememberMe */ true);
+    expect(await firestoreIndexedDbExists(page)).toBe(false);
+
+    await openSettings(page);
+    await signOut(page);
+    await expect(page.locator('#auth-email')).toBeVisible();
+    await expect.poll(() => page.evaluate(() =>
+      Object.keys(localStorage).filter((key) => key.startsWith('ausgegeben-local-cleanup-pending')).length,
+    )).toBe(0);
+    expect(await readLocalStorage(page, 'ausgegeben-firestore-storage-retained')).toBeNull();
+    await expect(page.getByText(en.settingsFirestoreStorageRetained)).toHaveCount(0);
+  });
+
   test('a plain reload keeps a session-only sign-in, but a fresh browser context does not', async ({ page, context }) => {
     const email = `session-${test.info().workerIndex}@example.com`;
     await createVerifiedUser(email, PASSWORD);
@@ -73,45 +98,38 @@ test.describe('AUTH-1: trusted-device persistence does not leak across accounts'
     // 1-2: User A signs in and enables persistent storage.
     await signIn(page, userA, PASSWORD);
     await openSettings(page);
-    await page.getByRole('checkbox', { name: en.settingsTrustedDevice }).click();
-    // The app reloads itself after this toggle to re-initialize Firestore with the new cache.
-    await page.locator('#app-main').waitFor({ state: 'attached', timeout: 15_000 });
+    await enableTrustedDevice(page);
 
     // 3: IndexedDB now holds a persistent Firestore cache for User A.
-    expect(await readLocalStorage(page, TRUSTED_DEVICE_KEY)).toBe('true');
+    expect(JSON.parse((await readLocalStorage(page, TRUSTED_DEVICE_KEY))!).owner).toBeTruthy();
     expect(await firestoreIndexedDbExists(page)).toBe(true);
 
     // 4: User A signs out.
     await openSettings(page);
     await signOut(page);
 
-    // 5-6: Financial Firestore cache is cleared, and the trusted-device preference itself
-    // is removed — not just left at "true" for whoever signs in next. The UI's sign-out
-    // confirmation fires clearLocalFirestoreCache() without awaiting it (SettingsView
-    // shows the signed-out screen immediately for a snappy sign-out), so the actual
-    // IndexedDB deletion — which includes a deliberate ~250ms cross-tab-release delay —
-    // can still be finishing a moment after `#auth-email` appears. Poll rather than
-    // assert instantaneously; what AUTH-1 actually requires is that this completes
-    // before anyone signs in again, which the next block verifies.
-    await expect.poll(() => firestoreIndexedDbExists(page), { timeout: 5_000 }).toBe(false);
+    // Disk storage is retained when the SDK cannot prove all queues are empty.
+    expect(await firestoreIndexedDbExists(page)).toBe(true);
+    await expect(page.getByText(en.settingsFirestoreStorageRetained)).toBeVisible();
     expect(await readLocalStorage(page, TRUSTED_DEVICE_KEY)).toBeNull();
 
     // 7: User B signs in without ever touching the toggle.
     await signIn(page, userB, PASSWORD);
 
-    // 8: Firestore is memory-only for User B — the flag did not carry over.
     expect(await readLocalStorage(page, TRUSTED_DEVICE_KEY)).toBeNull();
-    expect(await firestoreIndexedDbExists(page)).toBe(false);
     await openSettings(page);
     await expect(page.getByRole('checkbox', { name: en.settingsTrustedDevice })).not.toBeChecked();
+    expect(await page.evaluate(async () => {
+      const modulePath = '/src/services/firebase.ts';
+      return (await import(modulePath)).isFirestoreCachePersistent();
+    })).toBe(false);
 
-    // 9-10: Close and reopen the browser (a fresh context) — User B's data was never
-    // written to durable storage in the first place, so there is nothing to find.
     const storageState = await context.storageState({ indexedDB: true });
     const freshContext = await context.browser()!.newContext({ storageState });
     const freshPage = await freshContext.newPage();
     await freshPage.goto('/');
-    expect(await firestoreIndexedDbExists(freshPage)).toBe(false);
+    await expect(freshPage.getByText(en.settingsFirestoreStorageRetained)).toBeVisible();
+    expect(await firestoreIndexedDbExists(freshPage)).toBe(true);
     await freshContext.close();
   });
 
@@ -121,10 +139,9 @@ test.describe('AUTH-1: trusted-device persistence does not leak across accounts'
     await signIn(page, userB, PASSWORD);
 
     await openSettings(page);
-    await page.getByRole('checkbox', { name: en.settingsTrustedDevice }).click();
-    await page.locator('#app-main').waitFor({ state: 'attached', timeout: 15_000 });
+    await enableTrustedDevice(page);
 
-    expect(await readLocalStorage(page, TRUSTED_DEVICE_KEY)).toBe('true');
+    expect(JSON.parse((await readLocalStorage(page, TRUSTED_DEVICE_KEY))!).owner).toBeTruthy();
     expect(await firestoreIndexedDbExists(page)).toBe(true);
   });
 });
@@ -200,9 +217,34 @@ test.describe('onboarding persistence', () => {
     await signIn(page, email, PASSWORD);
     await expect(page.locator('#app-main')).toBeVisible({ timeout: 15_000 });
 
-    await page.reload();
+    await reloadPage(page);
     await expect(page.locator('#app-main')).toBeVisible({ timeout: 15_000 });
     await expect(page.getByRole('button', { name: en.onboardingSkip })).toHaveCount(0);
     await expect(page.getByText(en.onboardingPage1Title, { exact: true })).toHaveCount(0);
   });
+});
+
+test('explicit sign-out removes unsubmitted drafts in both tabs', async ({ context, page }) => {
+  const email = 'draft-privacy@example.com';
+  await createVerifiedUser(email, PASSWORD);
+  await signIn(page, email, PASSWORD);
+  const peer = await context.newPage();
+  await signIn(peer, email, PASSWORD);
+
+  const draftCount = (tab: typeof page) => tab.evaluate(() =>
+    Object.keys(sessionStorage).filter(key => key.startsWith('ausgegeben-txn-draft:')).length,
+  );
+  for (const [tab, amount] of [[page, '14.50'], [peer, '17.50']] as const) {
+    await tab.locator('.fab-add:visible').click();
+    await tab.getByRole('dialog', { name: en.addTransaction })
+      .getByRole('textbox', { name: en.addAmountLabel }).fill(amount);
+    await expect.poll(() => draftCount(tab)).toBe(1);
+    await tab.reload();
+    await expect(tab.locator('#app-main')).toBeVisible();
+  }
+
+  await openSettings(page);
+  await signOut(page);
+  await expect(peer.locator('#auth-email')).toBeVisible();
+  await expect.poll(() => Promise.all([draftCount(page), draftCount(peer)])).toEqual([0, 0]);
 });

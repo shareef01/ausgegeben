@@ -7,10 +7,10 @@ import type {
   CategoryMover,
   AllTimeAverages,
 } from '@/models/types';
-import { analyticsDateRangeMillis, dayKey } from '@/utils/periodUtils';
+import { analyticsDateRangeMillis, dayKey, localDayStartMillis } from '@/utils/periodUtils';
 import { getLocale, localeTag } from '@/i18n';
 import { fromMinorUnits, toMinorUnits } from '@/utils/money';
-import { localDateAt, occurrenceDate, occurrenceMillis, type RecurringTemplate } from '@/services/recurrence';
+import { indexAfter, localDateAt, occurrenceDate, occurrenceMillis, type RecurringTemplate } from '@/services/recurrence';
 
 export function isExpense(e: { transactionType: string }): boolean {
   return e.transactionType === 'expense';
@@ -35,8 +35,7 @@ export function hasComparableData(expenses: Expense[]): boolean {
 
 /** Local midnight at the start of tomorrow: rows dated at or after it have not happened yet. */
 export function startOfTomorrowMillis(nowMillis = Date.now()): number {
-  const d = new Date(nowMillis);
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 0, 0, 0, 0).getTime();
+  return localDayStartMillis(nowMillis, 1);
 }
 
 /**
@@ -201,49 +200,46 @@ function dayBucketStart(millis: number): number {
  * that has data. Transfers are excluded from both series.
  */
 export function computeCashFlowTrend(expenses: Expense[], periodKey = 'all_time'): CashFlowPoint[] {
-  const billable = expenses.filter((e) => !isTransfer(e));
-  if (billable.length === 0) return [];
-  const tag = localeTag(getLocale());
-  const range = analyticsDateRangeMillis(periodKey === 'all_time' ? 'all_time' : periodKey);
-
-  let buckets: { start: number; label: string }[];
-  let keyFor: (millis: number) => number;
-
-  if (range === null) {
-    const monthFmt = new Intl.DateTimeFormat(tag, { month: 'short', year: '2-digit' });
-    keyFor = monthBucketStart;
-    buckets = [...new Set(billable.map((e) => monthBucketStart(e.dateMillis)))]
-      .sort((a, b) => a - b)
-      .map((start) => ({ start, label: monthFmt.format(new Date(start)) }));
-  } else {
-    const dayFmt = new Intl.DateTimeFormat(tag, { month: 'short', day: 'numeric' });
-    keyFor = dayBucketStart;
-    buckets = [];
-    const cursor = new Date(range[0]);
-    const end = dayBucketStart(range[1] - 1);
-    while (cursor.getTime() <= end) {
-      buckets.push({ start: cursor.getTime(), label: dayFmt.format(cursor) });
-      cursor.setDate(cursor.getDate() + 1);
-    }
-  }
-
+  const range = analyticsDateRangeMillis(periodKey);
+  const keyFor = range === null ? monthBucketStart : dayBucketStart;
   const byBucket = new Map<number, { income: number; expense: number }>();
-  for (const e of billable) {
+  for (const e of expenses) {
+    if (isTransfer(e)) continue;
     const key = keyFor(e.dateMillis);
-    const entry = byBucket.get(key) ?? { income: 0, expense: 0 };
+    let entry = byBucket.get(key);
+    if (!entry) {
+      entry = { income: 0, expense: 0 };
+      byBucket.set(key, entry);
+    }
     if (isIncome(e)) entry.income += toMinorUnits(e.amount);
     if (isExpense(e)) entry.expense += toMinorUnits(e.amount);
-    byBucket.set(key, entry);
   }
+  if (byBucket.size === 0) return [];
 
-  return buckets.map(({ start, label }) => {
+  const tag = localeTag(getLocale());
+  const formatter = new Intl.DateTimeFormat(tag, range === null
+    ? { month: 'short', year: '2-digit' }
+    : { month: 'short', day: 'numeric' });
+  const point = (start: number): CashFlowPoint => {
     const entry = byBucket.get(start);
     return {
-      label,
+      label: formatter.format(start),
       income: fromMinorUnits(entry?.income ?? 0),
       expense: fromMinorUnits(entry?.expense ?? 0),
     };
-  });
+  };
+  if (range === null) {
+    return [...byBucket.keys()].sort((a, b) => a - b).map(point);
+  }
+
+  const points: CashFlowPoint[] = [];
+  const cursor = new Date(range[0]);
+  const end = dayBucketStart(range[1] - 1);
+  while (cursor.getTime() <= end) {
+    points.push(point(cursor.getTime()));
+    cursor.setDate(cursor.getDate() + 1);
+  }
+  return points;
 }
 
 export function computePeriodComparison(
@@ -303,7 +299,7 @@ export function computePeriodComparison(
  * @param currentExpenses spending that has already happened (in an active month: dated today or earlier)
  * @param scheduledExpenses spending dated after today in an active month. It is added to the
  *   projection once rather than extrapolated, and ignored for past and future months.
- * @param fixedExpenses the part of [currentExpenses] that is a recurring bill (`isFixedCost`).
+ * @param fixedExpenses the part of [currentExpenses] that is a matched recurring bill.
  *   In an active month it is counted once, and only the rest sets the daily average that is
  *   projected over the month: rent paid on the 1st no longer reads as rent every day.
  */
@@ -322,9 +318,10 @@ export function computeSpendingPace(
 
   let daysElapsed: number;
   let dailyAverage: number;
-  let projectedTotal: number;
+  let projectedMinor: number;
 
   const currentExpMinor = toMinorUnits(currentExpenses);
+  if (!Number.isFinite(currentExpenses) || !Number.isSafeInteger(currentExpMinor)) return null;
   // Never more than what was spent: the fixed part is a subset of currentExpenses.
   const fixedMinor = Math.min(Math.max(toMinorUnits(fixedExpenses), 0), Math.max(currentExpMinor, 0));
   let countedFixedMinor = 0;
@@ -333,27 +330,35 @@ export function computeSpendingPace(
     // Past month: entire month elapsed
     daysElapsed = daysInMonth;
     dailyAverage = fromMinorUnits(Math.round(currentExpMinor / daysInMonth));
-    projectedTotal = currentExpenses;
+    projectedMinor = currentExpMinor;
   } else if (nowMillis < start) {
     // Future month
     daysElapsed = 0;
     dailyAverage = 0;
-    projectedTotal = 0;
+    projectedMinor = 0;
   } else {
     // Active current month
     const d = new Date(nowMillis);
     const dayOfMonth = d.getDate();
     daysElapsed = Math.min(Math.max(dayOfMonth, 1), daysInMonth);
-    const dailyAverageMinor = Math.round((currentExpMinor - fixedMinor) / daysElapsed);
-    dailyAverage = fromMinorUnits(dailyAverageMinor);
+    const variableMinor = currentExpMinor - fixedMinor;
+    dailyAverage = fromMinorUnits(Math.round(variableMinor / daysElapsed));
     countedFixedMinor = fixedMinor;
-    projectedTotal = fromMinorUnits(dailyAverageMinor * daysInMonth + fixedMinor + toMinorUnits(scheduledExpenses));
+    // Scale quotient and remainder separately to keep the remainder exact even on a large ledger.
+    const wholeDayMinor = Math.trunc(variableMinor / daysElapsed);
+    const projectedVariableMinor = wholeDayMinor * daysInMonth +
+      Math.round((variableMinor % daysElapsed) * daysInMonth / daysElapsed);
+    const scheduledMinor = toMinorUnits(scheduledExpenses);
+    if (!Number.isFinite(scheduledExpenses) || !Number.isSafeInteger(scheduledMinor)) return null;
+    projectedMinor = projectedVariableMinor + fixedMinor + Math.max(0, scheduledMinor);
   }
 
-  const budget = monthlyBudget && monthlyBudget > 0 ? monthlyBudget : null;
+  const projectedTotal = fromMinorUnits(projectedMinor);
+  if (!Number.isSafeInteger(projectedMinor) || toMinorUnits(projectedTotal) !== projectedMinor) return null;
+  const budget = monthlyBudget !== null && Number.isFinite(monthlyBudget) &&
+    monthlyBudget > 0 && Number.isSafeInteger(toMinorUnits(monthlyBudget)) ? monthlyBudget : null;
   let projectedOverBudget: number | null = null;
   if (budget !== null) {
-    const projectedMinor = toMinorUnits(projectedTotal);
     const budgetMinor = toMinorUnits(budget);
     if (projectedMinor > budgetMinor) {
       projectedOverBudget = fromMinorUnits(projectedMinor - budgetMinor);
@@ -363,6 +368,7 @@ export function computeSpendingPace(
   return {
     daysElapsed,
     daysInMonth,
+    periodComplete: nowMillis >= end,
     dailyAverage,
     projectedTotal,
     budget,
@@ -373,97 +379,80 @@ export function computeSpendingPace(
   };
 }
 
-/**
- * Whether [expense] is a recurring bill for the spending pace: an expense with the same
- * category and amount (to the cent) as an enabled monthly or yearly expense template.
- *
- * Rows a template generates always match it, and so does the same bill logged by hand
- * (rent entered before its template existed). Daily and weekly templates are left out on
- * purpose: they recur within the month, so extrapolating them is already right.
- * Mirrors Android `isFixedCost`.
- */
-export function isFixedCost(expense: Expense, templates: readonly RecurringTemplate[]): boolean {
-  if (!isExpense(expense)) return false;
-  const minor = toMinorUnits(expense.amount);
-  return templates.some(
-    (t) =>
-      t.enabled &&
-      t.transactionType === 'expense' &&
-      (t.frequency === 'monthly' || t.frequency === 'yearly') &&
-      t.categoryId === expense.categoryId &&
-      toMinorUnits(t.amount) === minor,
-  );
-}
-
-/** Upper bound per template: a monthly or yearly bill is due at most a few times in a month. */
 const MAX_PENDING_PER_TEMPLATE = 31;
 
 /**
- * Recurring bills due from `nowMillis` to the end of the month that have not been recorded
- * yet, for the spending pace. Only enabled monthly and yearly expense templates count (the
- * same ones `isFixedCost` counts once); daily and weekly ones are already in the daily
- * average. "Today" and the dates are each template's local days. An occurrence belongs to
- * the month its generated row will land in: the row is stamped at the start of its day in
- * the template's zone (`occurrenceMillis`), so that instant is compared with the range.
- *
- * Bills are matched to the month's rows by category and amount, the way `isFixedCost`
- * matches them, and by count rather than by date: a bill paid by hand a few days before or
- * after its due date still covers it. For each category and amount, the month's
- * occurrences are those already generated (before the template's cursor, `nextIndex`),
- * those overdue (the next sync generates them) and those still due. Rows cover the
- * generated and overdue ones first; any rows left over cover bills still due, and only
- * the rest are added. `expenses` must be the month's rows.
- * Returns the total in currency units. Mirrors Android `pendingRecurringBills`.
+ * Match active-month monthly and yearly obligations to rows by category and cents.
+ * A matching row can stand in for an early manual payment. The occurrence count
+ * caps how many actual rows are treated as fixed, and processed occurrences
+ * have first claim on rows. The remaining rows may cover overdue and then future obligations.
  */
-export function pendingRecurringBills(
+export function recurringMonthSpending(
   templates: readonly RecurringTemplate[],
   expenses: readonly Expense[],
   nowMillis: number,
   rangeStartMillis: number,
   rangeEndMillis: number,
-): number {
-  type Bills = { amountMinor: number; recordedOrOverdue: number; due: number };
+): { fixedMinor: number; pendingMinor: number; overdueMinor: number; inferredPayment: boolean } {
+  type Bills = { amountMinor: number; processed: number; overdue: number; due: number };
   const byKey = new Map<string, Bills>();
   const keyOf = (categoryId: string, amountMinor: number) => JSON.stringify([categoryId, amountMinor]);
   for (const t of templates) {
     if (!t.enabled || t.transactionType !== 'expense' || !Number.isInteger(t.nextIndex)) continue;
     if (t.frequency !== 'monthly' && t.frequency !== 'yearly') continue;
     const today = localDateAt(nowMillis, t.timeZone);
-    const inRange = (date: string) => {
-      const millis = occurrenceMillis(date, t.timeZone);
-      return millis >= rangeStartMillis && millis < rangeEndMillis;
-    };
     const amountMinor = toMinorUnits(t.amount);
     const key = keyOf(t.categoryId, amountMinor);
-    const bills = byKey.get(key) ?? { amountMinor, recordedOrOverdue: 0, due: 0 };
-    // Generated this month: walk back from the cursor until the month starts.
+    const bills = byKey.get(key) ?? { amountMinor, processed: 0, overdue: 0, due: 0 };
+    // The cursor covers materialized, skipped and subsequently deleted occurrences.
     for (let index = t.nextIndex - 1, n = 0; index >= 0 && n < MAX_PENDING_PER_TEMPLATE; index--, n++) {
       const date = occurrenceDate(t, index);
-      if (date === null || occurrenceMillis(date, t.timeZone) < rangeStartMillis) break;
-      if (inRange(date)) bills.recordedOrOverdue++;
+      if (date === null) break;
+      const millis = occurrenceMillis(date, t.timeZone);
+      if (millis < rangeStartMillis) break;
+      if (millis < rangeEndMillis) bills.processed++;
     }
-    // Not generated yet: overdue ones the next sync records, then the ones still due.
-    for (let index = t.nextIndex, n = 0; n < MAX_PENDING_PER_TEMPLATE; index++, n++) {
+    // Jump near the selected month even if the cursor is years behind. The margin also
+    // covers local dates shifted forward by a zone transition at midnight.
+    const seekDay = localDateAt(rangeStartMillis - 2 * 86_400_000, t.timeZone);
+    const first = Math.max(t.nextIndex, indexAfter(t, seekDay));
+    for (let index = first, n = 0; n < MAX_PENDING_PER_TEMPLATE; index++, n++) {
       const date = occurrenceDate(t, index);
-      if (date === null || occurrenceMillis(date, t.timeZone) >= rangeEndMillis) break;
-      if (!inRange(date)) continue;
-      if (date < today) bills.recordedOrOverdue++;
+      if (date === null) break;
+      const millis = occurrenceMillis(date, t.timeZone);
+      if (millis >= rangeEndMillis) break;
+      if (millis < rangeStartMillis) continue;
+      if (date < today) bills.overdue++;
       else bills.due++;
     }
     byKey.set(key, bills);
   }
-  const rows = new Map<string, number>();
+  const cutoff = startOfTomorrowMillis(nowMillis);
+  const rows = new Map<string, { all: number; actual: number }>();
   for (const e of expenses) {
-    if (!isExpense(e)) continue;
+    if (!isExpense(e) || e.deleted || e.dateMillis < rangeStartMillis || e.dateMillis >= rangeEndMillis) continue;
     const key = keyOf(e.categoryId, toMinorUnits(e.amount));
-    if (byKey.has(key)) rows.set(key, (rows.get(key) ?? 0) + 1);
+    if (!byKey.has(key)) continue;
+    const counts = rows.get(key) ?? { all: 0, actual: 0 };
+    counts.all++;
+    if (e.dateMillis < cutoff) counts.actual++;
+    rows.set(key, counts);
   }
-  let totalMinor = 0;
+  let fixedMinor = 0;
+  let pendingMinor = 0;
+  let overdueMinor = 0;
+  let inferredPayment = false;
   for (const [key, bills] of byKey) {
-    const paidEarly = Math.min(bills.due, Math.max(0, (rows.get(key) ?? 0) - bills.recordedOrOverdue));
-    totalMinor += (bills.due - paidEarly) * bills.amountMinor;
+    const counts = rows.get(key);
+    const outstanding = bills.overdue + bills.due;
+    const matched = Math.min(outstanding, Math.max(0, (counts?.all ?? 0) - bills.processed));
+    const fixedCount = Math.min(counts?.actual ?? 0, bills.processed + outstanding);
+    fixedMinor += fixedCount * bills.amountMinor;
+    pendingMinor += (outstanding - matched) * bills.amountMinor;
+    overdueMinor += Math.max(0, bills.overdue - matched) * bills.amountMinor;
+    inferredPayment ||= matched > 0;
   }
-  return fromMinorUnits(totalMinor);
+  return { fixedMinor, pendingMinor, overdueMinor, inferredPayment };
 }
 
 export function computeCategoryMovers(
@@ -518,9 +507,8 @@ export function computeCategoryMovers(
  * While [rangeMillis] contains [nowMillis] (the month is in progress), rows dated after
  * today are scheduled rather than spent: the comparison and movers use only rows up to
  * today (`priorExpenses` is already cut to the same days), and the pace card extrapolates
- * those and then adds the scheduled spending once. Recurring bills among them ([templates],
- * see `isFixedCost`) are counted once too instead of being extrapolated, and so are monthly
- * and yearly bills still due this month that have no row yet (`pendingRecurringBills`). Movers are empty without prior data,
+ * those and then adds the scheduled spending once. Matching monthly and yearly bills are
+ * counted once, including commitments still due without a transaction. Movers are empty without prior data,
  * where every category would otherwise read "€0.00 → X" under "first recorded month".
  */
 export function computePeriodInsights(
@@ -539,7 +527,18 @@ export function computePeriodInsights(
   const current = computeTotals(toDate);
   const prior = computeTotals(priorExpenses);
   const hasPriorData = hasComparableData(priorExpenses);
+  const recurring = inProgress && templates.length > 0
+    ? recurringMonthSpending(templates, expenses, nowMillis, rangeMillis[0], rangeMillis[1])
+    : { fixedMinor: 0, pendingMinor: 0, overdueMinor: 0, inferredPayment: false };
 
+  const pace = computeSpendingPace(
+    current.totalExpenses,
+    rangeMillis,
+    nowMillis,
+    monthlyBudget,
+    fromMinorUnits(toMinorUnits(computeTotals(scheduled).totalExpenses) + recurring.pendingMinor),
+    fromMinorUnits(recurring.fixedMinor),
+  );
   return {
     comparison: computePeriodComparison(
       current.totalExpenses,
@@ -548,18 +547,12 @@ export function computePeriodInsights(
       prior.totalIncome,
       hasPriorData,
     ),
-    pace: computeSpendingPace(
-      current.totalExpenses,
-      rangeMillis,
-      nowMillis,
-      monthlyBudget,
-      // Bills dated after today count once: rows logged ahead and bills not recorded yet.
-      fromMinorUnits(
-        toMinorUnits(computeTotals(scheduled).totalExpenses) +
-          (inProgress ? toMinorUnits(pendingRecurringBills(templates, expenses, nowMillis, rangeMillis[0], rangeMillis[1])) : 0),
-      ),
-      computeTotals(toDate.filter((e) => isFixedCost(e, templates))).totalExpenses,
-    ),
+    pace: pace && {
+      ...pace,
+      pendingRecurring: fromMinorUnits(recurring.pendingMinor),
+      overdueRecurring: fromMinorUnits(recurring.overdueMinor),
+      inferredRecurringPayment: recurring.inferredPayment,
+    },
     categoryMovers: hasPriorData
       ? computeCategoryMovers(
           groupByCategory(toDate, 'expense'),

@@ -99,6 +99,8 @@
     <string name="settings_export_backup">Als JSON-Backup exportieren</string>
     <string name="settings_export_backup_subtitle">Vollständige Kontodaten zur Sicherung. Die Datei ist unverschlüsselt – speichere und teile sie nur an vertrauenswürdigen Orten</string>
     <string name="settings_export_backup_ok">backup bereit zum teilen</string>
+    <string name="settings_export_backup_oversize_title">Vollständige Sicherung überschreitet das Wiederherstellungslimit von 10 MiB</string>
+    <string name="settings_export_backup_oversize">Vollständige Sicherung bereit. Die automatische Wiederherstellung ist bis 10 MiB möglich. Behalte die Datei und bitte den Support um Hilfe.</string>
     <string name="settings_restore_backup">Als JSON-Backup wiederherstellen</string>
     <string name="settings_restore_backup_subtitle">Daten aus einer versionierten JSON-Sicherung importieren</string>
     <string name="settings_restore_backup_title">Sicherung wiederherstellen</string>
@@ -121,12 +123,14 @@
         <item quantity="other">%1$d kategorien</item>
     </plurals>
     <string name="settings_restore_invalid">ungültige sicherungsdatei</string>
-    <string name="settings_restore_file_too_large">sicherungsdatei überschreitet das größenlimit (max. 10 mb)</string>
+    <string name="settings_restore_file_too_large">Die automatische Wiederherstellung ist bis 10 MiB möglich. Behalte die Datei und bitte den Support um Hilfe.</string>
     <string name="settings_restore_conflict">kategoriekonflikt: transaktionstyp stimmt nicht überein</string>
     <string name="settings_restore_auth_changed">authentifizierungssitzung geändert. wiederherstellung abgebrochen.</string>
     <string name="settings_restore_failed">wiederherstellung nicht abgeschlossen. es wurde nichts entfernt, ein erneuter versuch ist sicher.</string>
     <string name="settings_replace_incomplete">Das Ersetzen wurde nicht abgeschlossen. In den Einstellungen findest du die Wiederherstellungsoptionen.</string>
     <string name="settings_snapshot_too_large">Die Sicherungskopie ist zu groß. Das Ersetzen wurde vor jeder Änderung deiner Einträge gestoppt.</string>
+    <string name="settings_snapshot_unsupported">Die vorhandenen Daten konnten nicht sicher kopiert werden. Bitte wende dich vor einem erneuten Versuch an den Support.</string>
+    <string name="settings_snapshot_incomplete">Die Sicherungskopie ist unvollständig. Bitte lass den Wiederherstellungsvorgang vom Support prüfen, bevor du fortfährst.</string>
     <string name="settings_firestore_at_capacity">Der Cloud-Speicher hat vorübergehend seine Kapazitätsgrenze erreicht. Warte und versuche es erneut.</string>
     <string name="settings_restore_category_busy">eine kategorie aus dieser sicherung wird gerade gelöscht oder geändert. bitte gleich noch einmal versuchen.</string>
     <string name="settings_replace_backup">aktuelle daten durch backup ersetzen</string>
@@ -148,6 +152,7 @@
     <string name="settings_replace_rollback_failed">wiederherstellung der vorherigen daten fehlgeschlagen: %1$s</string>
     <string name="settings_replace_foreign_platform">Eine Ersetzung wurde auf %1$s gestartet. Bitte setze die Ersetzung auf diesem Gerät fort oder führe dort das Rollback durch.</string>
     <string name="data_truncated_notice">Diese Summen und Diagramme berücksichtigen bis zu 5.000 der neuesten Buchungen. Ältere Buchungen findest du unter „Erfassen“ im Zeitraum „Gesamt“.</string>
+    <string name="insights_history_provisional">Gespeicherte oder noch nicht synchronisierte Buchungen können zu unvollständigen Summen führen. Stelle die Verbindung wieder her, um die Ergebnisse zu bestätigen.</string>
     <string name="settings_support">support kontaktieren</string>
     <string name="settings_no_email_app">keine e-mail-app gefunden</string>
     <string name="settings_choose_theme">design wählen</string>
@@ -181,7 +186,10 @@
     <string name="settings_deletion_finish">löschung abschließen</string>
     <string name="settings_delete_account_password">gib zum bestätigen dein passwort ein</string>
     <string name="settings_delete_account_too_many_attempts">zu viele versuche. versuche es später erneut.</string>
-    <string name="settings_local_cleanup_failed">Abgemeldet, aber lokale Finanzdaten konnten nicht gelöscht werden. Lösche die App-Daten in den Android-Einstellungen.</string>
+    <string name="settings_cloud_deleted_local_data_retained">Konto gelöscht. Firestore-Daten wurden zum Schutz anderer offener Änderungen behalten.</string>
+    <string name="settings_sign_out_failed">Abmelden fehlgeschlagen. Du bist weiterhin angemeldet. Versuche es erneut.</string>
+    <string name="settings_sign_out_cleanup_incomplete">Abgemeldet. Einige lokale Kontodaten konnten nicht gelöscht werden.</string>
+    <string name="settings_local_cleanup_failed">Abgemeldet. Firestore-Daten wurden behalten, um offene Änderungen zu schützen.</string>
     <string name="settings_sync_now">jetzt synchronisieren</string>
     <string name="settings_last_synced">zuletzt synchronisiert %1$s</string>
     <string name="settings_sync_failed">cloud-sync fehlgeschlagen</string>
@@ -372,6 +380,8 @@
     <string name="insights_daily_average">Tagesdurchschnitt</string>
     <string name="insights_projected_total">Prognose Monatsende</string>
     <string name="insights_pace_fixed_note">Inkl. %1$s wiederkehrende Rechnungen, einmal gezählt</string>
+    <string name="insights_pace_overdue_note">Inkl. %1$s geschätzte überfällige Rechnungen</string>
+    <string name="insights_pace_match_note">Passende Buchungen können bereits einige Rechnungen abdecken</string>
     <string name="insights_days_elapsed">Tag %1$d von %2$d</string>
     <string name="insights_projected_over_budget">Voraussichtlich %1$s über Budget</string>
     <string name="insights_on_track_budget">Im Budgetplan</string>
@@ -441,11 +451,12 @@
     <string name="record_sort_lowest">Niedrigster Betrag</string>
     <string name="record_totals_filtered">tagessummen folgen den aktiven filtern</string>
     <string name="record_cache_incomplete">Cache-Ergebnisse sind möglicherweise unvollständig. Verbinde dich, um den gesamten gewählten Verlauf zu durchsuchen.</string>
-    <string name="category_budget_title">Kategoriebudgets</string>
+    <string name="record_history_unverified">Gesamt zeigt eine Vorschau des Verlaufs. Buchungen oder Änderungen können fehlen.</string>
+    <string name="category_budget_title">Budgets je Kategorie</string>
     <string name="category_budget_repeat">Limits gelten jeden Kalendermonat. Währungsänderungen rechnen Beträge nicht um.</string>
     <string name="category_budget_limit">Monatliches Limit</string>
     <string name="category_budget_threshold">Warnschwelle (%)</string>
-    <string name="category_budget_empty">Keine Kategoriebudgets eingerichtet</string>
+    <string name="category_budget_empty">Noch keine Budgets eingerichtet</string>
     <string name="category_budget_setup">Einrichten</string>
     <string name="category_budget_remove">Budget entfernen</string>
     <string name="category_budget_remove_confirm">Monatslimit für %1$s entfernen? Die Buchungen bleiben erhalten.</string>

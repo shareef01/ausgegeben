@@ -1,3 +1,4 @@
+import { AllTimeHistoryStatus } from '@/components/AllTimeHistoryStatus';
 import { useMemo, useState, useRef, useLayoutEffect, memo, useCallback, type CSSProperties } from 'react';
 import { EmptyState, LoadingListSkeleton, PageTitle, CategoryIconTile, maskAmount } from '@/components/ui';
 import { IconSearch, IconClose, IconArrowUp, IconArrowDown, IconTransfer, IconRecord, IconCheck } from '@/components/Icons';
@@ -15,7 +16,7 @@ import { groupRecordRows } from '@/utils/recordGrouping';
 import type { Expense, Category, TransactionTypeFilter, TransactionSortOrder } from '@/models/types';
 import { formatAmount, colorIntToHex } from '@/utils/currency';
 import { topExpenseCategoryShare } from '@/utils/analytics';
-import { toDateInputValue } from '@/utils/periodUtils';
+import { localDayStartMillis, toDateInputValue } from '@/utils/periodUtils';
 import { upcomingRecurringExpenses } from '@/utils/upcomingRecurring';
 import { formatDueDate } from '@/components/recurringDraft';
 import { useHaptics } from '@/hooks/useHaptics';
@@ -23,6 +24,7 @@ import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useFitsViewport } from '@/hooks/useFitsViewport';
 
 interface RecordViewProps {
+  active?: boolean;
   onEdit: (id: string) => void;
   onAdd?: () => void;
 }
@@ -31,7 +33,7 @@ interface RecordViewProps {
 const CATEGORY_CHIPS_COLLAPSED = 8;
 const RECORD_ROWS_PER_BATCH = 60;
 
-export function RecordView({ onEdit, onAdd }: RecordViewProps) {
+export function RecordView({ onEdit, onAdd, active = true }: RecordViewProps) {
   const { t } = useTranslation();
   const currency = usePreferencesStore((s) => s.currency);
   const locale = usePreferencesStore((s) => s.locale);
@@ -53,7 +55,8 @@ export function RecordView({ onEdit, onAdd }: RecordViewProps) {
     requestDelete,
     duplicateExpense,
     reload,
-  } = useRecordViewModel();
+    historyStatus,
+  } = useRecordViewModel(active);
   const haptics = useHaptics();
   const periodOptions = useMemo(() => recordPeriodOptions(locale, t), [locale, t]);
   const selectedPeriod = useMemo(
@@ -139,7 +142,7 @@ export function RecordView({ onEdit, onAdd }: RecordViewProps) {
   // Scheduled recurring bills due in the next 30 days (clearly distinguished from actuals).
   const upcomingScheduledBills = useMemo(() => {
     const todayIso = toDateInputValue(today);
-    const horizonIso = toDateInputValue(today + 30 * 86_400_000);
+    const horizonIso = toDateInputValue(localDayStartMillis(today, 30));
     const due = upcomingRecurringExpenses(recurringRows, todayIso, horizonIso);
     return { ...due, items: due.items.slice(0, 3) };
   }, [recurringRows, today]);
@@ -546,7 +549,8 @@ export function RecordView({ onEdit, onAdd }: RecordViewProps) {
                   </button>
                 </div>
               ) : null}
-              {uiState.dataTruncated ? (
+              <AllTimeHistoryStatus status={historyStatus} refresh={() => void reload()} />
+              {uiState.dataTruncated && (!historyStatus || historyStatus.error) ? (
                 <p className="data-truncated-notice" role="status">
                   {t('recordCacheIncomplete')}
                 </p>
@@ -557,10 +561,10 @@ export function RecordView({ onEdit, onAdd }: RecordViewProps) {
               {filtersActive && uiState.expenses.length > 0 ? (
                 <p className="record-totals-note">{t('recordTotalsFiltered')}</p>
               ) : null}
-              {uiState.expenses.length === 0 ? (
+              {uiState.expenses.length === 0 ? !uiState.dataTruncated && (
             filtersActive ? (
               <EmptyState
-                title={uiState.dataTruncated ? t('recordCacheIncomplete') : t('recordNoMatchesTitle')}
+                title={t('recordNoMatchesTitle')}
                 subtitle={t('recordNoMatchesSubtitle')}
                 action={
                   <button type="button" className="btn btn-secondary" onClick={clearFilters}>
@@ -570,7 +574,7 @@ export function RecordView({ onEdit, onAdd }: RecordViewProps) {
               />
             ) : (
               <EmptyState
-                title={uiState.dataTruncated ? t('recordCacheIncomplete') : t('recordEmptyTitle')}
+                title={t('recordEmptyTitle')}
                 subtitle={t('recordEmptySubtitle')}
                 hint={t('recordEmptyHint')}
                 action={

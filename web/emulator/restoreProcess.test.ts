@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import { collection, getDocs } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, setDoc } from 'firebase/firestore';
 import { createBackup } from '@/services/backupFormat';
-import { executeReplace, getRestoreOperation, resumeReplace } from '@/services/backupReplace';
+import { executeReplace, getRestoreOperation, resumeReplace, rollbackReplace } from '@/services/backupReplace';
 import { enforcedFirestore, resetEnforcedHarness, rulesEnv, startEnforcedHarness, stopEnforcedHarness, TEST_UID } from './enforcedHarness';
 import { restoreQuotaWindow } from './restoreQuotaWindow';
 
@@ -12,6 +12,8 @@ vi.mock('@/services/firebase', async importOriginal => {
 });
 
 const phase = process.env.RESTORE_PROCESS_PHASE;
+const omitted = { id: 'omitted', amount: 7.25, dateMillis: 1_700_000_000_000, categoryId: 'food',
+  note: 'Synthetic historical entry', transactionType: 'expense' };
 const backup = createBackup({
   appVersion: 'fixture',
   preferences: { currency: 'EUR', monthlyBudget: null },
@@ -25,6 +27,26 @@ backup.exportedAt = '2026-12-12T10:00:00.000Z';
 
 beforeAll(async () => { if (phase) await startEnforcedHarness(); });
 afterAll(async () => { if (phase) await stopEnforcedHarness(); });
+
+it.runIf(phase === 'rollback-seed')('leaves an incomplete historical snapshot on the server for another process', async () => {
+  await resetEnforcedHarness();
+  await setDoc(doc(enforcedFirestore(), 'users', TEST_UID, 'categories', 'food'), {
+    ...backup.categories[0], updatedAt: 1000,
+  });
+  await expect(executeReplace(backup, TEST_UID, { failAfterSnapshot: true }))
+    .rejects.toThrow('FAULT_INJECTED_AFTER_SNAPSHOT');
+  await rulesEnv().withSecurityRulesDisabled(async context => {
+    await context.firestore().doc(`users/${TEST_UID}/expenses/${omitted.id}`).set(omitted);
+  });
+});
+
+it.runIf(phase === 'rollback-check')('refuses direct rollback in a fresh process and leaves the original intact', async () => {
+  const operation = (await getRestoreOperation(TEST_UID))!;
+  expect(operation.error).toBe('FAULT_INJECTED_AFTER_SNAPSHOT');
+  await expect(rollbackReplace(operation, TEST_UID)).rejects.toThrow('SNAPSHOT_SOURCE_COUNT_MISMATCH');
+  expect((await getDoc(doc(enforcedFirestore(), 'users', TEST_UID, 'expenses', omitted.id))).data()).toEqual(omitted);
+  expect(await getRestoreOperation(TEST_UID)).toEqual(operation);
+});
 
 it.runIf(phase === 'interrupt')('exits the process immediately after a real fenced expense commit', async () => {
   await resetEnforcedHarness();

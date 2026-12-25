@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   LOCAL_CLEANUP_PENDING_KEY,
+  LOCAL_CLEANUP_PENDING_PREFIX,
   hasPendingLocalCleanup,
   resetLocalCleanupForTests,
   retryPendingLocalCleanup,
@@ -9,9 +10,12 @@ import {
   type LocalCleanupResult,
   type LocalCleanupStepId,
 } from './localCleanup';
+import * as history from './allTimeHistoryStore';
+import { PERSISTENT_STORAGE_KEY } from './firebase';
 import { useAuthStore } from './authStore';
 
 const DELETE_STEPS: LocalCleanupStepId[] = [
+  'transaction-draft',
   'firestore-cache',
   'all-time-history',
   'submission-journal',
@@ -21,9 +25,9 @@ const DELETE_STEPS: LocalCleanupStepId[] = [
   'storage-preference',
 ];
 const SIGN_OUT_STEPS: LocalCleanupStepId[] = [
+  'transaction-draft',
   'firestore-cache',
   'all-time-history',
-  'submission-journal',
   'auth-storage',
   'auth-persistence',
   'storage-preference',
@@ -39,6 +43,10 @@ function makeDeps(overrides: Partial<LocalCleanupDeps> = {}): Harness {
   const calls: string[] = [];
   const marker: Harness['marker'] = { current: null };
   const deps: LocalCleanupDeps = {
+    clearTransactionDraft: vi.fn((uid: string) => {
+      calls.push(`draft:${uid}`);
+      return true;
+    }),
     clearAllTimeHistory: vi.fn(async (uid: string) => {
       calls.push(`history:${uid}`);
       return true;
@@ -94,10 +102,11 @@ describe('account local cleanup', () => {
 
   // The cache-clear message names the account, so a different account's memory-only tab
   // keeps its Firestore instance and the writes still queued in it.
-  it('clears the Firestore cache on behalf of the account being cleaned up', async () => {
+  it('assesses origin-wide storage and retains the signed-out account journal', async () => {
     const { deps } = makeDeps();
     await runLocalCleanup({ uid: 'alice', mode: 'sign-out' }, deps);
-    expect(deps.clearFirestoreCache).toHaveBeenCalledWith('alice');
+    expect(deps.clearFirestoreCache).toHaveBeenCalledWith();
+    expect(deps.clearSubmissionJournal).not.toHaveBeenCalled();
   });
 
   it('runs every delete-account step and reports a clean wipe', async () => {
@@ -107,6 +116,7 @@ describe('account local cleanup', () => {
     expect(result).toMatchObject({ complete: true, retryable: false, pendingRecorded: true });
     expect(result.steps.map((step) => step.id)).toEqual(DELETE_STEPS);
     expect(calls).toEqual([
+      'draft:alice',
       'cache',
       'history:alice',
       'journal:alice',
@@ -138,6 +148,7 @@ describe('account local cleanup', () => {
     expect(failedIds(result)).toEqual(['submission-journal']);
     // Every later step still ran.
     expect(calls).toEqual([
+      'draft:alice',
       'cache',
       'history:alice',
       'onboarding:alice',
@@ -207,12 +218,27 @@ describe('account local cleanup', () => {
     expect(partial.complete).toBe(false);
     expect(first.marker.current).not.toBeNull();
 
-    const second = makeDeps({ readPending: vi.fn(() => first.marker.current) });
+    const second = makeDeps();
     second.marker.current = first.marker.current;
     const retried = await runLocalCleanup({ uid: 'alice', mode: 'delete-account' }, second.deps);
 
     expect(retried.complete).toBe(true);
     expect(second.marker.current).toBeNull();
+  });
+
+  it('preserves a replacement cleanup marker when the earlier job finishes', async () => {
+    let finish!: () => void;
+    const { deps, marker } = makeDeps({
+      clearFirestoreCache: () => new Promise(resolve => { finish = resolve; }),
+    });
+    const first = runLocalCleanup({ uid: 'alice', mode: 'sign-out' }, deps);
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    const replacement = { uid: 'bob', mode: 'delete-account', requestedAt: deps.now() } as const;
+    marker.current = replacement;
+    await Promise.resolve(finish());
+    await first;
+
+    expect(marker.current).toEqual(replacement);
   });
 
   it('bounds a blocked cache wipe so the remaining steps still run', async () => {
@@ -235,6 +261,8 @@ describe('pending cleanup retry on launch', () => {
   beforeEach(() => {
     values.clear();
     vi.stubGlobal('localStorage', {
+      get length() { return values.size; },
+      key: (index: number) => Array.from(values.keys())[index] ?? null,
       getItem: (key: string) => values.get(key) ?? null,
       setItem: (key: string, value: string) => values.set(key, value),
       removeItem: (key: string) => values.delete(key),
@@ -259,6 +287,24 @@ describe('pending cleanup retry on launch', () => {
 
     expect(result?.complete).toBe(true);
     expect(hasPendingLocalCleanup()).toBe(false);
+  });
+
+  it('preserves a newer trusted grant and its history during an interrupted cleanup retry', async () => {
+    const key = LOCAL_CLEANUP_PENDING_PREFIX + 'sign-out:alice';
+    const currentGrant = JSON.stringify({ owner: 'alice', id: 'later-grant' });
+    values.set(PERSISTENT_STORAGE_KEY, currentGrant);
+    values.set(key, JSON.stringify({
+      uid: 'alice', mode: 'sign-out', requestedAt: 1, storageGrantId: 'earlier-grant',
+    }));
+    const clearHistory = vi.spyOn(history, 'clearAllTimeHistory');
+    try {
+      expect((await retryPendingLocalCleanup())?.complete).toBe(true);
+      expect(clearHistory).not.toHaveBeenCalled();
+      expect(values.get(PERSISTENT_STORAGE_KEY)).toBe(currentGrant);
+      expect(values.has(key)).toBe(false);
+    } finally {
+      clearHistory.mockRestore();
+    }
   });
 
   it('does not clear the shared cache while another account is active', async () => {

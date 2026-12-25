@@ -39,6 +39,8 @@ private fun mapReplaceErrorMessage(context: Context, error: Throwable?): String 
     return when {
         isFirestoreAtCapacity(error) -> context.getString(R.string.settings_firestore_at_capacity)
         msg == "SNAPSHOT_TOO_LARGE" -> context.getString(R.string.settings_snapshot_too_large)
+        msg.startsWith("SNAPSHOT_UNSUPPORTED_") -> context.getString(R.string.settings_snapshot_unsupported)
+        msg.startsWith("SNAPSHOT_SOURCE_COUNT_MISMATCH:") -> context.getString(R.string.settings_snapshot_incomplete)
         msg.contains("AUTH_ACCOUNT_CHANGED") -> context.getString(R.string.settings_restore_auth_changed)
         msg.contains("EMAIL_NOT_VERIFIED") -> context.getString(R.string.auth_verify_required)
         msg.contains("CONFLICT") -> context.getString(R.string.settings_restore_conflict)
@@ -128,7 +130,11 @@ internal fun rememberSettingsBackupState(
                 if (result.success) haptics.success() else haptics.light()
                 onShowMessage(
                     context.getString(
-                        if (result.success) R.string.settings_export_backup_ok else R.string.settings_export_failed,
+                        when {
+                            !result.success -> R.string.settings_export_failed
+                            result.exceedsAutomaticRestoreLimit -> R.string.settings_export_backup_oversize
+                            else -> R.string.settings_export_backup_ok
+                        },
                     ),
                 )
             }

@@ -1,11 +1,14 @@
-import { useEffect, lazy, Suspense, type JSX } from 'react';
+import { useEffect, useState, lazy, Suspense, type JSX } from 'react';
+import { ChevronDown } from 'lucide-react';
 import { AppLoading } from '@/components/AppLoading';
 import { AuthView } from '@/views/AuthView';
 import { usePreferencesStore } from '@/services/preferencesStore';
 import { useAuthStore } from '@/services/authStore';
 import { authService } from '@/services/authService';
-import { prepareFirebaseFirestore } from '@/services/firebase';
-import { hasPendingLocalCleanup, retryPendingLocalCleanup } from '@/services/localCleanup';
+import { finishFirestoreRevocation, hasPendingFirestoreRevocation, hasRetainedFirestoreStorage, onRetainedFirestoreStorageChange, prepareFirebaseFirestore, PERSISTENT_STORAGE_KEY } from '@/services/firebase';
+import { hasPendingLocalCleanup, onPendingLocalCleanupChange, retryPendingLocalCleanup } from '@/services/localCleanup';
+import { purgeUntrustedAllTimeHistory } from '@/services/allTimeHistoryStore';
+import { useTranslation } from '@/i18n';
 import { guardChunkImport } from '@/services/staleBuild';
 import { staleBuildModule } from '@/components/StaleBuildNotice';
 import { applyTheme, resolveTheme, resolvedThemeName, writeStoredThemeMode } from '@/theme/tokens';
@@ -25,6 +28,11 @@ try {
 }
 
 export function App(): JSX.Element {
+  const { t } = useTranslation();
+  const [sdkCacheRetained, setSdkCacheRetained] = useState(hasRetainedFirestoreStorage);
+  const [revocationPending, setRevocationPending] = useState(hasPendingFirestoreRevocation);
+  const [localCleanupPending, setLocalCleanupPending] = useState(hasPendingLocalCleanup);
+  const [historyCleanupFailed, setHistoryCleanupFailed] = useState(false);
   const themeMode = usePreferencesStore((s) => s.themeMode);
   const highContrast = usePreferencesStore((s) => s.highContrast);
   const locale = usePreferencesStore((s) => s.locale);
@@ -82,13 +90,73 @@ export function App(): JSX.Element {
     }
   }, [authReady, user, endingSession]);
 
+  useEffect(() => {
+    if (endingSession) return;
+    let active = true;
+    const reconcile = () => {
+      setRevocationPending(hasPendingFirestoreRevocation());
+      void finishFirestoreRevocation().then(() => {
+        if (active) setRevocationPending(hasPendingFirestoreRevocation());
+      });
+      void purgeUntrustedAllTimeHistory().then(
+        () => { if (active) setHistoryCleanupFailed(false); },
+        () => { if (active) setHistoryCleanupFailed(true); },
+      );
+    };
+    const storageChanged = (event: StorageEvent) => {
+      if (event.key === PERSISTENT_STORAGE_KEY || event.key === null) reconcile();
+    };
+    reconcile();
+    window.addEventListener('storage', storageChanged);
+    // A formerly blocking tab may have closed while this page was idle.
+    window.addEventListener('focus', reconcile);
+    window.addEventListener('online', reconcile);
+    return () => {
+      active = false;
+      window.removeEventListener('storage', storageChanged);
+      window.removeEventListener('focus', reconcile);
+      window.removeEventListener('online', reconcile);
+    };
+  }, [endingSession, user?.uid]);
+
+  useEffect(() => onRetainedFirestoreStorageChange(() => {
+    setSdkCacheRetained(hasRetainedFirestoreStorage());
+    setRevocationPending(hasPendingFirestoreRevocation());
+  }), []);
+
+  useEffect(() => onPendingLocalCleanupChange(() => setLocalCleanupPending(hasPendingLocalCleanup())), []);
+
   if (!authReady) return <AppLoading />;
-  // The sign-in form waits for a sign-out's local wipe to finish (AuthStore.endingSession).
-  if (!user) return endingSession ? <AppLoading /> : <AuthView />;
+  const showCleanupPending = localCleanupPending && !endingSession;
+  const storageNotices = (historyCleanupFailed || showCleanupPending || sdkCacheRetained || revocationPending) ? (
+    <section className="storage-notices" aria-label={t('settingsLocalStorageStatus')}>
+      {historyCleanupFailed && <p className="storage-notices__item" role="alert">{t('settingsHistoryCleanupFailed')}</p>}
+      {showCleanupPending && <p className="storage-notices__item" role="status">{t('settingsLocalCleanupPending')}</p>}
+      {sdkCacheRetained && (
+        <details className="storage-notices__item storage-notices__disclosure">
+          <summary className="storage-notices__summary">
+            <span>{t('settingsFirestoreStorageRetained')}</span>
+            <ChevronDown size={18} aria-hidden="true" />
+          </summary>
+          <div className="storage-notices__details">
+            <p>{t('settingsFirestoreStorageRecovery')}</p>
+            <p>{t('settingsFirestoreStorageLeaveOff')}</p>
+          </div>
+        </details>
+      )}
+      {revocationPending && (
+        <div className="storage-notices__item storage-notices__item--action">
+          <p role="status">{t('settingsStorageRevocationPending')}</p>
+          <button type="button" className="btn btn-secondary" onClick={() => void finishFirestoreRevocation()}>{t('actionRetry')}</button>
+        </div>
+      )}
+    </section>
+  ) : null;
+  if (!user) return endingSession ? <AppLoading /> : <AuthView storageNotices={storageNotices} />;
 
   return (
     <Suspense fallback={<AppLoading />}>
-      <SignedInApp key={user.uid} user={user} />
+      <SignedInApp key={user.uid} user={user} storageNotices={storageNotices} />
     </Suspense>
   );
 }

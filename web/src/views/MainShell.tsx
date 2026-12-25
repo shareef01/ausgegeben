@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, lazy, Suspense, type JSX } from 'react';
+import { useState, useEffect, useRef, useCallback, lazy, Suspense, type FocusEvent, type JSX, type ReactNode } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 import { useCssProps } from '@/utils/cssVars';
 import { usePreferencesStore } from '@/services/preferencesStore';
@@ -47,7 +47,7 @@ import type { TransactionType } from '@/models/types';
 
 type TxnOverlay = null | { type: 'add' } | { type: 'edit'; expenseId: string };
 
-export function MainShell() {
+export function MainShell({ storageNotices }: { storageNotices?: ReactNode }) {
   useRecurringSync();
   const { t } = useTranslation();
   const user = useAuthStore((s) => s.user);
@@ -56,6 +56,7 @@ export function MainShell() {
   const queuedWritesPending = useQueuedWritesStore((s) => s.pending > 0);
   const privacyMode = usePreferencesStore((s) => s.privacyMode);
   const togglePrivacyMode = usePreferencesStore((s) => s.togglePrivacyMode);
+  const mobileDockRef = useRef<HTMLDivElement>(null);
   const scrollByTabRef = useRef<Partial<Record<AppTab, number>>>({});
   // UX-4: the URL is the source of truth for the active tab, so Back/Forward, reload and a
   // copied link all agree with what is on screen. `?tab=` rather than a fragment because
@@ -215,6 +216,7 @@ export function MainShell() {
   const tabContent: Record<AppTab, JSX.Element | null> = {
     record: (
       <RecordView
+        active={tab === 'record'}
         onEdit={(id) => setTxnOverlay({ type: 'edit', expenseId: id })}
         onAdd={() => setTxnOverlay({ type: 'add' })}
       />
@@ -259,6 +261,23 @@ export function MainShell() {
       setVerifyBusy(false);
     }
   };
+
+  function keepFocusedControlAboveDock(event: FocusEvent<HTMLElement>) {
+    const target = event.target;
+    if (!mobileDockRef.current || target === event.currentTarget) return;
+    const reveal = () => {
+      const dock = mobileDockRef.current;
+      if (!dock || document.activeElement !== target) return;
+      const control = target.getBoundingClientRect();
+      const bounds = dock.getBoundingClientRect();
+      if (control.bottom > bounds.top && control.top < bounds.bottom &&
+          control.right > bounds.left && control.left < bounds.right) {
+        window.scrollBy(0, Math.ceil(control.bottom - bounds.top + 8));
+      }
+    };
+    // Measure after the browser finishes scrolling the newly focused control into view.
+    requestAnimationFrame(() => requestAnimationFrame(reveal));
+  }
 
   return (
     <>
@@ -363,7 +382,8 @@ export function MainShell() {
         <PwaUpdateBanner />
 
         {/* Main content */}
-        <main id="app-main" className="app-shell__main" tabIndex={-1}>
+        <main id="app-main" className="app-shell__main" tabIndex={-1} onFocus={keepFocusedControlAboveDock}>
+          {storageNotices}
           {APP_TABS.map((tabId) => {
             const active = tab === tabId;
             if (!visitedTabs.has(tabId) && !active) return null;
@@ -391,7 +411,7 @@ export function MainShell() {
 
       {/* Bottom nav — mobile only (not mounted on desktop → not in tab order) */}
       {!isDesktop ? (
-        <div className="mobile-dock">
+        <div className="mobile-dock" ref={mobileDockRef}>
           <nav
             className="bottom-nav-pill flex items-center gap-0.5 rounded-full p-1"
             aria-label={t('navMain')}
@@ -419,7 +439,7 @@ export function MainShell() {
           </nav>
           <button
             type="button"
-            className="fab-add flex items-center justify-center w-12 h-12 rounded-full transition-all duration-200 active:scale-90 hover:brightness-110 hover:-translate-y-0.5"
+            className="fab-add flex items-center justify-center rounded-full transition-all duration-200 active:scale-90 hover:brightness-110 hover:-translate-y-0.5"
             aria-label={t('navAdd')}
             onClick={() => setTxnOverlay({ type: 'add' })}
           >

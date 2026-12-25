@@ -3,6 +3,7 @@ package com.aus.ausgegeben.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aus.ausgegeben.data.CategoryActions
+import com.aus.ausgegeben.data.AnalyticsExpenseSnapshot
 import com.aus.ausgegeben.data.ExpenseActions
 import com.aus.ausgegeben.data.TransactionPreferences
 import com.aus.ausgegeben.data.entity.Category
@@ -26,8 +27,8 @@ import com.aus.ausgegeben.util.computeCategoryMovers
 import com.aus.ausgegeben.util.computePeriodComparison
 import com.aus.ausgegeben.util.computeSpendingPace
 import com.aus.ausgegeben.util.isComparisonToDate
-import com.aus.ausgegeben.util.isFixedCost
-import com.aus.ausgegeben.util.pendingRecurringBills
+import com.aus.ausgegeben.util.RecurringMonthSpending
+import com.aus.ausgegeben.util.recurringMonthSpending
 import com.aus.ausgegeben.util.localDayFlow
 import com.aus.ausgegeben.util.previousPeriodRange
 import com.aus.ausgegeben.util.startOfTomorrowMillis
@@ -77,6 +78,8 @@ data class InsightsUiState(
     val isLoading: Boolean = true,
     /** True when all-time analytics used a soft-capped expense fetch. */
     val dataTruncated: Boolean = false,
+    val historyProvisional: Boolean = false,
+    val periodProvisional: Boolean = false,
 )
 
 @HiltViewModel
@@ -128,9 +131,10 @@ class InsightsViewModel internal constructor(
         .distinctUntilChanged()
         .flatMapLatest { (range, prior) ->
             val currentFlow = if (range == null) {
-                expenseActions.allExpenses
+                expenseActions.analyticsExpenses
             } else {
                 expenseActions.getRecordExpensesInRange(range.first, range.second)
+                    .map { AnalyticsExpenseSnapshot(it) }
             }
             val priorFlow = if (prior == null) {
                 flowOf(emptyList())
@@ -153,16 +157,16 @@ class InsightsViewModel internal constructor(
         scopedAndPriorExpensesFlow,
         // With the day, so the state is rebuilt for the new date even if no row changed.
         periodAndDay,
-        expenseActions.dataTruncated,
-    ) { (currency, monthlyBudget, templates), categories, (scopedExpenses, priorExpenses), (periodKey, _), truncated ->
+    ) { (currency, monthlyBudget, templates), categories, (snapshot, priorExpenses), (periodKey, _) ->
         buildInsightsState(
             currency = currency,
             categories = categories,
-            scoped = scopedExpenses,
+            scoped = snapshot.expenses,
             priorExpenses = priorExpenses,
             periodKey = periodKey,
             monthlyBudget = monthlyBudget,
-            truncated = truncated,
+            truncated = snapshot.truncated,
+            historyProvisional = snapshot.provisional,
             recurringTemplates = templates,
         )
     }
@@ -177,7 +181,13 @@ class InsightsViewModel internal constructor(
         )
 
     val uiState: StateFlow<InsightsUiState> = combine(baseState, expenseActions.categoryBudgets, expenseActions.recordIncomplete) { state, budgets, incomplete ->
-        state.copy(categoryBudgetProgress = com.aus.ausgegeben.data.entity.categoryBudgetProgress(budgets.budgets, state.budgetCategories, state.budgetExpenses, state.budgetCutoffMillis), budgetIncomplete = incomplete || budgets.incomplete || budgets.error)
+        state.copy(
+            categoryBudgetProgress = com.aus.ausgegeben.data.entity.categoryBudgetProgress(
+                budgets.budgets, state.budgetCategories, state.budgetExpenses, state.budgetCutoffMillis,
+            ),
+            budgetIncomplete = incomplete || budgets.incomplete || budgets.error,
+            periodProvisional = state.periodKey != AnalyticsPeriod.ALL_TIME.storageKey && incomplete,
+        )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), InsightsUiState())
 
     init {
@@ -225,6 +235,7 @@ internal fun buildInsightsState(
     monthlyBudget: Double? = null,
     nowMillis: Long = System.currentTimeMillis(),
     recurringTemplates: List<RecurringTemplate> = emptyList(),
+    historyProvisional: Boolean = false,
 ): InsightsUiState {
     val categoryById = categories.associateBy { it.id }
 
@@ -314,7 +325,6 @@ internal fun buildInsightsState(
         var toDateExpenses = 0L
         var toDateIncome = 0L
         var scheduledExpenses = 0L
-        var fixedExpenses = 0L
         val toDateExpenseTotals = mutableMapOf<String, Long>()
         for (expense in scoped) {
             val scheduled = inProgress && expense.dateMillis >= cutoff
@@ -326,18 +336,16 @@ internal fun buildInsightsState(
                         scheduledExpenses += minor
                     } else {
                         toDateExpenses += minor
-                        if (isFixedCost(expense, recurringTemplates)) fixedExpenses += minor
                         toDateExpenseTotals[expense.categoryId] =
                             (toDateExpenseTotals[expense.categoryId] ?: 0L) + minor
                     }
                 }
             }
         }
-        // Monthly and yearly bills still due this month with no row yet are added once too.
-        if (inProgress) {
-            scheduledExpenses += CurrencyUtils.toMinorUnits(
-                pendingRecurringBills(recurringTemplates, scoped, nowMillis, range.first, range.second)
-            )
+        val recurring = if (inProgress && recurringTemplates.isNotEmpty()) {
+            recurringMonthSpending(recurringTemplates, scoped, nowMillis, range.first, range.second)
+        } else {
+            RecurringMonthSpending()
         }
 
         comparison = computePeriodComparison(
@@ -353,8 +361,12 @@ internal fun buildInsightsState(
             rangeMillis = range,
             nowMillis = nowMillis,
             monthlyBudget = monthlyBudget,
-            scheduledExpenses = CurrencyUtils.fromMinorUnits(scheduledExpenses),
-            fixedExpenses = CurrencyUtils.fromMinorUnits(fixedExpenses),
+            scheduledExpenses = CurrencyUtils.fromMinorUnits(scheduledExpenses + recurring.pendingMinor),
+            fixedExpenses = CurrencyUtils.fromMinorUnits(recurring.fixedMinor),
+        )?.copy(
+            pendingRecurring = CurrencyUtils.fromMinorUnits(recurring.pendingMinor),
+            overdueRecurring = CurrencyUtils.fromMinorUnits(recurring.overdueMinor),
+            inferredRecurringPayment = recurring.inferredPayment,
         )
 
         // Without a prior period every category would read "0.00 → X", contradicting the
@@ -400,6 +412,7 @@ internal fun buildInsightsState(
         // Reported by the listener; re-deriving from scoped.size could not tell a
         // complete result of exactly the cap from a truncated one.
         dataTruncated = periodKey == AnalyticsPeriod.ALL_TIME.storageKey && truncated,
+        historyProvisional = periodKey == AnalyticsPeriod.ALL_TIME.storageKey && historyProvisional,
     )
 }
 
@@ -414,6 +427,7 @@ internal fun insightsStatesEquivalent(previous: InsightsUiState, current: Insigh
         previous.totalIncome != current.totalIncome ||
         previous.totalTransfers != current.totalTransfers ||
         previous.dataTruncated != current.dataTruncated ||
+        previous.historyProvisional != current.historyProvisional ||
         previous.comparison != current.comparison ||
         previous.pace != current.pace ||
         previous.categoryMovers != current.categoryMovers ||

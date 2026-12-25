@@ -1,5 +1,6 @@
 package com.aus.ausgegeben.data.auth
 
+import android.util.Log
 import com.aus.ausgegeben.data.FirestoreClient
 import com.aus.ausgegeben.data.PreferenceManager
 import com.aus.ausgegeben.util.runSuspendCatching
@@ -93,26 +94,43 @@ class AuthRepository @Inject constructor(
         _authUser.value = firebaseAuth.currentUser?.toAuthUser()
     }
 
-    override suspend fun signOut() {
-        firestoreClient.withExpenseWriteLock {
-            val uid = firebaseAuth.currentUser?.uid
-            if (uid != null) {
-                val drained = withTimeoutOrNull(3_000L) {
-                    firestoreClient.get().waitForPendingWrites().await()
-                    true
-                }
-                if (drained != true || firebaseAuth.currentUser?.uid != uid) {
-                    throw PendingWritesOnSignOutException()
-                }
+    override fun currentAccountUid(): String? = firebaseAuth.currentUser?.uid
+
+    override suspend fun signOut(): SignOutResult = firestoreClient.withExpenseWriteLock {
+        val uid = currentAccountUid() ?: return@withExpenseWriteLock SignOutResult.SignedOut
+        val drain = runSuspendCatching {
+            withTimeoutOrNull(3_000L) {
+                firestoreClient.get().waitForPendingWrites().await()
+                true
             }
+        }
+        if (currentAccountUid() == null) return@withExpenseWriteLock SignOutResult.LocalCleanupFailed
+        if (drain.isFailure || currentAccountUid() != uid) {
+            return@withExpenseWriteLock SignOutResult.AuthenticationActive()
+        }
+        if (drain.getOrNull() != true) {
+            return@withExpenseWriteLock SignOutResult.AuthenticationActive(writesPending = true)
+        }
+        val ended = runSuspendCatching {
+            preferenceManager.archiveExpenseJournal(uid)
+            check(currentAccountUid() == uid) { "AUTH_ACCOUNT_CHANGED" }
             firebaseAuth.signOut()
-            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                var firstFailure: Throwable? = null
-                runSuspendCatching { preferenceManager.clearAccountLocalState() }
-                    .onFailure { if (firstFailure == null) firstFailure = it }
-                runSuspendCatching { firestoreClient.clearOfflineCache() }
-                    .onFailure { if (firstFailure == null) firstFailure = it }
-                firstFailure?.let { throw it }
+        }
+        if (ended.isFailure) {
+            Log.w(TAG, "Could not finish sign-out", ended.exceptionOrNull())
+            val current = currentAccountUid()
+            if (current == uid) {
+                runSuspendCatching { preferenceManager.restoreExpenseJournal(uid) }
+                    .onFailure { Log.w(TAG, "Could not restore the journal after sign-out failed", it) }
+            }
+            return@withExpenseWriteLock if (current == null) SignOutResult.LocalCleanupFailed
+            else SignOutResult.AuthenticationActive()
+        }
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            val cleanup = runSuspendCatching { preferenceManager.clearAccountLocalState(retainJournal = true) }
+            if (cleanup.isSuccess) SignOutResult.StorageRetained else {
+                Log.w(TAG, "Local sign-out cleanup failed", cleanup.exceptionOrNull())
+                SignOutResult.LocalCleanupFailed
             }
         }
     }
@@ -145,8 +163,9 @@ class AuthRepository @Inject constructor(
     }
 
     /** Delete Auth only after the coordinator has verified the Firestore wipe. */
-    override suspend fun deleteAccount(): Result<Unit> = runSuspendCatching {
+    override suspend fun deleteAccount(expectedUid: String): Result<Unit> = runSuspendCatching {
         val user = firebaseAuth.currentUser ?: error("Not signed in")
+        check(user.uid == expectedUid) { "AUTH_ACCOUNT_CHANGED" }
         try {
             user.delete().await()
         } catch (deleteError: Exception) {
@@ -162,6 +181,7 @@ class AuthRepository @Inject constructor(
     }
 
     companion object {
+        private const val TAG = "AuthRepository"
         const val WRONG_PASSWORD = "WRONG_PASSWORD"
         const val TOO_MANY_ATTEMPTS = "TOO_MANY_ATTEMPTS"
     }

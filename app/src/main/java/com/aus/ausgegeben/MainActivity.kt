@@ -51,6 +51,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            setRecentsScreenshotEnabled(false)
+        }
         consumeOpenAddIntent(intent)
         enableEdgeToEdge()
         setContent {
@@ -163,6 +166,16 @@ fun MainApp(
 
     val overlay = rememberAppOverlayState(addViewModel, expenseViewModel)
 
+    // A restored draft survives only for the account that wrote it (F-06). Run the check
+    // during composition, before the editor composes, so another account's amount/note can
+    // never be painted for even one frame. The mismatch is then closed in an effect.
+    val discardedForeignDraft = remember(currentUser?.uid) {
+        addViewModel.bindOwner(currentUser?.uid)
+    }
+    LaunchedEffect(discardedForeignDraft) {
+        if (discardedForeignDraft) overlay.closeOverlay()
+    }
+
     // Reset overlays only when the account actually changes. This effect also runs on the
     // first composition; unconditionally closing would destroy an editor restored after
     // rotation/process death before the user sees it.
@@ -170,7 +183,6 @@ fun MainApp(
     LaunchedEffect(currentUser?.uid) {
         val uid = currentUser?.uid
         if (previousOwnerUid != null && previousOwnerUid != uid) {
-            addViewModel.resetForm()
             overlay.closeOverlay()
         }
         previousOwnerUid = uid
@@ -178,12 +190,13 @@ fun MainApp(
 
     // Keyed on the time too, so a reminder-time change synced from another device
     // (which doesn't toggle dailyReminder) still reschedules the local WorkManager job.
-    LaunchedEffect(dailyReminder, reminderHour, reminderMinute) {
+    LaunchedEffect(currentUser?.uid, dailyReminder, reminderHour, reminderMinute) {
         NotificationHelper.ensureChannel(context)
-        if (dailyReminder) {
+        if (currentUser != null && dailyReminder) {
             ReminderScheduler.scheduleNext(context, reminderHour, reminderMinute)
         } else {
             ReminderScheduler.cancel(context)
+            NotificationHelper.cancelReminder(context)
         }
     }
 
@@ -284,15 +297,6 @@ fun MainApp(
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
-    // A restored draft survives only for the account that wrote it (F-06). Run the check
-    // during composition, before the editor composes, so another account's amount/note can
-    // never be painted for even one frame. The mismatch is then closed in an effect.
-    val discardedForeignDraft = remember(currentUser?.uid) {
-        currentUser?.uid?.let { addViewModel.bindOwner(it) } ?: false
-    }
-    LaunchedEffect(discardedForeignDraft) {
-        if (discardedForeignDraft) overlay.closeOverlay()
-    }
     DisposableEffect(lifecycleOwner, recurringViewModel) {
         val observer=androidx.lifecycle.LifecycleEventObserver { _, event -> if(event==androidx.lifecycle.Lifecycle.Event.ON_RESUME) recurringViewModel.synchronize() }
         lifecycleOwner.lifecycle.addObserver(observer)

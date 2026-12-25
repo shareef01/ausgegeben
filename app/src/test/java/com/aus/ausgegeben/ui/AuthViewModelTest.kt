@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import com.aus.ausgegeben.R
 import com.aus.ausgegeben.data.auth.AuthActions
+import com.aus.ausgegeben.data.auth.SignOutResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -133,14 +134,26 @@ class AuthViewModelTest {
     }
 
     @Test
-    fun signOut_localCleanupFailure_isSurfaced() = runTest(dispatcher) {
-        fakeAuth.signOutFailure = IllegalStateException("cache")
-        viewModel.signOut()
-        advanceUntilIdle()
-        assertEquals(
-            appString(R.string.settings_local_cleanup_failed),
-            viewModel.uiState.value.errorMessage,
+    fun signOut_reportsExactlyOneLocalizedOutcomeAndOnlyClearsCredentialsAfterAuthEnds() = runTest(dispatcher) {
+        val outcomes = listOf(
+            SignOutResult.SignedOut to null,
+            SignOutResult.StorageRetained to R.string.settings_local_cleanup_failed,
+            SignOutResult.LocalCleanupFailed to R.string.settings_sign_out_cleanup_incomplete,
+            SignOutResult.AuthenticationActive() to R.string.settings_sign_out_failed,
+            SignOutResult.AuthenticationActive(writesPending = true) to R.string.settings_sign_out_pending_writes,
         )
+        for ((result, messageId) in outcomes) {
+            fakeAuth.signOutResult = result
+            viewModel.onEmailChange("synthetic@example.test")
+            val messages = mutableListOf<String?>()
+            viewModel.signOut { messages += it }
+            advanceUntilIdle()
+            assertEquals(listOf(messageId?.let(::appString)), messages)
+            assertEquals(
+                if (result is SignOutResult.AuthenticationActive) "synthetic@example.test" else "",
+                viewModel.uiState.value.email,
+            )
+        }
     }
 
     private fun appString(id: Int): String =
@@ -150,7 +163,7 @@ class AuthViewModelTest {
         var signInCalled = false
         var signUpCalled = false
         var resetCalled = false
-        var signOutFailure: Exception? = null
+        var signOutResult: SignOutResult = SignOutResult.SignedOut
 
         override suspend fun signIn(email: String, password: String): Result<Unit> {
             signInCalled = true
@@ -167,8 +180,6 @@ class AuthViewModelTest {
             return Result.success(Unit)
         }
 
-        override suspend fun signOut() {
-            signOutFailure?.let { throw it }
-        }
+        override suspend fun signOut(): SignOutResult = signOutResult
     }
 }

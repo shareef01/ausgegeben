@@ -7,6 +7,7 @@ import {
   collection,
   deleteField,
   doc,
+  getCountFromServer,
   getDocFromServer,
   getDocsFromServer,
   runTransaction,
@@ -28,14 +29,15 @@ import {
   RESTORE_OPERATION_DOC,
   SETTINGS_COLLECTION,
 } from '@/repositories/firestorePaths';
-import type { Category, Expense, SyncedPreferences, TransactionType } from '@/models/types';
+import type { Category, Expense, SyncedPreferences } from '@/models/types';
 import type {
   AusgegebenBackup,
   BackupCategory,
   BackupExpense,
 } from '@/services/backupFormat';
 import { RESTORE_BATCH_CHUNK_SIZE, SNAPSHOT_CHUNK_SIZE } from '@/services/restoreLimits';
-import { captureSafetySnapshot, createSafetySnapshot, deleteSafetySnapshot, readCaptureBaseline, readRollbackSettings, readSafetySnapshot } from '@/services/backupSnapshot';
+import { assertSnapshotSourceCounts, captureSafetySnapshot, createSafetySnapshot, deleteSafetySnapshot, readCaptureBaseline, readRollbackSettings, readSafetySnapshot } from '@/services/backupSnapshot';
+import { matchesRestoredExpense, readStoredExpenses, storedExpenseRevision } from '@/services/restoreExpenseBatch';
 import { reconcileRestoreExpenses } from '@/services/restoreExpenseCheckpoint';
 import {
   RECOVERY_LEASE_DURATION_MS,
@@ -218,6 +220,16 @@ function restoredExpenseFields(expense: Pick<Expense, 'id' | 'amount' | 'dateMil
   };
 }
 
+function restoredCategoryFields(category: BackupCategory) {
+  return {
+    name: category.name.trim().slice(0, 80),
+    iconName: category.iconName.slice(0, 63),
+    colorInt: category.colorInt | 0,
+    transactionType: category.transactionType,
+    sortOrder: Math.max(0, Math.trunc(category.sortOrder)),
+    id: category.id,
+  };
+}
 
 /**
  * Legacy fingerprint calculation retained for backwards compatibility with in-flight operations.
@@ -519,16 +531,23 @@ export async function executeReplace(
         currentPrefs = baseline.preferences;
       } else {
         const catSnap = await getDocsFromServer(collection(db, 'users', expectedUid, CATEGORIES_COLLECTION));
+        if (catSnap.metadata.hasPendingWrites) throw new Error('SNAPSHOT_SOURCE_PENDING_WRITES');
         currentCategories = catSnap.docs.map((d) => {
           const data = d.data();
+          const { name, iconName, colorInt, sortOrder, transactionType } = data;
+          if (typeof name !== 'string' || name !== name.trim() || !name || name.length > 80 ||
+            typeof iconName !== 'string' || !iconName.trim() || iconName.length > 63 ||
+            typeof colorInt !== 'number' || (colorInt | 0) !== colorInt ||
+            typeof sortOrder !== 'number' || !Number.isInteger(sortOrder) || sortOrder < 0 || sortOrder >= 10_000 ||
+            (transactionType !== 'expense' && transactionType !== 'income' && transactionType !== 'transfer') ||
+            data.deletionState === 'deleting' || data.migrationState === 'migrating' ||
+            !d.id.trim() || d.id.length >= 64) {
+            throw new Error(`SNAPSHOT_UNSUPPORTED_CATEGORY: ${d.id}`);
+          }
           return {
             id: d.id,
-            name: String(data.name || ''),
-            iconName: String(data.iconName || ''),
-            colorInt: Number(data.colorInt) || 0,
-            transactionType: (data.transactionType as TransactionType) || 'expense',
-            sortOrder: Number(data.sortOrder) || 0,
-            updatedAt: Number(data.updatedAt) || undefined,
+            name, iconName, colorInt, transactionType, sortOrder,
+            updatedAt: storedExpenseRevision(data.updatedAt) ?? undefined,
             migrationState: data.migrationState === 'migrating' ? 'migrating' : undefined,
             pendingTransactionType:
               data.pendingTransactionType === 'expense' ||
@@ -541,12 +560,14 @@ export async function executeReplace(
         });
 
         const prefSnap = await getDocFromServer(doc(db, 'users', expectedUid, SETTINGS_COLLECTION, PREFERENCES_DOC));
+        if (prefSnap.metadata.hasPendingWrites) throw new Error('SNAPSHOT_SOURCE_PENDING_WRITES');
         currentPrefs = prefSnap.exists()
           ? (prefSnap.data() as SyncedPreferences)
           : null;
       }
     } catch (err: unknown) {
       if (isRestoreQuotaError(err)) throw err;
+      if (err instanceof Error && err.message.startsWith('SNAPSHOT_UNSUPPORTED_')) throw err;
       throw new Error(`AUTHORITATIVE_SERVER_READ_REQUIRED: ${err instanceof Error ? err.message : String(err)}`);
     }
 
@@ -565,9 +586,11 @@ export async function executeReplace(
     if (!snapshotMeta) {
       await faultHooks?.beforeIo?.('write', 'capture-snapshot');
       snapshotMeta = await captureSafetySnapshot(claimed, currentCategories, currentPrefs, async () => ({
-        budgets: await categoryBudgetRepository.getAll(expectedUid),
-        templates: await recurringRepository.getAll(expectedUid),
+        budgets: await categoryBudgetRepository.getAll(expectedUid, true),
+        templates: await recurringRepository.getAll(expectedUid, true),
       }), () => makeFence(CAPTURING_SNAPSHOT), faultHooks, capturedIds);
+    } else if (!claimed.expenseCheckpoint) {
+      await assertSnapshotSourceCounts(expectedUid, snapshotMeta);
     }
     if (capturedIds) {
       const targetIds = new Set(backup.expenses.map(row => row.id));
@@ -630,13 +653,8 @@ export async function executeReplace(
         batch.set(
           ref,
           {
-            name: c.name.trim().slice(0, 80),
-            iconName: c.iconName.slice(0, 63),
-            colorInt: c.colorInt | 0,
-            transactionType: c.transactionType,
-            sortOrder: Math.max(0, Math.trunc(c.sortOrder)),
+            ...restoredCategoryFields(c),
             updatedAt: restoredCategoryRevision(c.updatedAt, Date.now(), existingUpdatedAt),
-            id: c.id,
           },
           { merge: true },
         );
@@ -656,11 +674,12 @@ export async function executeReplace(
     // The sealed ledger is stable across page reads and lease takeovers. Receipt
     // of an acknowledgement is unnecessary to resume after an atomic checkpoint.
     await verifyAndRenewRecoveryLease(db, expectedUid, currentTabId, fencingToken);
+    const expenseTargets = plan.expensesToUpsert.map(e => ({
+      id: e.id, categoryId: e.categoryId, payload: { ...restoredExpenseFields(e), deleted: deleteField(), deleteFence: deleteField() },
+    }));
     const expenseCheckpoint = await reconcileRestoreExpenses(
       db, expectedUid, 'replace',
-      plan.expensesToUpsert.map(e => ({
-        id: e.id, categoryId: e.categoryId, payload: { ...restoredExpenseFields(e), deleted: deleteField(), deleteFence: deleteField() },
-      })),
+      expenseTargets,
       claimed.expenseCheckpoint, makeFence, faultHooks,
       capturedIds,
     );
@@ -699,36 +718,27 @@ export async function executeReplace(
     }
     await faultHooks?.beforeIo?.('read', 'verify-replace');
 
-    // Comprehensive Post-Restore Verification:
-    // 1. Verify all categories in plan exist on server and match
     for (const cat of plan.categoriesToUpsert) {
-      const checkCat = await getDocFromServer(doc(db, 'users', expectedUid, CATEGORIES_COLLECTION, cat.id));
-      if (!checkCat.exists()) {
-        throw new Error(`REPLACE_VERIFICATION_FAILED: Upserted category ${cat.id} does not exist`);
+      const actual = (await getDocFromServer(doc(db, 'users', expectedUid, CATEGORIES_COLLECTION, cat.id))).data();
+      if (!actual || Object.entries(restoredCategoryFields(cat)).some(([key, value]) => actual[key] !== value)) {
+        throw new Error(`REPLACE_VERIFICATION_FAILED: category ${cat.id} payload differs`);
       }
     }
 
-    // 2. Verify deleted expenses are gone from server
-    if (plan.expenseIdsToDelete.length > 0) {
-      const sampleSize = Math.min(plan.expenseIdsToDelete.length, 10);
-      for (let s = 0; s < sampleSize; s++) {
-        const deletedId = plan.expenseIdsToDelete[s];
-        const checkDoc = await getDocFromServer(doc(db, 'users', expectedUid, EXPENSES_COLLECTION, deletedId));
-        if (checkDoc.exists()) {
-          throw new Error(`REPLACE_VERIFICATION_FAILED: Deleted expense ${deletedId} still exists`);
-        }
-      }
+    // The expense checkpoints commit with their writes. Independently check
+    // collection cardinality and a bounded payload sample from the server.
+    const count = (await getCountFromServer(collection(db, 'users', expectedUid, EXPENSES_COLLECTION))).data().count;
+    if (count !== expenseTargets.length) {
+      throw new Error(`REPLACE_VERIFICATION_FAILED: expense count ${count}, expected ${expenseTargets.length}`);
     }
-
-    // 3. Verify sample upserted expenses exist on server
-    if (plan.expensesToUpsert.length > 0) {
-      const sampleSize = Math.min(plan.expensesToUpsert.length, 10);
-      for (let s = 0; s < sampleSize; s++) {
-        const expectedExp = plan.expensesToUpsert[s];
-        const checkDoc = await getDocFromServer(doc(db, 'users', expectedUid, EXPENSES_COLLECTION, expectedExp.id));
-        if (!checkDoc.exists()) {
-          throw new Error(`REPLACE_VERIFICATION_FAILED: Upserted expense ${expectedExp.id} does not exist`);
-        }
+    const ordered = [...expenseTargets].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    const sampleSize = Math.min(10, ordered.length);
+    const sample = sampleSize <= 1 ? ordered : Array.from({ length: sampleSize }, (_, index) =>
+      ordered[Math.floor(index * (ordered.length - 1) / (sampleSize - 1))]);
+    const actual = await readStoredExpenses(db, expectedUid, sample.map(row => row.id));
+    for (const target of sample) {
+      if (!matchesRestoredExpense(actual.get(target.id), target, true)) {
+        throw new Error(`REPLACE_VERIFICATION_FAILED: expense ${target.id} payload differs`);
       }
     }
 
@@ -773,7 +783,8 @@ export async function executeReplace(
       // The size preflight runs before any snapshot or ledger write. There is
       // nothing to recover, so let the user start over with another backup.
       const preflightRejected = currentPhase === 'PREPARING' && !snapshotMeta &&
-        (errorMsg === 'SNAPSHOT_TOO_LARGE' || errorMsg.startsWith('REPLACE_PLAN_CONFLICTS:'));
+        (errorMsg === 'SNAPSHOT_TOO_LARGE' || errorMsg.startsWith('REPLACE_PLAN_CONFLICTS:') ||
+          errorMsg.startsWith('SNAPSHOT_UNSUPPORTED_') || errorMsg.startsWith('SNAPSHOT_SOURCE_COUNT_MISMATCH:'));
       try {
         await faultHooks?.beforeIo?.('write', 'record-replace-failure');
         await recordRestoreFailure(db, {
@@ -877,17 +888,36 @@ export async function rollbackReplace(
     if (operation.initiatorPlatform && operation.initiatorPlatform !== 'web') {
       throw new Error('RESTORE_ORIGIN_PLATFORM_REQUIRED');
     }
-    let snapshot: Awaited<ReturnType<typeof readSafetySnapshot>> | undefined;
-    if (operation.expenseCheckpoint?.direction !== 'rollback' || operation.expenseCheckpoint.stage !== 'done') {
-      await faultHooks?.beforeIo?.('read', 'rollback-snapshot');
-      snapshot = await readSafetySnapshot(expectedUid, operation.snapshotMeta);
-      if (snapshot.operationId !== operation.operationId) throw new Error('SNAPSHOT_OPERATION_MISMATCH');
-    }
-
+    const validated: { snapshot?: Awaited<ReturnType<typeof readSafetySnapshot>> } = {};
     claimed = await acquireRecoveryLease(db, expectedUid, currentTabId, true, {
       phase: 'ROLLING_BACK', platform: 'web', fingerprint: operation.backupFingerprint,
       operationId: operation.operationId,
+      async beforeRollbackClaim(previous) {
+        const checkpoint = previous.expenseCheckpoint;
+        if (checkpoint?.direction === 'rollback' && checkpoint.stage === 'done') return;
+        await faultHooks?.beforeIo?.('read', 'rollback-snapshot');
+        const snapshot = await readSafetySnapshot(expectedUid, previous.snapshotMeta);
+        if (snapshot.operationId !== previous.operationId) throw new Error('SNAPSHOT_OPERATION_MISMATCH');
+        if (snapshot.recurringReceipts) await assertReceiptIdentities(snapshot.recurringReceipts);
+        const phase = previous.phase === 'FAILED_RECOVERABLE' ? previous.failedFromPhase : previous.phase;
+        // Older active rollbacks and verification can already have changed the
+        // ledger without a modern cursor. Replace writes a cursor with its first
+        // expense batch, and it does not touch receipts until expenses are done.
+        const legacyMutation = phase === 'ROLLING_BACK' || phase === 'VERIFYING' ||
+          ['expenses_delete', 'expenses_upsert', 'preferences'].some(step => step === previous.progress?.step);
+        if (previous.snapshotMeta && phase !== 'ROLLING_BACK') {
+          const checkReceipts = !checkpoint && !legacyMutation ||
+            (checkpoint?.direction === 'replace' && checkpoint.stage !== 'done');
+          await assertSnapshotSourceCounts(expectedUid, {
+            totalExpenses: !checkpoint && !legacyMutation ? snapshot.expenses.length : undefined,
+            totalReceipts: checkReceipts && snapshot.recurringTemplates
+              ? snapshot.recurringReceipts?.length : undefined,
+          });
+        }
+        validated.snapshot = snapshot;
+      },
     });
+    const snapshot = validated.snapshot;
     operation = claimed;
     fencingToken = claimed.progress!.fencingToken!;
     lastOpUpdatedAt = claimed.updatedAt;
@@ -1012,13 +1042,15 @@ export async function rollbackReplace(
           categoryId: e.categoryId,
           payload: {
             ...restoredExpenseFields(e),
+            ...(e.idempotencyKey !== undefined ? { idempotencyKey: e.idempotencyKey } : {}),
             ...(e.deleted !== undefined ? { deleted: e.deleted } : {}),
             ...(e.cloudId ? { cloudId: e.cloudId } : {}),
             ...(e.categoryCloudId != null ? { categoryCloudId: e.categoryCloudId } : {}),
             ...(e.receiptImagePath != null ? { receiptImagePath: e.receiptImagePath } : {}),
           },
         })),
-        operation.expenseCheckpoint, makeFence, faultHooks,
+        operation.expenseCheckpoint?.direction === 'rollback' ? operation.expenseCheckpoint : undefined,
+        makeFence, faultHooks,
       );
 
     }

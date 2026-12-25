@@ -21,6 +21,7 @@ object ExportUtils {
         val truncated: Boolean = false,
         /** True when the export hit the soft cap and [allowTruncated] was false. */
         val needsConfirm: Boolean = false,
+        val exceedsAutomaticRestoreLimit: Boolean = false,
     )
 
     /**
@@ -34,18 +35,15 @@ object ExportUtils {
     ): Result {
         return withContext(Dispatchers.IO) {
             try {
-                val expenses = withTimeoutOrNull(EXPORT_TIMEOUT_MS) {
-                    repository.allExpenses.first()
+                val owner = repository.currentRecordAccountId ?: return@withContext Result(success = false)
+                val (expenses, truncated) = withTimeoutOrNull(EXPORT_TIMEOUT_MS) {
+                    repository.getExpensesForCsv(owner)
                 } ?: return@withContext Result(success = false)
-                // Read after collecting, so the listener has already reported whether it
-                // hit the cap. expenses.size can't tell a complete cap-sized result apart
-                // from a truncated one.
-                val truncated = repository.dataTruncated.value
                 if (truncated && !allowTruncated) {
                     return@withContext Result(success = false, truncated = true, needsConfirm = true)
                 }
                 val categories = withTimeoutOrNull(EXPORT_TIMEOUT_MS) {
-                    repository.allCategories.first()
+                    repository.getCategoriesForBackup(owner)
                 } ?: return@withContext Result(success = false)
                 val categoryById = categories.associateBy { it.id }
                 val dateFormat = SimpleDateFormat("yyyy-MM-dd,HH:mm", Locale.US)
@@ -67,37 +65,13 @@ object ExportUtils {
                     ).joinToString(",") { csvEscape(it) }
                 }
 
-                val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
-                // Drop anything a previous export left behind before writing. The file
-                // name is fixed and nothing ever deleted it, so a full copy of the user's
-                // financial history sat in the cache directory indefinitely after a single
-                // share. App-private and allowBackup=false, so this is data residency
-                // rather than exposure -- but a finance app should not keep a plaintext
-                // export around for no reason.
-                exportDir.listFiles()?.forEach { runCatching { it.delete() } }
-                val file = File(exportDir, "ausgegeben_export.csv")
-                // U+FEFF so Excel on Windows reads the file as UTF-8. Without it Excel
-                // assumes the system ANSI code page and mangles every umlaut, which
-                // matters because German is a first-class locale here. Written at the
-                // file layer, not into the row builder, so the CSV parity tests keep
-                // asserting exact bytes against the web client.
-                file.writeText("\uFEFF" + (listOf(header) + rows).joinToString("\n"))
-
-                val uri = FileProvider.getUriForFile(
-                    context,
-                    "${context.packageName}.fileprovider",
-                    file
-                )
-                val intent = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/csv"
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                withContext(Dispatchers.Main) {
-                    context.startActivity(
-                        Intent.createChooser(intent, context.getString(R.string.settings_export_csv))
-                    )
-                }
+                check(repository.currentRecordAccountId == owner) { "AUTH_ACCOUNT_CHANGED" }
+                // U+FEFF keeps the CSV readable in desktop spreadsheet applications.
+                shareExport(
+                    context, "ausgegeben_export.csv", "text/csv",
+                    "\uFEFF" + (listOf(header) + rows).joinToString("\n"),
+                    titleForSize = { R.string.settings_export_csv },
+                ) { repository.currentRecordAccountId == owner }
                 Result(success = true, truncated = truncated)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -148,37 +122,64 @@ object ExportUtils {
                     categories = categories,
                     expenses = expenses,
                     appVersion = com.aus.ausgegeben.BuildConfig.VERSION_NAME,
-                    categoryBudgets = repository.getCategoryBudgets(backupUid),
+                    categoryBudgets = repository.getCategoryBudgets(backupUid, forBackup = true),
                     recurring = repository.getRecurringBackupSection(backupUid),
                 )
+                check(BackupFormat.validateBackupJson(json).valid) { "BACKUP_EXPORT_UNSUPPORTED_DATA" }
 
                 check(repository.currentRecordAccountId == backupUid) { "AUTH_ACCOUNT_CHANGED" }
-                val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
-                exportDir.listFiles()?.forEach { runCatching { it.delete() } }
-                val file = File(exportDir, "ausgegeben_backup.json")
-                file.writeText(json, Charsets.UTF_8)
-
-                val uri = FileProvider.getUriForFile(
-                    context,
-                    "${context.packageName}.fileprovider",
-                    file
-                )
-                val intent = Intent(Intent.ACTION_SEND).apply {
-                    type = "application/json"
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                withContext(Dispatchers.Main) {
-                    check(repository.currentRecordAccountId == backupUid) { "AUTH_ACCOUNT_CHANGED" }
-                    context.startActivity(Intent.createChooser(intent, context.getString(R.string.settings_export_backup)))
-                }
-                Result(success = true)
+                val bytes = shareExport(
+                    context, "ausgegeben_backup.json", "application/json", json,
+                    titleForSize = { size ->
+                        if (size > RestoreUtils.MAX_BACKUP_FILE_BYTES) R.string.settings_export_backup_oversize_title
+                        else R.string.settings_export_backup
+                    },
+                ) { repository.currentRecordAccountId == backupUid }
+                Result(success = true, exceedsAutomaticRestoreLimit = bytes > RestoreUtils.MAX_BACKUP_FILE_BYTES)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 Result(success = false)
             }
         }
+    }
+
+    private suspend fun shareExport(
+        context: Context,
+        displayName: String,
+        mimeType: String,
+        content: String,
+        titleForSize: (Long) -> Int,
+        isOwner: () -> Boolean,
+    ): Long {
+        val file = createExportFile(context, displayName)
+        var shared = false
+        try {
+            file.writeText(content, Charsets.UTF_8)
+            val bytes = file.length()
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file, displayName)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = mimeType
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            withContext(Dispatchers.Main) {
+                check(isOwner()) { "AUTH_ACCOUNT_CHANGED" }
+                context.startActivity(Intent.createChooser(intent, context.getString(titleForSize(bytes))))
+                shared = true
+            }
+            return bytes
+        } finally {
+            if (!shared) file.delete()
+        }
+    }
+
+    /** Give each share a separate URI while preserving the name presented to the recipient. */
+    internal fun createExportFile(context: Context, displayName: String): File {
+        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val cutoff = System.currentTimeMillis() - TEMP_EXPORT_RETENTION_MS
+        dir.listFiles()?.filter { it.isFile && it.lastModified() < cutoff }?.forEach { it.delete() }
+        return File.createTempFile(displayName.substringBeforeLast('.') + "-", "." + displayName.substringAfterLast('.'), dir)
     }
 
     private fun csvEscape(value: String): String = csvEscapeField(value)
@@ -208,16 +209,13 @@ object ExportUtils {
 
     private val FORMULA_TRIGGERS = charArrayOf('=', '+', '-', '@', '\t', '\r', '\n')
     private val LEADING_SPACE_TRIGGERS = charArrayOf('=', '+', '-', '@')
+    private const val TEMP_EXPORT_RETENTION_MS = 24 * 60 * 60 * 1_000L
     private const val EXPORT_TIMEOUT_MS = 15_000L
     // Paged server reads of a large history take longer than one listener emission.
     private const val BACKUP_TIMEOUT_MS = 60_000L
 
     /**
-     * Deletes any CSV export left in the app-private cache (STOR-1). Neither sign-out
-     * nor account deletion touched this directory before: `exportCsv` only clears a
-     * *previous* export at the start of the *next* one, so a full copy of the user's
-     * transaction history could outlive the account that authorized it. Call this from
-     * the same place both flows already clear other local account state.
+     * Deletes cached share files when sign-out or account deletion clears local account state.
      */
     fun clearExportCache(context: Context) {
         File(context.cacheDir, "exports").deleteRecursively()

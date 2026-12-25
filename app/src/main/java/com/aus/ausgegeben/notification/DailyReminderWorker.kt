@@ -10,6 +10,7 @@ import com.aus.ausgegeben.data.FirestorePaths
 import com.aus.ausgegeben.data.PreferenceManager
 import com.aus.ausgegeben.data.auth.AuthRepository
 import com.aus.ausgegeben.util.localDayStartMillis
+import com.google.firebase.firestore.Source
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.tasks.await
@@ -26,7 +27,7 @@ class DailyReminderWorker @AssistedInject constructor(
 
     override suspend fun doWork(): Result {
         return try {
-            if (!preferenceManager.isDailyReminderEnabled()) {
+            if (!NotificationHelper.canPostReminder(applicationContext) || !preferenceManager.isDailyReminderEnabled()) {
                 return Result.success()
             }
 
@@ -51,15 +52,18 @@ class DailyReminderWorker @AssistedInject constructor(
                 .collection(FirestorePaths.EXPENSES_COLLECTION)
                 .whereGreaterThanOrEqualTo("dateMillis", dayStart)
                 .whereLessThan("dateMillis", dayEnd)
-                .get().await().documents
+                .get(Source.SERVER).await().documents
                 .any { it.getBoolean("deleted") != true }
 
-            if (!loggedToday) {
+            // Account, clock and reminder settings can change while the server read is pending.
+            val enabled = preferenceManager.isDailyReminderEnabled()
+            val (hour, minute) = preferenceManager.reminderTime()
+            if (!enabled || authRepository.currentUserId != uid) return Result.success()
+            if (!loggedToday && localDayStartMillis(System.currentTimeMillis()) == dayStart) {
                 NotificationHelper.showDailyReminder(applicationContext)
             }
 
             // Last, because re-anchoring replaces (and so cancels) this run.
-            val (hour, minute) = preferenceManager.reminderTime()
             if (ReminderScheduler.millisFromNearestSlot(hour, minute) > ReminderScheduler.DRIFT_TOLERANCE_MS) {
                 ReminderScheduler.reanchorAfterDrift(applicationContext, hour, minute)
             }

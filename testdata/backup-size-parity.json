@@ -1,0 +1,12 @@
+{
+  "limitBytes": 10485760,
+  "recordCounts": [5000, 30000],
+  "byteOffsets": [-1, 0, 1],
+  "minorUnits": 1234,
+  "notePrefix": "Überweisung 🧾 会計 ",
+  "noteFill": "界",
+  "categoryId": "haus",
+  "templateId": "697b91dc-93bc-409e-8dce-a781997acf98",
+  "occurrenceDate": "2026-01-01",
+  "occurrenceExpenseId": "86a593c41aa5ddc6d308b75cbb5171786b5f24a5093c365dff1183f110c4bdf7"
+}

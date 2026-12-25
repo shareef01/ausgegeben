@@ -1,3 +1,4 @@
+import { downloadBlob } from '@/utils/downloadBlob';
 import { useEffect, useRef, useState } from 'react';
 import { pluralKey, useTranslation } from '@/i18n';
 import { usePreferencesStore } from '@/services/preferencesStore';
@@ -7,8 +8,8 @@ import { toSyncedPreferences } from '@/services/preferencesSync';
 import { expenseRepository } from '@/repositories/expenseRepository';
 import { categoryBudgetRepository } from '@/services/categoryBudgets';
 import { recurringRepository } from '@/services/recurringRepository';
-import { createBackup, type AusgegebenBackup, type BackupSummary } from '@/services/backupFormat';
-import { readAndValidateBackupFile, restoreBackup } from '@/services/backupRestore';
+import { createBackup, createBackupBlob, validateBackup, type AusgegebenBackup, type BackupSummary } from '@/services/backupFormat';
+import { MAX_BACKUP_FILE_BYTES, readAndValidateBackupFile, restoreBackup } from '@/services/backupRestore';
 import {
   executeReplace,
   getRestoreOperation,
@@ -80,15 +81,11 @@ export function useSettingsBackup() {
   }, [user]);
 
   const downloadBackup = (backup: AusgegebenBackup, truncated: boolean) => {
-    const json = JSON.stringify(backup, null, 2);
-    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `ausgegeben-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    useToastStore.getState().show(truncated ? t('settingsExportBackupTruncated') : t('settingsExportBackupOk'));
+    const blob = createBackupBlob(backup);
+    downloadBlob(blob, `ausgegeben-backup-${new Date().toISOString().slice(0, 10)}.json`);
+    const message = blob.size > MAX_BACKUP_FILE_BYTES ? 'settingsExportBackupOversize' :
+      truncated ? 'settingsExportBackupTruncated' : 'settingsExportBackupOk';
+    useToastStore.getState().show(t(message));
   };
 
   const exportBackup = async () => {
@@ -97,9 +94,9 @@ export function useSettingsBackup() {
     try {
       const expenses = await expenseRepository.getAllExpensesForBackup();
       const categories = await expenseRepository.getAllCategoriesFromServer();
-      const categoryBudgets = await categoryBudgetRepository.getAll(exportUid);
-      const recurringTemplates = await recurringRepository.getAll(exportUid);
-      const recurringReceipts = await recurringRepository.getAllReceipts(exportUid);
+      const categoryBudgets = await categoryBudgetRepository.getAll(exportUid, true);
+      const recurringTemplates = await recurringRepository.getAll(exportUid, true);
+      const recurringReceipts = await recurringRepository.getAllReceipts(exportUid, true);
       if (useAuthStore.getState().user?.uid !== exportUid) throw new Error('AUTH_ACCOUNT_CHANGED');
       const backup = createBackup({
         categoryBudgets,
@@ -118,6 +115,7 @@ export function useSettingsBackup() {
         expenses,
         appVersion: packageJson.version,
       });
+      if (!validateBackup(backup).valid) throw new Error('BACKUP_EXPORT_UNSUPPORTED_DATA');
       downloadBackup(backup, false);
     } catch {
       useToastStore.getState().show(t('settingsExportFailed'));
@@ -244,8 +242,11 @@ export function useSettingsBackup() {
       setPendingReplace(null);
       useToastStore.getState().show(t('settingsReplaceSuccess'));
     } catch (err: unknown) {
-      const msg = err instanceof Error && err.message === 'SNAPSHOT_TOO_LARGE'
+      const code = err instanceof Error ? err.message : '';
+      const msg = code === 'SNAPSHOT_TOO_LARGE'
         ? t('settingsSnapshotTooLarge')
+        : code.startsWith('SNAPSHOT_UNSUPPORTED_') ? t('settingsSnapshotUnsupported')
+        : code.startsWith('SNAPSHOT_SOURCE_COUNT_MISMATCH:') ? t('settingsSnapshotIncomplete')
         : isRestoreQuotaError(err) ? t('settingsFirestoreAtCapacity') : t('backupErrorGeneric');
       useToastStore.getState().show(t('settingsReplaceFailed', { error: msg }));
       setShowReplaceConfirm(false);
@@ -281,7 +282,9 @@ export function useSettingsBackup() {
       useToastStore.getState().show(t(canCancelSnapshotCapture(unresolvedOp)
         ? 'settingsReplaceCancelSuccess' : 'settingsReplaceRollbackSuccess'));
     } catch (err: unknown) {
-      const msg = isRestoreQuotaError(err) ? t('settingsFirestoreAtCapacity') : t('backupErrorGeneric');
+      const msg = err instanceof Error && err.message.startsWith('SNAPSHOT_SOURCE_COUNT_MISMATCH:')
+        ? t('settingsSnapshotIncomplete')
+        : isRestoreQuotaError(err) ? t('settingsFirestoreAtCapacity') : t('backupErrorGeneric');
       useToastStore.getState().show(t('settingsReplaceRollbackFailed', { error: msg }));
       void getRestoreOperation(user.uid).then(op => setUnresolvedOp(op?.dismissed ? null : op));
     } finally {

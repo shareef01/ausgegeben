@@ -23,6 +23,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
+import com.aus.ausgegeben.util.CurrencyUtils
+import java.text.DecimalFormatSymbols
 
 /**
  * Text that never truncates. It stays on one line at [style]'s size when it fits, steps
@@ -49,15 +51,18 @@ fun AutoScalingText(
     val merged = LocalTextStyle.current.merge(style)
     var slotWidth by remember { mutableIntStateOf(UNMEASURED) }
     val fittedFor = slotWidth
-    val (fitted, shown) = remember(text, merged, fittedFor, minFontSize) {
+    val locale = CurrencyUtils.localeForDisplay()
+    val (fitted, shown) = remember(text, merged, fittedFor, minFontSize, locale) {
         if (fittedFor == UNMEASURED || fittedFor == Constraints.Infinity) {
             merged to text
         } else {
             val widthAt = { s: TextStyle -> measurer.measure(text, s, softWrap = false, maxLines = 1).size.width }
             val style = fitOnOneLine(text, merged, fittedFor, minFontSize, widthAt)
-            // Still too wide at the minimum: it has to wrap. Let an amount break only after
-            // a group separator ("1.104.064,|70"), never between two digits.
-            style to if (widthAt(style) > fittedFor) breakAfterGroupSeparators(text) else text
+            val shown = if (widthAt(style) > fittedFor) {
+                val grouping = DecimalFormatSymbols.getInstance(locale).groupingSeparator
+                breakAfterGroupSeparators(text, grouping)
+            } else text
+            style to shown
         }
     }
     val policy = remember(textAlign) {
@@ -108,12 +113,16 @@ private class FittedTextPolicy(
         measurables.first().maxIntrinsicHeight(width)
 }
 
-/** Adds a zero-width break opportunity after each separator that sits between digits. */
-internal fun breakAfterGroupSeparators(text: String): String = buildString(text.length + 4) {
+/** Add wrap points after grouping separators and between an amount and its currency. */
+internal fun breakAfterGroupSeparators(text: String, groupingSeparator: Char): String = buildString(text.length + 4) {
     text.forEachIndexed { i, c ->
         append(c)
-        val between = i > 0 && i < text.lastIndex && text[i - 1].isDigit() && text[i + 1].isDigit()
-        if (between && c in ".,'’\u00a0") append('\u200B')
+        if (i == 0 || i == text.lastIndex) return@forEachIndexed
+        val before = text[i - 1]
+        val after = text[i + 1]
+        val grouping = c == groupingSeparator && before.isDigit() && after.isDigit()
+        val currencyGap = c in "\u00a0\u202f" && (before.isDigit() != after.isDigit())
+        if (grouping || currencyGap) append('\u200B')
     }
 }
 

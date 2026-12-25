@@ -1,3 +1,4 @@
+import { AllTimeHistoryStatus } from '@/components/AllTimeHistoryStatus';
 import { CategoryBudgetInsights } from '@/components/CategoryBudgets';
 import { useMemo } from 'react';
 import { EmptyState, LoadingListSkeleton, PageTitle, maskAmount } from '@/components/ui';
@@ -33,12 +34,13 @@ export function InsightsView({
 }) {
   const { t } = useTranslation();
   const currency = usePreferencesStore((s) => s.currency);
-  const { uiState, categories, budgetExpenses, budgetIncomplete, showCategoryBudgets, budgetCutoffMillis, actualExpense, upcomingExpense, upcomingIncome, periodOptions, setAnalyticsPeriod, reload } = useInsightsViewModel();
+  const { uiState, historyStatus, categories, budgetExpenses, budgetIncomplete, periodIncomplete, showCategoryBudgets, budgetCutoffMillis, actualExpense, upcomingExpense, upcomingIncome, periodOptions, setAnalyticsPeriod, reload } = useInsightsViewModel();
   const haptics = useHaptics();
   const hasData =
     uiState.totalExpenses > 0 ||
     uiState.totalIncome > 0 ||
-    uiState.totalTransfers > 0;
+    uiState.totalTransfers > 0 ||
+    (uiState.pace?.pendingRecurring ?? 0) > 0;
   const loading = uiState.loading;
 
   const selectedOption = useMemo(
@@ -70,6 +72,10 @@ export function InsightsView({
               />
             </div>
 
+            <AllTimeHistoryStatus status={historyStatus} refresh={() => void reload()} />
+            {!loading && periodIncomplete ? (
+              <p className="data-truncated-notice" role="status">{t('insightsCacheIncomplete')}</p>
+            ) : null}
             {uiState.dataTruncated ? (
               <p className="data-truncated-notice" role="status">{t('dataTruncatedNotice')}</p>
             ) : null}
@@ -115,17 +121,19 @@ export function InsightsView({
               ) : null}
               {!hasData ? (
             <>
-            <EmptyState
-              title={t('billsEmptyTitle')}
-              subtitle={t('billsEmptySubtitle')}
-              action={
-                onAdd ? (
-                  <button type="button" className="btn btn-primary" onClick={onAdd}>
-                    {t('navAdd')}
-                  </button>
-                ) : undefined
-              }
-            />
+            {!periodIncomplete && (!historyStatus || historyStatus.verified) && (
+              <EmptyState
+                title={t('billsEmptyTitle')}
+                subtitle={t('billsEmptySubtitle')}
+                action={
+                  onAdd ? (
+                    <button type="button" className="btn btn-primary" onClick={onAdd}>
+                      {t('navAdd')}
+                    </button>
+                  ) : undefined
+                }
+              />
+            )}
             {/* Budgets are set per month and still mean something with no transactions in the
                 period (nothing spent yet), so the card is not part of what "no data" hides. */}
             {showCategoryBudgets ? (
@@ -449,7 +457,6 @@ function SpendingPaceCard({ pace, currency }: { pace: SpendingPace; currency: st
   const fmt = (value: number) => maskAmount(formatAmount(value, currency, true, locale), privacyMode);
   const pct = Math.min(Math.round((pace.daysElapsed / pace.daysInMonth) * 100), 100);
   const isOverBudget = pace.projectedOverBudget !== null && pace.projectedOverBudget > 0;
-  const isCompleted = pace.daysElapsed >= pace.daysInMonth;
   // Approved warning rule: only an actual overspend is red; a projection over budget
   // while actual spending is still within it is amber.
   const alertClass = pace.actualOverBudget ? 'insights-badge--alert' : 'insights-badge--warning';
@@ -458,13 +465,13 @@ function SpendingPaceCard({ pace, currency }: { pace: SpendingPace; currency: st
     <div className="insights-metric-card card">
       <div className="insights-metric-card__header">
         <span className="insights-metric-card__title">{t('insightsPaceTitle')}</span>
-        {isCompleted ? (
+        {pace.periodComplete ? (
           <span className="insights-badge insights-badge--neutral">{t('insightsMonthCompleted')}</span>
         ) : isOverBudget ? (
           <span className={`insights-badge ${alertClass}`}>
             {t('insightsProjectedOverBudget', { amount: fmt(pace.projectedOverBudget!) })}
           </span>
-        ) : pace.budget ? (
+        ) : pace.budget && pace.daysElapsed > 0 && !pace.actualOverBudget ? (
           <span className="insights-badge insights-badge--success">{t('insightsOnTrackBudget')}</span>
         ) : (
           <span className="insights-badge insights-badge--neutral">
@@ -486,8 +493,15 @@ function SpendingPaceCard({ pace, currency }: { pace: SpendingPace; currency: st
         </div>
       </div>
 
-      {!isCompleted && pace.fixedExpenses > 0 ? (
+      {!pace.periodComplete && pace.fixedExpenses > 0 ? (
         <p className="insights-metric-card__footnote tabular-nums">{t('insightsPaceFixedNote', { amount: fmt(pace.fixedExpenses) })}</p>
+      ) : null}
+
+      {(pace.overdueRecurring ?? 0) > 0 ? (
+        <p className="insights-metric-card__footnote tabular-nums">{t('insightsPaceOverdueNote', { amount: fmt(pace.overdueRecurring!) })}</p>
+      ) : null}
+      {pace.inferredRecurringPayment ? (
+        <p className="insights-metric-card__footnote">{t('insightsPaceMatchNote')}</p>
       ) : null}
 
       <div className="insights-metric-card__progress">

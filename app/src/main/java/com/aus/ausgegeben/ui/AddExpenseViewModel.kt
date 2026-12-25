@@ -15,6 +15,7 @@ import com.aus.ausgegeben.util.AnalyticsPeriod
 import com.aus.ausgegeben.util.CurrencyUtils
 import com.aus.ausgegeben.util.dateRangeMillis
 import com.aus.ausgegeben.util.datePickerMillisToLocalDayStart
+import com.aus.ausgegeben.util.startOfTomorrowMillis
 import com.aus.ausgegeben.util.runSuspendCatching
 import com.aus.ausgegeben.util.withLocalTimeOfDay
 import kotlinx.coroutines.CancellationException
@@ -58,6 +59,7 @@ class AddExpenseViewModel @Inject constructor(
         private const val DRAFT_VERSION = 1
         private const val KEY_VERSION = "draft.version"
         private const val KEY_OWNER = "draft.ownerUid"
+        private const val KEY_SUBMISSION = "draft.submissionId"
         private const val KEY_AMOUNT = "draft.amount"
         private const val KEY_NOTE = "draft.note"
         private const val KEY_CATEGORY_ID = "draft.categoryId"
@@ -110,6 +112,9 @@ class AddExpenseViewModel @Inject constructor(
 
     /** Account whose draft is in this (activity-scoped) editor; guards cross-account restore. */
     private var draftOwnerUid: String? = null
+    private var activeSave: Any? = null
+    private data class DraftSubmission(val id: String, val form: TransactionDraftSnapshot)
+    private var submission: DraftSubmission? = null
     /** Resolves a restored category id once the category list arrives; cancelled on reset. */
     private var categoryResolveJob: Job? = null
     /** Preserves a restored category id while waiting for categories flow to emit (prevents persistDraft wipe). */
@@ -196,24 +201,29 @@ class AddExpenseViewModel @Inject constructor(
         )
 
     fun onAmountChange(newAmount: String) {
+        if (_isSaving.value) return
         _amount.value = newAmount
     }
 
     fun onNoteChange(newNote: String) {
+        if (_isSaving.value) return
         _note.value = newNote
     }
 
     fun onCategorySelect(category: Category) {
+        if (_isSaving.value) return
         pendingRestoredCategoryId = null
         _selectedCategory.value = category
     }
 
     fun clearCategorySelection() {
+        if (_isSaving.value) return
         pendingRestoredCategoryId = null
         _selectedCategory.value = null
     }
 
     fun onDateChange(millis: Long) {
+        if (_isSaving.value) return
         // Keep the time of day the transaction already has: its original time when
         // editing, the time the form was opened for a new one.
         _dateMillis.value = withLocalTimeOfDay(datePickerMillisToLocalDayStart(millis), _dateMillis.value)
@@ -223,6 +233,8 @@ class AddExpenseViewModel @Inject constructor(
         // Set before touching any field: the draft-persistence collector must not write a
         // half-populated edit (new id, old amount) if it runs between these assignments.
         _isDraftLoading.value = true
+        invalidateDraftSubmission()
+        pendingRestoredCategoryId = null
         categoryResolveJob?.cancel()
         categoryResolveJob = null
         _editingExpenseId.value = expense.id
@@ -256,24 +268,32 @@ class AddExpenseViewModel @Inject constructor(
         onBudgetAlert: ((String) -> Unit)? = null,
         currentUid: String? = null
     ) {
-        if (!_isSaving.compareAndSet(expect = false, update = true)) return // SECURE: Idempotency check
+        if (!_isSaving.compareAndSet(expect = false, update = true)) return
+        val save = Any()
+        activeSave = save
 
         val category = _selectedCategory.value
         val app = getApplication<Application>()
-        val boundUid = _editingOwnerUid.value
-        if (boundUid != null && currentUid != null && boundUid != currentUid) {
-            _isSaving.value = false
+        val repositoryUid = expenseActions.currentRecordAccountId
+        val owner = _editingOwnerUid.value ?: draftOwnerUid ?: currentUid ?: repositoryUid
+        fun stillCurrent() = activeSave === save &&
+            (repositoryUid == null || expenseActions.currentRecordAccountId == repositoryUid)
+        if ((currentUid != null && owner != currentUid) || (repositoryUid != null && owner != repositoryUid)) {
+            releaseSave(save)
             onError(app.getString(R.string.auth_error_generic))
             return
         }
+        val form = currentSnapshot(type)
+        val editingId = _editingExpenseId.value
+        val original = editingOriginal
 
         when {
             category == null -> {
-                _isSaving.value = false
+                releaseSave(save)
                 onError(app.getString(R.string.error_select_category))
             }
             category.transactionType != type.storageKey -> {
-                _isSaving.value = false
+                releaseSave(save)
                 onError(
                     app.getString(
                         R.string.error_category_type_mismatch,
@@ -283,19 +303,19 @@ class AddExpenseViewModel @Inject constructor(
             }
             else -> viewModelScope.launch {
                 try {
-                    val amt = CurrencyUtils.parseAmount(_amount.value) ?: 0.0
+                    if (!stillCurrent()) return@launch
+                    val amt = CurrencyUtils.parseAmount(form.amountText) ?: 0.0
                     if (amt <= 0 || amt >= 1e9) {
-                        _isSaving.value = false
+                        releaseSave(save)
                         onError(app.getString(R.string.error_amount_required))
                         return@launch
                     }
-                    val editingId = _editingExpenseId.value
                     val expense = Expense(
                         id = editingId ?: "",
                         amount = kotlin.math.abs(amt),
-                        dateMillis = _dateMillis.value,
+                        dateMillis = form.dateMillis,
                         categoryId = category.id,
-                        note = _note.value.trim(),
+                        note = form.note.trim(),
                         transactionType = type.storageKey
                     )
                     // After write, month sum already includes the saved doc — exclude its id
@@ -304,19 +324,18 @@ class AddExpenseViewModel @Inject constructor(
                     val excludeIdForBudget: String
                     val saveError: Throwable?
                     if (editingId != null) {
-                        val result = expenseActions.updateExpense(expense, editingOriginal)
+                        val result = expenseActions.updateExpenseForAccount(expense, original, owner)
                         excludeIdForBudget = editingId
                         saveError = result.exceptionOrNull()
                     } else {
-                        // A fresh operation id per explicit Save tap — never derived from
-                        // the field values — so two genuinely distinct transactions can
-                        // never be collapsed into one, even if every field happens to
-                        // match (DATA-1). Persisted before Firestore is called so a crash
-                        // between the write landing and this journal entry being cleared
-                        // is reconciled (not resubmitted) on next sign-in; see
-                        // AppRepository.ensureSeeded().
-                        val operationId = preferenceManager.beginExpenseSubmission()
-                        val result = expenseActions.insertExpense(expense, operationId)
+                        // Only the unchanged, restored draft may retry this operation. A new
+                        // draft still receives a fresh ID even when all of its values are identical.
+                        val operationId = submission?.takeIf { it.form == form }?.id
+                            ?: preferenceManager.beginExpenseSubmission(owner)
+                        if (!stillCurrent()) return@launch
+                        submission = DraftSubmission(operationId, form)
+                        persistDraft()
+                        val result = expenseActions.insertExpenseForAccount(expense, operationId, owner)
                         excludeIdForBudget = result.getOrNull().orEmpty()
                         saveError = result.exceptionOrNull()
                         if (saveError == null) {
@@ -330,29 +349,43 @@ class AddExpenseViewModel @Inject constructor(
                         }
                     }
 
+                    if (!stillCurrent()) return@launch
                     if (saveError == null) {
                         // Budget projection is best-effort — must not look like a failed save
                         // after the write already succeeded (web parity).
                         runSuspendCatching { checkBudgetAlert(type, amt, expense.dateMillis, excludeIdForBudget) }
-                            .onSuccess { alert -> alert?.let { onBudgetAlert?.invoke(it) } }
+                            .onSuccess { alert -> if (stillCurrent()) alert?.let { onBudgetAlert?.invoke(it) } }
                             .onFailure { e ->
                                 Log.w(TAG, "budget check failed", e)
-                                onBudgetAlert?.invoke(app.getString(R.string.error_budget_check_failed))
+                                if (stillCurrent()) onBudgetAlert?.invoke(app.getString(R.string.error_budget_check_failed))
                             }
-                        resetForm()
-                        onSuccess()
+                        if (stillCurrent()) {
+                            resetForm()
+                            onSuccess()
+                        }
                     } else {
                         onError(saveErrorMessage(app, saveError.message))
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (e: Exception) {
-                    onError(saveErrorMessage(app, e.message))
+                    if (stillCurrent()) onError(saveErrorMessage(app, e.message))
                 } finally {
-                    _isSaving.value = false
+                    releaseSave(save)
                 }
             }
         }
+    }
+
+    private fun releaseSave(save: Any) {
+        if (activeSave !== save) return
+        activeSave = null
+        _isSaving.value = false
+    }
+
+    private fun invalidateDraftSubmission() {
+        submission = null
+        activeSave?.let(::releaseSave)
     }
 
     private fun saveErrorMessage(app: Application, message: String?): String = when (message) {
@@ -368,13 +401,13 @@ class AddExpenseViewModel @Inject constructor(
         excludeExpenseId: String,
     ): String? {
         if (type != TransactionType.EXPENSE) return null
-        // The monthly budget only covers this month. A transaction dated in another month
-        // never adds to this month's spend, so projecting spent + newAmount for it raised a
-        // false "budget exceeded" alert for every backdated (or forward-dated) entry.
-        val thisMonth = AnalyticsPeriod.THIS_MONTH.dateRangeMillis() ?: return null
-        if (dateMillis !in thisMonth.first until thisMonth.second) return null
+        val now = System.currentTimeMillis()
+        val (start, end) = AnalyticsPeriod.THIS_MONTH.dateRangeMillis(now) ?: return null
+        // Saving a scheduled row should leave the actual-spending status unchanged.
+        val spentToDateEnd = minOf(end, startOfTomorrowMillis(now))
+        if (dateMillis !in start until spentToDateEnd) return null
         val budget = preferenceManager.monthlyBudgetFlow.first() ?: return null
-        val spent = expenseActions.sumMonthExpenses(excludeExpenseId)
+        val spent = expenseActions.sumMonthExpenses(start, spentToDateEnd, excludeExpenseId)
         val projectedMinor = CurrencyUtils.toMinorUnits(spent) + CurrencyUtils.toMinorUnits(newAmount)
         if (projectedMinor <= CurrencyUtils.toMinorUnits(budget)) return null
         val projected = CurrencyUtils.fromMinorUnits(projectedMinor)
@@ -388,6 +421,8 @@ class AddExpenseViewModel @Inject constructor(
     }
 
     fun resetForm() {
+        invalidateDraftSubmission()
+        pendingRestoredCategoryId = null
         categoryResolveJob?.cancel()
         categoryResolveJob = null
         clearSavedDraft()
@@ -408,6 +443,7 @@ class AddExpenseViewModel @Inject constructor(
 
     /** The editor's type tab; persisted so a restored draft keeps the selected type. */
     fun setDraftType(type: TransactionType) {
+        if (_isSaving.value) return
         if (_draftType.value != type) _draftType.value = type
     }
 
@@ -433,8 +469,7 @@ class AddExpenseViewModel @Inject constructor(
         if (savedStateHandle.get<Int>(KEY_VERSION) != DRAFT_VERSION) return
         draftOwnerUid = savedStateHandle.get<String>(KEY_OWNER)
         _amount.value = savedStateHandle.get<String>(KEY_AMOUNT)
-            ?.take(40)
-            ?.takeIf { it.isNotBlank() }
+            ?.takeIf { it.length <= 40 && it.isNotBlank() }
             ?: "0"
         _note.value = savedStateHandle.get<String>(KEY_NOTE)?.take(2000) ?: ""
         _dateMillis.value = savedStateHandle.get<Long>(KEY_DATE)
@@ -488,6 +523,9 @@ class AddExpenseViewModel @Inject constructor(
         }
 
         pendingRestoredCategoryId = restoredCategoryId
+        submission = savedStateHandle.get<String>(KEY_SUBMISSION)
+            ?.takeIf { it.isNotBlank() && it.length <= 64 && draftOwnerUid != null && !isEditing }
+            ?.let { DraftSubmission(it, currentSnapshot(_draftType.value)) }
         _isDraftLoading.value = false
         if (restoredCategoryId != null) resolveRestoredCategory(restoredCategoryId)
     }
@@ -495,6 +533,7 @@ class AddExpenseViewModel @Inject constructor(
     /** Persist the current draft; a pristine new form leaves no state behind. */
     private fun persistDraft() {
         val current = currentSnapshot(_draftType.value)
+        if (submission?.form != current) submission = null
         val base = baseline
         if (_editingExpenseId.value == null && base != null &&
             !isTransactionDraftDirty(base, current)
@@ -505,7 +544,8 @@ class AddExpenseViewModel @Inject constructor(
 
         savedStateHandle[KEY_VERSION] = DRAFT_VERSION
         putString(KEY_OWNER, draftOwnerUid)
-        savedStateHandle[KEY_AMOUNT] = _amount.value.take(40)
+        putString(KEY_SUBMISSION, submission?.id)
+        savedStateHandle[KEY_AMOUNT] = _amount.value.takeIf { it.length <= 40 } ?: "0"
         savedStateHandle[KEY_NOTE] = _note.value.take(2000)
         putString(KEY_CATEGORY_ID, _selectedCategory.value?.id ?: pendingRestoredCategoryId)
         savedStateHandle[KEY_DATE] = _dateMillis.value

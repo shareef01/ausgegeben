@@ -7,7 +7,7 @@ import android.util.Log
 import com.aus.ausgegeben.BuildConfig
 import com.aus.ausgegeben.R
 import com.aus.ausgegeben.data.auth.AuthActions
-import com.aus.ausgegeben.data.auth.PendingWritesOnSignOutException
+import com.aus.ausgegeben.data.auth.SignOutResult
 import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.FirebaseTooManyRequestsException
 import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
@@ -202,32 +202,21 @@ class AuthViewModel @Inject constructor(
         }
     }
 
-    fun signOut(onFailure: (String) -> Unit = {}, onComplete: () -> Unit = {}) {
+    fun signOut(onOutcome: (String?) -> Unit = {}) {
         viewModelScope.launch {
-            try {
-                authRepository.signOut()
-                _uiState.update {
-                    it.copy(
-                        email = "",
-                        password = "",
-                        confirmPassword = "",
-                        passwordVisible = false,
-                        errorMessage = null,
-                    )
-                }
-                onComplete()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (e: Exception) {
-                val message = appString(
-                    if (e is PendingWritesOnSignOutException) R.string.settings_sign_out_pending_writes
-                    else R.string.settings_local_cleanup_failed,
+            val result = authRepository.signOut()
+            val message = when (result) {
+                SignOutResult.SignedOut -> null
+                SignOutResult.StorageRetained -> appString(R.string.settings_local_cleanup_failed)
+                SignOutResult.LocalCleanupFailed -> appString(R.string.settings_sign_out_cleanup_incomplete)
+                is SignOutResult.AuthenticationActive -> appString(
+                    if (result.writesPending) R.string.settings_sign_out_pending_writes
+                    else R.string.settings_sign_out_failed,
                 )
-                _uiState.update {
-                    it.copy(errorMessage = message)
-                }
-                onFailure(message)
             }
+            if (result !is SignOutResult.AuthenticationActive) clearCredentials(includeEmail = true)
+            _uiState.update { it.copy(errorMessage = message) }
+            onOutcome(message)
         }
     }
 

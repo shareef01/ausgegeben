@@ -9,13 +9,12 @@ import com.aus.ausgegeben.data.FirestoreClient
 import com.aus.ausgegeben.data.entity.Category
 import com.aus.ausgegeben.data.entity.Expense
 import com.aus.ausgegeben.data.auth.AuthRepository
-import com.aus.ausgegeben.util.AnalyticsPeriod
 import com.aus.ausgegeben.util.BackupFormat
 import com.aus.ausgegeben.util.CategoryDedupe
+import com.aus.ausgegeben.util.ConnectivityObserver
 import com.aus.ausgegeben.util.CurrencyUtils
 import com.aus.ausgegeben.util.RestoreUtils
 import com.aus.ausgegeben.util.ReplacePlanner
-import com.aus.ausgegeben.util.dateRangeMillis
 import com.aus.ausgegeben.util.expenseDocumentId
 import com.aus.ausgegeben.util.runSuspendCatching
 import com.google.firebase.firestore.AggregateField
@@ -97,8 +96,6 @@ class AppRepository @Inject constructor(
             override fun expenseFromDoc(doc: DocumentSnapshot) = this@AppRepository.expenseFromDoc(doc)
             override fun legacyExpenseFields(m: Map<String, Any?>) = this@AppRepository.legacyExpenseFields(m)
             override fun roundAmount(amount: Double) = this@AppRepository.roundAmount(amount)
-            override suspend fun getCategoryBudgets(u: String) = this@AppRepository.getCategoryBudgets(u)
-            override suspend fun getRecurringTemplatesForCapture(u: String) = recurringRepository.getAll(u)
             override suspend fun applyBudgetCollection(
                 u: String,
                 budgets: List<com.aus.ausgegeben.data.entity.CategoryBudget>,
@@ -288,29 +285,21 @@ class AppRepository @Inject constructor(
         ).await()
     }
 
-    /**
-     * Same two steps [AuthRepository.signOut] performs, callable on the deletion path.
-     * A failure is returned separately from cloud/Auth deletion so the UI can truthfully
-     * report that the account is gone while local financial cache removal is unconfirmed.
-     */
-    override suspend fun clearAccountLocalState(): Result<Unit> {
+    override suspend fun clearAccountLocalState(deletedUid: String): Result<Unit> {
         var firstFailure: Throwable? = null
-        val previousUid = uid()
         runSuspendCatching {
-            com.aus.ausgegeben.notification.ReminderScheduler.cancel(appContext)
+            preferenceManager.clearExpenseJournal(deletedUid)
+        }.onFailure { firstFailure = it }
+        runSuspendCatching {
+            recurringRepository.clearIssuesForOwner(deletedUid)
         }.onFailure { if (firstFailure == null) firstFailure = it }
-        if (previousUid != null) {
+        if (uid() == null) {
             runSuspendCatching {
-                recurringRepository.clearIssuesForOwner(previousUid)
+                com.aus.ausgegeben.notification.ReminderScheduler.cancel(appContext)
+                preferenceManager.clearAccountLocalState(retainJournal = true)
             }.onFailure { if (firstFailure == null) firstFailure = it }
         }
-        runSuspendCatching {
-            preferenceManager.clearAccountLocalState()
-        }.onFailure { if (firstFailure == null) firstFailure = it }
-        runSuspendCatching {
-            firestoreClient.clearOfflineCache()
-        }.onFailure { if (firstFailure == null) firstFailure = it }
-        return firstFailure?.let { Result.failure(it) } ?: Result.success(Unit)
+        return Result.failure(firstFailure ?: FirestoreStorageRetainedException())
     }
 
     suspend fun ensureSeeded() {
@@ -337,7 +326,12 @@ class AppRepository @Inject constructor(
             // that already succeeded, never collide with a later, unrelated submission.
             // See DATA-1.
             runSuspendCatching {
-                preferenceManager.reconcilePendingExpenseSubmissions { operationId ->
+                firestoreClient.withExpenseWriteLock {
+                    if (uid() != u) return@withExpenseWriteLock
+                    preferenceManager.restoreExpenseJournal(u)
+                }
+                preferenceManager.reconcileExpenseJournal(u) { operationId ->
+                    if (uid() != u) throw IllegalStateException("AUTH_ACCOUNT_CHANGED")
                     expDoc(u, expenseDocumentId(operationId)).get(Source.SERVER).await().exists()
                 }
             }.onFailure { e -> Log.w(TAG, "pending submission reconciliation failed", e) }
@@ -780,12 +774,17 @@ class AppRepository @Inject constructor(
         val all = mutableListOf<Expense>()
         var last: DocumentSnapshot? = null
         while (true) {
-            var query = expCol(u).orderBy("dateMillis", Query.Direction.DESCENDING)
+            var query = expCol(u).orderBy(FieldPath.documentId())
             if (last != null) query = query.startAfter(last)
             val snap = query.limit(pageSize).get(Source.SERVER).await()
             check(uid() == u) { "AUTH_ACCOUNT_CHANGED" }
+            check(!snap.metadata.hasPendingWrites()) { "EXPENSE_EXPORT_PENDING_WRITES" }
             if (snap.isEmpty) break
-            snap.documents.mapNotNullTo(all) { doc -> expenseFromDoc(doc)?.takeIf { !it.deleted } }
+            for (doc in snap.documents) {
+                if (doc.get("deleted") == true) continue
+                val expense = expenseFromDoc(doc) ?: error("EXPENSE_EXPORT_UNSUPPORTED: ${doc.id}")
+                all.add(expense)
+            }
             if (snap.size() < pageSize) break
             last = snap.documents.last()
         }
@@ -795,16 +794,27 @@ class AppRepository @Inject constructor(
     /** Categories for a backup, read from the server rather than the listener's first emission. */
     suspend fun getCategoriesForBackup(u: String): List<Category> {
         check(uid() == u) { "AUTH_ACCOUNT_CHANGED" }
-        val snap = catCol(u).orderBy("sortOrder").get(Source.SERVER).await()
+        val snap = catCol(u).get(Source.SERVER).await()
         check(uid() == u) { "AUTH_ACCOUNT_CHANGED" }
-        return snap.documents.mapNotNull { categoryFromDoc(it) }
+        check(!snap.metadata.hasPendingWrites()) { "CATEGORY_EXPORT_PENDING_WRITES" }
+        return snap.documents.map { categoryFromDoc(it) ?: error("CATEGORY_EXPORT_UNSUPPORTED: ${it.id}") }
+    }
+
+    suspend fun getExpensesForCsv(u: String): Pair<List<Expense>, Boolean> {
+        check(uid() == u) { "AUTH_ACCOUNT_CHANGED" }
+        val snap = expCol(u).orderBy("dateMillis", Query.Direction.DESCENDING)
+            .limit(ALL_EXPENSES_CAP + 1).get(Source.SERVER).await()
+        check(uid() == u) { "AUTH_ACCOUNT_CHANGED" }
+        check(!snap.metadata.hasPendingWrites()) { "EXPENSE_EXPORT_PENDING_WRITES" }
+        val rows = snap.documents.take(ALL_EXPENSES_CAP.toInt()).mapNotNull { expenseFromDoc(it)?.takeUnless(Expense::deleted) }
+        return rows to (snap.size() > ALL_EXPENSES_CAP.toInt())
     }
 
     suspend fun getRecurringBackupSection(u: String): RecurringBackupSection {
         check(uid() == u) { "AUTH_ACCOUNT_CHANGED" }
         return RecurringBackupSection(
-            templates = recurringRepository.getAll(u),
-            receipts = recurringRepository.getReceipts(u),
+            templates = recurringRepository.getAll(u, forBackup = true),
+            receipts = recurringRepository.getReceipts(u, forBackup = true),
         )
     }
 
@@ -818,10 +828,11 @@ class AppRepository @Inject constructor(
         d.id, d.getDouble("monthlyLimit") ?: 0.0,
         (d.getLong("warningThresholdPercent") ?: 80).toInt(), d.getLong("updatedAt") ?: 0,
     )
-    suspend fun getCategoryBudgets(u: String): List<com.aus.ausgegeben.data.entity.CategoryBudget> {
+    suspend fun getCategoryBudgets(u: String, forBackup: Boolean = false): List<com.aus.ausgegeben.data.entity.CategoryBudget> {
         check(uid() == u) { "AUTH_ACCOUNT_CHANGED" }
         val snapshot = budgetCol(u).get(Source.SERVER).await()
         check(uid() == u) { "AUTH_ACCOUNT_CHANGED" }
+        check(!forBackup || !snapshot.metadata.hasPendingWrites()) { "BUDGET_EXPORT_PENDING_WRITES" }
         return snapshot.documents.map(::budgetFromDoc)
     }
     override val categoryBudgets: Flow<BudgetSnapshot> = perUserFlow(BudgetSnapshot()) { u ->
@@ -829,7 +840,7 @@ class AppRepository @Inject constructor(
             val active = java.util.concurrent.atomic.AtomicBoolean(true)
             val sub = budgetCol(u).addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snap, error ->
                 if (active.get() && uid() == u) {
-                    trySend(if (snap != null) BudgetSnapshot(snap.documents.map(::budgetFromDoc), snap.metadata.isFromCache)
+                    trySend(if (snap != null) BudgetSnapshot(snap.documents.map(::budgetFromDoc), snap.metadata.isFromCache || snap.metadata.hasPendingWrites())
                         else BudgetSnapshot(error = error != null))
                 }
             }
@@ -906,6 +917,9 @@ class AppRepository @Inject constructor(
     override suspend fun insertExpense(expense: Expense, idempotencyKey: String?): Result<String> =
         insertExpenseScoped(expense, idempotencyKey, null)
 
+    override suspend fun insertExpenseForAccount(expense: Expense, idempotencyKey: String, expectedUid: String?): Result<String> =
+        insertExpenseScoped(expense, idempotencyKey, expectedUid)
+
     /**
      * Wait for a write's server acknowledgement, but only up to [graceMs].
      *
@@ -936,8 +950,8 @@ class AppRepository @Inject constructor(
             submit()
         }
 
-    private suspend fun readExpenseRestore(uid: String): DocumentSnapshot? = try {
-        restoreOpDoc(uid).get().await()
+    private suspend fun readExpenseRestore(uid: String, source: Source = Source.DEFAULT): DocumentSnapshot? = try {
+        restoreOpDoc(uid).get(source).await()
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
@@ -957,7 +971,11 @@ class AppRepository @Inject constructor(
         val u = uid() ?: throw IllegalStateException("Not signed in")
         check(expectedUid == null || u == expectedUid) { "AUTH_ACCOUNT_CHANGED" }
         requireVerifiedEmail()
-        val operation = readExpenseRestore(u)
+        // With no network, every server read or transaction below only delays the durable
+        // local write, and a process killed in that window loses the entry (web parity).
+        val offline = ConnectivityObserver.isKnownOffline(appContext)
+        val source = if (offline) Source.CACHE else Source.DEFAULT
+        val operation = readExpenseRestore(u, source)
         if (isActiveExpenseRestore(operation)) {
             throw IllegalStateException("ACCOUNT_RESTORE_IN_PROGRESS")
         }
@@ -969,7 +987,7 @@ class AppRepository @Inject constructor(
                 expCol(u)
                     .whereEqualTo("idempotencyKey", idempotencyKey)
                     .limit(1)
-                    .get()
+                    .get(source)
                     .await()
             } catch (_: Exception) { null }
             existing?.documents?.firstOrNull()?.let { return@runSuspendCatching it.id }
@@ -988,6 +1006,11 @@ class AppRepository @Inject constructor(
             // Cache-first lookup to allow offline idempotent insertion
             val cached = try { ref.get(Source.CACHE).await() } catch (_: Exception) { null }
             if (cached != null && cached.exists()) return@runSuspendCatching id
+
+            if (offline) {
+                submitExpenseWrite(u) { ref.set(payload) }.awaitOrQueue(0L)
+                return@runSuspendCatching id
+            }
 
             try {
                 submitExpenseWrite(u) {
@@ -1026,8 +1049,12 @@ class AppRepository @Inject constructor(
         id
     }
 
-    override suspend fun updateExpense(expense: Expense, original: Expense?): Result<Unit> = runSuspendCatching {
+    override suspend fun updateExpense(expense: Expense, original: Expense?): Result<Unit> =
+        updateExpenseForAccount(expense, original, null)
+
+    override suspend fun updateExpenseForAccount(expense: Expense, original: Expense?, expectedUid: String?): Result<Unit> = runSuspendCatching {
         val u = uid() ?: throw IllegalStateException("Not signed in")
+        check(expectedUid == null || u == expectedUid) { "AUTH_ACCOUNT_CHANGED" }
         requireVerifiedEmail()
         val operation = readExpenseRestore(u)
         if (isActiveExpenseRestore(operation)) {
@@ -1168,12 +1195,11 @@ class AppRepository @Inject constructor(
         }
     }
 
-    override suspend fun sumMonthExpenses(excludeExpenseId: String): Double {
-        val range = AnalyticsPeriod.THIS_MONTH.dateRangeMillis() ?: return 0.0
-        val u = uid() ?: return 0.0
+    override suspend fun sumMonthExpenses(startMillis: Long, endMillis: Long, excludeExpenseId: String): Double {
+        val u = uid() ?: throw IllegalStateException("Not signed in")
         val scoped = expCol(u)
-            .whereGreaterThanOrEqualTo("dateMillis", range.first)
-            .whereLessThan("dateMillis", range.second)
+            .whereGreaterThanOrEqualTo("dateMillis", startMillis)
+            .whereLessThan("dateMillis", endMillis)
             .whereEqualTo("transactionType", "expense")
 
         // sum() has no way to skip the legacy soft-deleted rows in a single pass:
@@ -1189,34 +1215,23 @@ class AppRepository @Inject constructor(
         // runtime and nowhere else — the emulator invents indexes on demand, and the
         // caller swallows the error, so only a real device with a budget set shows it.
         val sumField = AggregateField.sum("amount")
-        var totalMinor = try {
-            val liveSnap = scoped.aggregate(sumField).get(AggregateSource.SERVER).await()
-            val deletedSnap = scoped.whereEqualTo("deleted", true)
-                .aggregate(sumField).get(AggregateSource.SERVER).await()
-            val liveSum = (liveSnap.get(sumField) as? Number)?.toDouble() ?: 0.0
-            val deletedSum = (deletedSnap.get(sumField) as? Number)?.toDouble() ?: 0.0
-            CurrencyUtils.toMinorUnits(liveSum) - CurrencyUtils.toMinorUnits(deletedSum)
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            // Offline or network unavailable: fall back to calculating the sum from the local Firestore cache.
-            val cacheSnap = scoped.get(Source.CACHE).await()
-            cacheSnap.documents
-                .filter { it.getBoolean("deleted") != true }
-                .fold(0L) { acc, doc ->
-                    val amt = (doc.get("amount") as? Number)?.toDouble()
-                        ?: (doc.get("amount") as? String)?.toDoubleOrNull()
-                        ?: 0.0
-                    acc + CurrencyUtils.toMinorUnits(amt)
-                }
-        }
+        // A cache-only query may omit arbitrarily many rows. Let the caller disclose
+        // the failed budget check once the expense itself has been saved or queued.
+        val liveSnap = scoped.aggregate(sumField).get(AggregateSource.SERVER).await()
+        val deletedSnap = scoped.whereEqualTo("deleted", true)
+            .aggregate(sumField).get(AggregateSource.SERVER).await()
+        val liveSum = (liveSnap.get(sumField) as? Number)?.toDouble() ?: 0.0
+        val deletedSum = (deletedSnap.get(sumField) as? Number)?.toDouble() ?: 0.0
+        var totalMinor = CurrencyUtils.toMinorUnits(liveSum) - CurrencyUtils.toMinorUnits(deletedSum)
 
         if (excludeExpenseId.isNotEmpty()) {
-            val excluded = expDoc(u, excludeExpenseId).get().await()
+            val excluded = expDoc(u, excludeExpenseId).get(Source.SERVER).await()
+            check(!excluded.metadata.hasPendingWrites()) { "BUDGET_PENDING_WRITES" }
             val excludedDate = excluded.getLong("dateMillis")
             if (excluded.getString("transactionType") == "expense" &&
                 excluded.getBoolean("deleted") != true &&
                 excludedDate != null &&
-                excludedDate in range.first until range.second
+                excludedDate in startMillis until endMillis
             ) {
                 val excludedAmt = (excluded.get("amount") as? Number)?.toDouble()
                     ?: (excluded.get("amount") as? String)?.toDoubleOrNull()
@@ -1225,6 +1240,7 @@ class AppRepository @Inject constructor(
             }
         }
 
+        check(uid() == u) { "AUTH_ACCOUNT_CHANGED" }
         return CurrencyUtils.fromMinorUnits(kotlin.math.max(0L, totalMinor))
     }
 
@@ -1283,7 +1299,7 @@ class AppRepository @Inject constructor(
                             markRecordFailed(key, true)
                         }
                         if (snap != null) {
-                            markRecordIncomplete(key, snap.metadata.isFromCache)
+                            markRecordIncomplete(key, snap.metadata.isFromCache || snap.metadata.hasPendingWrites())
                             markRecordFailed(key, false)
                             trySend(snap.documents.mapNotNull { expenseFromDoc(it)?.takeIf { e -> !e.deleted } })
                         }
@@ -1298,36 +1314,42 @@ class AppRepository @Inject constructor(
         }
     }
 
-    override val allExpenses: Flow<List<Expense>> = perUserFlow(emptyList()) { u ->
+    override val allExpenses: Flow<List<Expense>> get() = analyticsExpenses.map { it.expenses }
+
+    override val analyticsExpenses: Flow<AnalyticsExpenseSnapshot> = perUserFlow(AnalyticsExpenseSnapshot()) { u ->
         callbackFlow {
+            var latest = AnalyticsExpenseSnapshot()
+            val active = java.util.concurrent.atomic.AtomicBoolean(true)
             val sub = expCol(u)
                 .orderBy("dateMillis", Query.Direction.DESCENDING)
                 .limit(ALL_EXPENSES_CAP + 1)
-                .addSnapshotListener { snap, error ->
+                .addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snap, error ->
+                    if (!active.get() || authRepository.currentUserId != u) return@addSnapshotListener
                     if (error != null) {
                         Log.w(TAG, "expenses listener error", error)
                         markListenerFailed(ListenerSource.ALL_EXPENSES)
+                        latest = latest.copy(provisional = true)
+                        trySend(latest)
                     }
                     if (snap != null) {
                         markListenerHealthy(ListenerSource.ALL_EXPENSES)
                         val docs = snap.documents
                         val truncated = docs.size > ALL_EXPENSES_CAP.toInt()
-                        if (truncated) {
-                            Log.w(TAG, "allExpenses capped at $ALL_EXPENSES_CAP rows")
-                        }
                         markTruncation(ListenerSource.ALL_EXPENSES, truncated)
-                        val limited = if (truncated) docs.take(ALL_EXPENSES_CAP.toInt()) else docs
-                        // Soft-deleted rows consume cap slots by design: `deleted`
-                        // is absent on most rows, so no server-side inequality
-                        // filter can express this exclusion without colliding
-                        // with the dateMillis ordering. Web's getAllExpensesCapped
-                        // behaves identically.
-                        trySend(limited.mapNotNull { doc ->
-                            expenseFromDoc(doc)?.takeIf { !it.deleted }
-                        })
+                        // Soft-deleted rows consume cap slots because older live rows may lack
+                        // the deleted field. Filter them before emitting the limited results.
+                        latest = AnalyticsExpenseSnapshot(
+                            expenses = docs.take(ALL_EXPENSES_CAP.toInt()).mapNotNull { doc ->
+                                expenseFromDoc(doc)?.takeIf { !it.deleted }
+                            },
+                            truncated = truncated,
+                            provisional = snap.metadata.isFromCache || snap.metadata.hasPendingWrites(),
+                        )
+                        trySend(latest)
                     }
                 }
             awaitClose {
+                active.set(false)
                 sub.remove()
                 markListenerHealthy(ListenerSource.ALL_EXPENSES)
                 markTruncation(ListenerSource.ALL_EXPENSES, false)

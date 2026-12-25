@@ -180,6 +180,221 @@
       "input": "1,069.50",
       "language": "en",
       "value": 1069.5
+    },
+    {
+      "input": "1234.56",
+      "language": "en",
+      "value": 1234.56
+    },
+    {
+      "input": "1234.56",
+      "language": "de",
+      "value": 1234.56
+    },
+    {
+      "input": "1234,56",
+      "language": "en",
+      "value": 1234.56
+    },
+    {
+      "input": "1234,56",
+      "language": "de",
+      "value": 1234.56
+    },
+    {
+      "input": "0.01",
+      "language": "en",
+      "value": 0.01
+    },
+    {
+      "input": "0.01",
+      "language": "de",
+      "value": 0.01
+    },
+    {
+      "input": "0,01",
+      "language": "en",
+      "value": 0.01
+    },
+    {
+      "input": "0,01",
+      "language": "de",
+      "value": 0.01
+    },
+    {
+      "input": ".50",
+      "language": "en",
+      "value": 0.5
+    },
+    {
+      "input": ".50",
+      "language": "de",
+      "value": 0.5
+    },
+    {
+      "input": ",50",
+      "language": "en",
+      "value": 0.5
+    },
+    {
+      "input": ",50",
+      "language": "de",
+      "value": 0.5
+    },
+    {
+      "input": "€1,234.56",
+      "language": "en",
+      "value": null
+    },
+    {
+      "input": "€1,234.56",
+      "language": "de",
+      "value": null
+    },
+    {
+      "input": "000012.50",
+      "language": "en",
+      "value": 12.5
+    },
+    {
+      "input": "000012.50",
+      "language": "de",
+      "value": 12.5
+    },
+    {
+      "input": "1..23",
+      "language": "en",
+      "value": null
+    },
+    {
+      "input": "1..23",
+      "language": "de",
+      "value": null
+    },
+    {
+      "input": "12.3456",
+      "language": "en",
+      "value": null
+    },
+    {
+      "input": "12.3456",
+      "language": "de",
+      "value": null
+    },
+    {
+      "input": "1 234,56",
+      "language": "en",
+      "value": null
+    },
+    {
+      "input": "1 234,56",
+      "language": "de",
+      "value": null
+    },
+    {
+      "input": "1 234,56",
+      "language": "en",
+      "value": null
+    },
+    {
+      "input": "1 234,56",
+      "language": "de",
+      "value": null
+    },
+    {
+      "input": " 12,50 ",
+      "language": "en",
+      "value": 12.5
+    },
+    {
+      "input": " 12,50 ",
+      "language": "de",
+      "value": 12.5
+    },
+    {
+      "input": "-12.50",
+      "language": "en",
+      "value": null
+    },
+    {
+      "input": "-12.50",
+      "language": "de",
+      "value": null
+    },
+    {
+      "input": "1e3",
+      "language": "en",
+      "value": null
+    },
+    {
+      "input": "١٢٫٥٠",
+      "language": "en",
+      "value": null
+    },
+    {
+      "input": "١٢٫٥٠",
+      "language": "de",
+      "value": null
+    },
+    {
+      "input": "999999999.99",
+      "language": "en",
+      "value": 999999999.99
+    },
+    {
+      "input": "999999999.99",
+      "language": "de",
+      "value": 999999999.99
+    },
+    {
+      "input": "1000000000",
+      "language": "en",
+      "value": 1000000000
+    },
+    {
+      "input": "1000000000",
+      "language": "de",
+      "value": 1000000000
+    },
+    {
+      "input": "90071992547409.93",
+      "language": "en",
+      "value": null
+    },
+    {
+      "input": "90071992547409.93",
+      "language": "de",
+      "value": null
+    },
+    {
+      "input": "90071992547409.90",
+      "language": "en",
+      "value": null
+    },
+    {
+      "input": "90071992547409.90",
+      "language": "de",
+      "value": null
+    },
+    {
+      "input": ".",
+      "language": "en",
+      "value": null
+    },
+    {
+      "input": ".",
+      "language": "de",
+      "value": null
+    },
+    {
+      "input": "00.00",
+      "language": "en",
+      "value": 0
+    },
+    {
+      "input": "00.00",
+      "language": "de",
+      "value": 0
     }
   ],
   "csv": [

@@ -12,7 +12,7 @@ object CurrencyUtils {
      * totals, and AmountRoundingTest all exercise the same formula — the test used to assert
      * against a private copy of it, so it could not catch a change here.
      */
-    fun toMinorUnits(amount: Double): Long = Math.round(amount * 100.0)
+    fun toMinorUnits(amount: Double): Long = if (amount.isFinite()) Math.round(amount * 100.0) else 0L
     fun fromMinorUnits(minor: Long): Double = minor / 100.0
     fun roundAmount(amount: Double): Double = fromMinorUnits(toMinorUnits(amount))
 
@@ -137,7 +137,10 @@ object CurrencyUtils {
         if (intPart.any { it !in '0'..'9' }) return null
         if (fraction != null && (fraction.length > 2 || fraction.any { it !in '0'..'9' })) return null
         if (intPart.isEmpty() && fraction.isNullOrEmpty()) return null
-        return "${intPart.ifEmpty { "0" }}.${fraction.orEmpty().ifEmpty { "0" }}".toDoubleOrNull()
+        val minor = (intPart + fraction.orEmpty().padEnd(2, '0')).toLongOrNull() ?: return null
+        if (minor > 9_007_199_254_740_991L) return null
+        val amount = fromMinorUnits(minor)
+        return amount.takeIf { toMinorUnits(it) == minor }
     }
 }
 

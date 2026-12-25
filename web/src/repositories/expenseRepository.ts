@@ -16,8 +16,8 @@ import { expenseDocumentId } from '@/utils/idempotency';
 import { fromMinorUnits, toMinorUnits } from '@/utils/money';
 import { KeyedSingleFlight } from '@/utils/keyedSingleFlight';
 import { reconcilePendingExpenseSubmissions } from '@/services/expenseSubmissionJournal';
-import { allTimeHistoryStore } from '@/services/allTimeHistoryStore';
-import { trackQueuedWrite } from '@/services/queuedWrites';
+import { allTimeHistoryStore, type HistoryStatus } from '@/services/allTimeHistoryStore';
+import { trackInFlightWrite, trackQueuedWrite } from '@/services/queuedWrites';
 import { expenseRecoveryGeneration, expenseWriteFence } from '@/services/restoreOperation';
 import {
   ACCOUNT_DELETION_DOC,
@@ -120,33 +120,12 @@ const DEFAULT_CATEGORIES: (t: (k: any) => string) => Omit<Category, 'id'>[] = (t
 
 const ensureSeededFlights = new KeyedSingleFlight<string>();
 
-/**
- * Shared result of the all-time scan.
- *
- * The TTL is a floor on how often the most expensive query in the app can run,
- * not a staleness policy: every local write clears the cache outright, so the
- * only thing the window can hide is a change made on another device — which the
- * all-time path never observed anyway, since it is a one-shot fetch with no
- * listener behind it.
- */
-const ALL_EXPENSES_CACHE_MS = 30_000;
-let allExpensesCache:
-  | { uid: string; max: number; at: number; result: { items: Expense[]; truncated: boolean } }
-  | null = null;
 let allExpensesInFlight:
   | { uid: string; max: number; promise: Promise<{ items: Expense[]; truncated: boolean }> }
   | null = null;
 
-function readAllExpensesCache(userId: string, max: number) {
-  if (!allExpensesCache) return null;
-  if (allExpensesCache.uid !== userId || allExpensesCache.max !== max) return null;
-  if (now() - allExpensesCache.at > ALL_EXPENSES_CACHE_MS) return null;
-  return allExpensesCache.result;
-}
-
 /** Any write invalidates the scan; sign-out must not leak one account's rows into the next. */
 export function invalidateAllExpensesCache() {
-  allExpensesCache = null;
   allExpensesInFlight = null;
 }
 
@@ -410,13 +389,15 @@ const QUEUED_WRITE_GRACE_MS = 4_000;
  * still throws, keeping online errors such as permission-denied visible to the caller.
  */
 async function settleOrQueue(ack: Promise<void>, graceMs = isKnownOffline() ? 0 : QUEUED_WRITE_GRACE_MS): Promise<'synced' | 'queued'> {
+  const owner = uid();
+  trackInFlightWrite(ack);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const queued = new Promise<'queued'>((resolve) => {
     timer = setTimeout(() => resolve('queued'), graceMs);
   });
   try {
     const outcome = await Promise.race([ack.then(() => 'synced' as const), queued]);
-    if (outcome === 'queued') trackQueuedWrite(ack);
+    if (outcome === 'queued' && owner === uid()) trackQueuedWrite(ack);
     return outcome;
   } finally {
     clearTimeout(timer);
@@ -469,27 +450,10 @@ export function pickDedupeMaster(group: Category[]): Category {
 
 export const expenseRepository = {
 
-  /**
-   * One-shot soft-capped expense fetch for Insights all-time / CSV export.
-   * Prefer onExpensesInRange for live UI — unbounded listeners burn Spark quota.
-   * `truncated` is true when more docs exist beyond `max`.
-   *
-   * Results are shared (see allExpensesCache): Record and Insights each call this
-   * independently, and both refetch on ausgegeben:data-changed, so with both
-   * mounted a single save could trigger four full scans of up to 5,000 documents
-   * each. Spark allows 50,000 reads a day in total.
-   */
+  /** Soft-capped one-shot expense fetch for export. All Time views subscribe instead. */
   async getAllExpensesCapped(max = 5_000): Promise<{ items: Expense[]; truncated: boolean }> {
     const u = uid();
     if (!u) return { items: [], truncated: false };
-
-    const hydrated = allTimeHistoryStore.getCompleteCorpus(u);
-    if (hydrated && max >= 5_000) {
-      return { items: hydrated, truncated: false };
-    }
-
-    const cached = readAllExpensesCache(u, max);
-    if (cached) return cached;
 
     // Share one network round-trip between concurrent callers rather than
     // letting each mounted view start its own.
@@ -498,7 +462,9 @@ export const expenseRepository = {
     }
 
     const promise = (async () => {
-      const snap = await getDocs(query(expCol(u), orderBy('dateMillis', 'desc'), limit(max + 1)));
+      const snap = await getDocsFromServer(query(expCol(u), orderBy('dateMillis', 'desc'), limit(max + 1)));
+      if (uid() !== u) throw new Error('AUTH_ACCOUNT_CHANGED');
+      if (snap.metadata.hasPendingWrites) throw new Error('EXPENSE_EXPORT_PENDING_WRITES');
       const truncated = snap.docs.length > max;
       const docs = truncated ? snap.docs.slice(0, max) : snap.docs;
       if (truncated) {
@@ -507,7 +473,8 @@ export const expenseRepository = {
       const result = {
         items: docs
           .map((d) => ({ ...d.data(), id: d.id } as Expense))
-          .filter((e) => e.deleted !== true),
+          .filter((e) => e.deleted !== true)
+          .sort((a, b) => b.dateMillis - a.dateMillis || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)),
         truncated,
       };
       return result;
@@ -515,39 +482,104 @@ export const expenseRepository = {
 
     allExpensesInFlight = { uid: u, max, promise };
     try {
-      const result = await promise;
-      if (allExpensesInFlight?.promise === promise) {
-        allExpensesCache = { uid: u, max, at: now(), result };
-      }
-      return result;
+      return await promise;
     } finally {
       if (allExpensesInFlight?.promise === promise) allExpensesInFlight = null;
     }
   },
 
-  /** Records-only corpus: bounded resumable All-Time store when unscoped, date-range listener otherwise. */
+  /** All Time uses the shared history store. Scoped Record can show a recent slice while
+   * the complete period loads. Insights subscribes directly to the complete period. */
   onRecordExpenses(start: number | null, end: number | null,
-    cb: (items: Expense[], error: boolean, incomplete: boolean) => void): Unsubscribe {
+    cb: (items: Expense[], error: boolean, incomplete: boolean, history?: HistoryStatus) => void,
+    progressive = false): Unsubscribe & { setForeground?: (foreground: boolean) => void } {
     const userId = uid();
     if (!userId) { cb([], false, false); return () => {}; }
     if (start == null || end == null) {
       return allTimeHistoryStore.subscribe(userId, cb);
     }
-    const constraints = [where('dateMillis', '>=', start), where('dateMillis', '<', end)];
-    return onSnapshot(query(expCol(userId), ...constraints, orderBy('dateMillis', 'desc')),
-      { includeMetadataChanges: true },
-      snap => cb(
-        snap.docs
-          .map(d => ({
-            ...d.data(),
-            id: d.id,
-            ...(d.metadata.hasPendingWrites ? { hasPendingWrites: true } : {}),
-          } as Expense))
-          .filter(e => e.deleted !== true),
-        false,
-        snap.metadata.fromCache,
-      ),
-      () => cb([], true, true));
+    const source = query(expCol(userId), where('dateMillis', '>=', start),
+      where('dateMillis', '<', end), orderBy('dateMillis', 'desc'));
+    const decode = (docs: QueryDocumentSnapshot<DocumentData>[]) => docs
+      .map(d => ({
+        ...d.data(),
+        id: d.id,
+        ...(d.metadata.hasPendingWrites ? { hasPendingWrites: true } : {}),
+      } as Expense))
+      .filter(e => e.deleted !== true);
+
+    if (!progressive) {
+      return onSnapshot(source, { includeMetadataChanges: true },
+        snap => cb(decode(snap.docs), false, snap.metadata.fromCache),
+        () => cb([], true, true));
+    }
+
+    // One sentinel beyond the first two rendered batches. A smaller server result
+    // covers the period with this single target. The large fallback uses the original
+    // listener so changes, removals and every filter work across the full date range.
+    const previewLimit = 121;
+    let active = true;
+    let foreground = true;
+    let overflow = false;
+    let full: Unsubscribe | undefined;
+    let fullEpoch = 0;
+    let expandTimer: ReturnType<typeof setTimeout> | undefined;
+    let latest: Expense[] = [];
+    let complete = false;
+    const valid = () => active && uid() === userId;
+
+    const expand = () => {
+      if (!foreground || !overflow || full || expandTimer) return;
+      // Give the preview a chance to paint and avoid repeatedly starting a full
+      // target during rapid tab switches. Only an unconfirmed target is interrupted.
+      expandTimer = setTimeout(() => {
+        expandTimer = undefined;
+        if (!valid() || !foreground || !overflow) return;
+        const epoch = ++fullEpoch;
+        full = onSnapshot(source, { includeMetadataChanges: true }, result => {
+          if (!valid() || epoch !== fullEpoch) return;
+          const rows = decode(result.docs);
+          if (!complete && !result.metadata.fromCache && !result.metadata.hasPendingWrites) {
+            complete = true;
+            stopPreview();
+          } else if (!complete && latest.length > rows.length) {
+            return;
+          }
+          latest = rows;
+          cb(latest, false, result.metadata.fromCache || result.metadata.hasPendingWrites);
+        }, () => { if (valid() && epoch === fullEpoch) cb(latest, true, true); });
+      }, 200);
+    };
+
+    const stopPreview = onSnapshot(query(source, limit(previewLimit)), { includeMetadataChanges: true }, snap => {
+      if (!valid() || complete) return;
+      overflow = snap.size === previewLimit;
+      const rows = decode(snap.docs);
+      if (!full || rows.length >= latest.length) {
+        latest = rows;
+        cb(latest, false, overflow || snap.metadata.fromCache || snap.metadata.hasPendingWrites);
+      }
+      expand();
+    }, () => { if (valid()) cb(latest, true, true); });
+
+    const stopExpansion = () => {
+      clearTimeout(expandTimer);
+      expandTimer = undefined;
+      fullEpoch++;
+      full?.();
+      full = undefined;
+    };
+    return Object.assign(() => {
+      active = false;
+      stopPreview();
+      stopExpansion();
+    }, {
+      setForeground(next: boolean) {
+        foreground = next;
+        if (next) expand();
+        else if (!complete) stopExpansion();
+      },
+    });
   },
 
   async getAllCategories(): Promise<Category[]> {
@@ -558,7 +590,9 @@ export const expenseRepository = {
 
   async getAllCategoriesFromServer(): Promise<Category[]> {
     const userId = uid(); if (!userId) return [];
-    const snap = await getDocsFromServer(query(catCol(userId), orderBy('sortOrder')));
+    const snap = await getDocsFromServer(catCol(userId));
+    if (uid() !== userId) throw new Error('AUTH_ACCOUNT_CHANGED');
+    if (snap.metadata.hasPendingWrites) throw new Error('CATEGORY_EXPORT_PENDING_WRITES');
     return snap.docs.map(d => ({ ...d.data(), id: d.id } as Category));
   },
 
@@ -823,9 +857,11 @@ export const expenseRepository = {
     let lastDoc: QueryDocumentSnapshot | null = null;
     while (true) {
       const q: Query<DocumentData> = lastDoc
-        ? query(expCol(u), orderBy('dateMillis', 'desc'), startAfter(lastDoc), limit(pageSize))
-        : query(expCol(u), orderBy('dateMillis', 'desc'), limit(pageSize));
+        ? query(expCol(u), orderBy(documentId()), startAfter(lastDoc), limit(pageSize))
+        : query(expCol(u), orderBy(documentId()), limit(pageSize));
       const snap = await getDocsFromServer(q);
+      if (uid() !== u) throw new Error('AUTH_ACCOUNT_CHANGED');
+      if (snap.metadata.hasPendingWrites) throw new Error('EXPENSE_EXPORT_PENDING_WRITES');
       if (snap.empty) break;
       for (const d of snap.docs) {
         const data = d.data();
@@ -848,16 +884,11 @@ export const expenseRepository = {
       .filter(e => e.deleted !== true);
   },
 
-  /**
-   * `cb`'s second argument is `true` only when the listener itself failed
-   * (auth/permission/index/quota error) — callers must use it to distinguish
-   * a genuine empty-range result from a broken listener (see loadError in
-   * useInsightsViewModel / useRecordViewModel).
-   */
-  onExpensesInRange(start: number, end: number, cb: (exps: Expense[], error?: boolean) => void): Unsubscribe {
+  /** Report failure and cache coverage separately so an empty result can be qualified. */
+  onExpensesInRange(start: number, end: number, cb: (exps: Expense[], error: boolean, incomplete: boolean) => void): Unsubscribe {
     const userId = uid();
     if (!userId) {
-      cb([]);
+      cb([], false, true);
       return () => {};
     }
     const q = query(
@@ -868,16 +899,19 @@ export const expenseRepository = {
     );
     return onSnapshot(
       q,
+      { includeMetadataChanges: true },
       (snap) => {
         cb(
           snap.docs
             .map(d => ({ ...d.data(), id: d.id } as Expense))
-            .filter(e => e.deleted !== true)
+            .filter(e => e.deleted !== true),
+          false,
+          snap.metadata.fromCache,
         );
       },
       (err) => {
         console.error('[onExpensesInRange]', err);
-        cb([], true);
+        cb([], true, true);
       },
     );
   },

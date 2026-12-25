@@ -41,5 +41,8 @@ class BudgetProgressBarTest {
         compose.runOnIdle { incomplete.value = true }
         compose.onNodeWithText(remaining).assertDoesNotExist()
         compose.onNodeWithText(context.getString(R.string.record_cache_incomplete)).assertIsDisplayed()
+        compose.runOnIdle { spent.value = 125.0 }
+        compose.onNodeWithText(context.getString(R.string.budget_over_by, amount(25.0))).assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.record_cache_incomplete)).assertIsDisplayed()
     }
 }

@@ -93,6 +93,51 @@
     },
     "spendingPace": [
       {
+        "case": "December final day, exact variable actual",
+        "currentExpenses": 100,
+        "rangeStart": 1796079600000,
+        "rangeEnd": 1798758000000,
+        "nowMillis": 1798714800000,
+        "monthlyBudget": 120,
+        "daysElapsed": 31,
+        "daysInMonth": 31,
+        "dailyAverage": 3.23,
+        "projectedTotal": 100,
+        "budget": 120,
+        "projectedOverBudget": null
+      },
+      {
+        "case": "December actual cents over a small budget",
+        "currentExpenses": 0.14,
+        "rangeStart": 1796079600000,
+        "rangeEnd": 1798758000000,
+        "nowMillis": 1798628400000,
+        "monthlyBudget": 0.1,
+        "daysElapsed": 30,
+        "daysInMonth": 31,
+        "dailyAverage": 0,
+        "projectedTotal": 0.14,
+        "budget": 0.1,
+        "projectedOverBudget": 0.04
+      },
+      {
+        "case": "final day, paid fixed cost and outstanding commitment",
+        "currentExpenses": 100,
+        "fixedExpenses": 60,
+        "countedFixed": 60,
+        "scheduledExpenses": 25,
+        "rangeStart": 1796079600000,
+        "rangeEnd": 1798758000000,
+        "nowMillis": 1798714800000,
+        "monthlyBudget": 110,
+        "daysElapsed": 31,
+        "daysInMonth": 31,
+        "dailyAverage": 1.29,
+        "projectedTotal": 125,
+        "budget": 110,
+        "projectedOverBudget": 15
+      },
+      {
         "case": "active month",
         "currentExpenses": 310.0,
         "rangeStart": 1767222000000,
@@ -102,9 +147,9 @@
         "daysElapsed": 15,
         "daysInMonth": 31,
         "dailyAverage": 20.67,
-        "projectedTotal": 640.77,
+        "projectedTotal": 640.67,
         "budget": 500.0,
-        "projectedOverBudget": 140.77
+        "projectedOverBudget": 140.67
       },
       {
         "case": "past month",
@@ -136,7 +181,7 @@
       },
       {
         "case": "active month, rent counted once",
-        "note": "1,260.00 spent by the 15th, of which 950.00 is rent matching a monthly template. Daily average = (1,260.00 - 950.00) / 15 = 20.666... -> 20.67; projected = 20.67 x 31 + 950.00 = 1,590.77; over budget by 90.77. Linear extrapolation of the whole 1,260.00 would have read 2,604.00.",
+        "note": "1,260.00 spent by the 15th, including 950.00 rent. The displayed daily average is 20.67. Projecting 310.00 x 31 / 15 before rounding and adding rent yields 1,590.67, or 90.67 over budget.",
         "currentExpenses": 1260.0,
         "fixedExpenses": 950.0,
         "rangeStart": 1767222000000,
@@ -146,9 +191,9 @@
         "daysElapsed": 15,
         "daysInMonth": 31,
         "dailyAverage": 20.67,
-        "projectedTotal": 1590.77,
+        "projectedTotal": 1590.67,
         "budget": 1500.0,
-        "projectedOverBudget": 90.77,
+        "projectedOverBudget": 90.67,
         "countedFixed": 950.0
       },
       {
@@ -170,7 +215,7 @@
       }
     ],
     "fixedCost": {
-      "note": "A row is a recurring bill for the spending pace when it is an expense with the same category and amount (to the cent) as an enabled monthly or yearly expense template. Daily and weekly templates recur within the month, so their rows stay in the daily average.",
+      "note": "One actual row can match each scheduled occurrence in the selected month. Daily and weekly templates stay in the daily average.",
       "templates": [
         { "id": "6f1c2a10-5b7e-4c1d-9a2b-1d3e5f7a9b01", "amount": 950.0, "categoryId": "cat-rent", "note": "Rent", "transactionType": "expense", "frequency": "monthly", "interval": 1, "startDate": "2026-01-01", "endDate": null, "timeZone": "Europe/Berlin", "enabled": true, "nextIndex": 1, "nextDate": "2026-02-01", "createdAt": 1767222000000, "updatedAt": 1767222000000 },
         { "id": "6f1c2a10-5b7e-4c1d-9a2b-1d3e5f7a9b02", "amount": 365.0, "categoryId": "cat-bus", "note": "Annual transit pass", "transactionType": "expense", "frequency": "yearly", "interval": 1, "startDate": "2026-01-02", "endDate": null, "timeZone": "Europe/Berlin", "enabled": true, "nextIndex": 1, "nextDate": "2027-01-02", "createdAt": 1767222000000, "updatedAt": 1767222000000 },
@@ -185,11 +230,13 @@
         { "case": "weekly template stays in the daily average", "amount": 42.5, "categoryId": "cat-food", "transactionType": "expense", "fixed": false },
         { "case": "disabled template", "amount": 12.99, "categoryId": "cat-food", "transactionType": "expense", "fixed": false },
         { "case": "income is never a bill", "amount": 950.0, "categoryId": "cat-rent", "transactionType": "income", "fixed": false },
-        { "case": "transfer is never a bill", "amount": 950.0, "categoryId": "cat-rent", "transactionType": "transfer", "fixed": false }
+        { "case": "transfer is never a bill", "amount": 950.0, "categoryId": "cat-rent", "transactionType": "transfer", "fixed": false },
+        { "case": "two identical actual rows and one obligation", "amount": 950.0, "categoryId": "cat-rent", "transactionType": "expense", "fixed": true, "copies": 2 },
+        { "case": "annual pass outside its billing month", "amount": 365.0, "categoryId": "cat-bus", "transactionType": "expense", "fixed": false, "month": "month:2026-02", "nowMillis": 1771153200000 }
       ]
     },
     "pendingBills": {
-      "note": "Monthly and yearly expense bills due from today to the end of the month that have no row yet are added to an active month's projection once. Now is 2026-01-15 12:00 in Berlin. Bills are matched to the month's rows by category and amount, by count rather than date: rows cover bills already generated or overdue first, and only leftover rows cover bills still due. Counted: rent due on the 30th (950.00), a bill due today (20.00) and an app subscription due on the 25th (9.99), whose only row is the one generated on the 5th for another 9.99 app subscription, 979.99 in all. Skipped: a streaming bill due on the 20th that was already logged by hand on that date, insurance due on the 25th that was paid by hand on the 12th, a yearly pass next due in 2027, a weekly template (already in the daily average), a bill overdue since the 10th (the next sync records it), a disabled template and an income template.",
+      "note": "Monthly and yearly expense bills due from today to the end of the month that have no row yet are added to an active month's projection once. Now is 2026-01-15 12:00 in Berlin. Bills are matched to the month's rows by category and amount, by count rather than date: rows cover bills already generated or overdue first, and only leftover rows cover bills still due. Counted: rent due on the 30th (950.00), a bill due today (20.00) and an app subscription due on the 25th (9.99), whose only row is the one generated on the 5th for another 9.99 app subscription, with the overdue phone bill (30.00), 1009.99 in all. Skipped: a streaming bill due on the 20th that was already logged by hand on that date, insurance due on the 25th that was paid by hand on the 12th, a yearly pass next due in 2027, a weekly template (already in the daily average), a disabled template and an income template.",
       "nowMillis": 1768474800000,
       "rangeStart": 1767222000000,
       "rangeEnd": 1769900400000,
@@ -211,7 +258,38 @@
         {"id": "pb-2", "amount": 45.0, "categoryId": "cat-insurance", "dateMillis": 1768208400000, "transactionType": "expense", "note": "Insurance, paid 13 days early"},
         {"id": "pb-3", "amount": 9.99, "categoryId": "cat-apps", "dateMillis": 1767567600000, "transactionType": "expense", "note": "App subscription A, generated on the 5th"}
       ],
-      "total": 979.99
+      "total": 1009.99,
+      "recordedFixed": 54.99
+    },
+    "overdueBills": {
+      "template": { "id": "a4d822ce-1392-4c8f-a12a-dd131ca20970", "amount": 40, "categoryId": "cat-rent", "note": "Synthetic subscription", "transactionType": "expense", "frequency": "monthly", "interval": 1, "startDate": "2026-12-15", "endDate": null, "timeZone": "Europe/Berlin", "enabled": true, "nextIndex": 0, "nextDate": "2026-12-15", "createdAt": 1796079600000, "updatedAt": 1796079600000 },
+      "cases": [
+        { "case": "before due date", "day": 14, "state": "unrecorded", "pending": 40, "overdue": 0, "fixed": 0 },
+        { "case": "due today", "day": 15, "state": "unrecorded", "pending": 40, "overdue": 0, "fixed": 0 },
+        { "case": "overdue and offline", "day": 16, "state": "unrecorded", "pending": 40, "overdue": 40, "fixed": 0 },
+        { "case": "multi-year cursor backlog still reaches the month", "day": 16, "state": "backlog", "pending": 40, "overdue": 40, "fixed": 0 },
+        { "case": "row visible before cursor", "day": 16, "state": "matched", "pending": 0, "overdue": 0, "fixed": 40 },
+        { "case": "materialized and cursor advanced", "day": 16, "state": "recorded", "pending": 0, "overdue": 0, "fixed": 40 },
+        { "case": "cursor advanced without a row after skip or deletion", "day": 16, "state": "settled", "pending": 0, "overdue": 0, "fixed": 0 },
+        { "case": "deleted row in a stale ledger snapshot", "day": 16, "state": "deleted", "pending": 0, "overdue": 0, "fixed": 0 },
+        { "case": "paused obligation stays out", "day": 16, "state": "paused", "pending": 0, "overdue": 0, "fixed": 0 }
+      ]
+    },
+    "calendarOffsets": [
+      { "zone": "Europe/Berlin", "instant": "2026-03-29T22:30:00Z", "days": -1, "localDate": "2026-03-29" },
+      { "zone": "Europe/Berlin", "instant": "2026-10-24T22:00:00Z", "days": 30, "localDate": "2026-11-24" },
+      { "zone": "Europe/Berlin", "instant": "2026-10-25T22:30:00Z", "days": 1, "localDate": "2026-10-26" },
+      { "zone": "UTC", "instant": "2024-02-28T23:59:00Z", "days": 1, "localDate": "2024-02-29" },
+      { "zone": "UTC", "instant": "2026-02-28T23:59:00Z", "days": 1, "localDate": "2026-03-01" },
+      { "zone": "America/Los_Angeles", "instant": "2027-01-01T04:30:00Z", "days": 1, "localDate": "2027-01-01" },
+      { "zone": "Pacific/Auckland", "instant": "2026-09-26T14:30:00Z", "days": 1, "localDate": "2026-09-28" }
+    ],
+    "seededLedger": {
+      "seed": 439041101,
+      "sizes": [5000, 30000],
+      "spanDays": 1080,
+      "startMillis": 1672563600000,
+      "projectionCases": 256
     },
     "periodRanges": {
       "month:2026-01": [1767222000000, 1769900400000],

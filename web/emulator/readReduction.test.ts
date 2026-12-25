@@ -121,11 +121,11 @@ describe('sumMonthExpenses via server-side aggregation', () => {
   });
 });
 
-describe('all-time scan caching', () => {
-  it('serves repeat callers without re-querying', async () => {
+describe('bounded export reads', () => {
+  it('observes writes from another client on a later export', async () => {
     await seedExpense('a', 10);
     const first = await expenseRepository.getAllExpensesCapped(5_000);
-    // Written behind the repository's back: a cached read must not see it.
+    // Write directly to Firestore so no repository invalidation can refresh the export.
     await setDoc(doc(expCol(), 'sneaky'), {
       id: 'sneaky',
       amount: 1,
@@ -137,8 +137,8 @@ describe('all-time scan caching', () => {
     });
     const second = await expenseRepository.getAllExpensesCapped(5_000);
 
-    expect(first.items).toHaveLength(1);
-    expect(second.items).toHaveLength(1);
+    expect(first.items.map((row) => row.id)).toEqual(['a']);
+    expect(second.items.map((row) => row.id)).toEqual(['sneaky', 'a']);
   });
 
   it('collapses concurrent callers onto one query', async () => {

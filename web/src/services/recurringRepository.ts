@@ -157,10 +157,12 @@ return {
     }, () => { if (alive && useAuthStore.getState().user?.uid === uid) cb([], true, true); });
     return () => { alive = false; stop(); };
   },
-  async getAll(uid: string) {
+  async getAll(uid: string, requireSettled = false) {
     owned(uid);
     const snap = await getDocsFromServer(collection(db(), 'users', uid, RECURRING_COLLECTION));
-    owned(uid); return snap.docs.map(d => ({ ...d.data(), id: d.id } as RecurringTemplate));
+    owned(uid);
+    if (requireSettled && snap.metadata.hasPendingWrites) throw new Error('RECURRING_EXPORT_PENDING_WRITES');
+    return snap.docs.map(d => ({ ...d.data(), id: d.id } as RecurringTemplate));
   },
   async save(uid: string, template: RecurringTemplate, expectedAt: number | null, now = Date.now()) {
     template = { ...template, nextDate: occurrenceDate(template, template.nextIndex) };
@@ -358,10 +360,11 @@ return {
     if (!uid) return;
     lastIssuesByOwner.delete(uid);
   },
-  async getAllReceipts(uid: string): Promise<OccurrenceReceipt[]> {
+  async getAllReceipts(uid: string, requireSettled = false): Promise<OccurrenceReceipt[]> {
     owned(uid);
     const snap = await getDocsFromServer(collection(db(), 'users', uid, OCCURRENCES_COLLECTION));
     owned(uid);
+    if (requireSettled && snap.metadata.hasPendingWrites) throw new Error('RECURRING_EXPORT_PENDING_WRITES');
     return snap.docs.map(d => ({ ...d.data(), id: d.id } as OccurrenceReceipt));
   },
   async restoreReceipts(uid: string, receipts: OccurrenceReceipt[], fence?: RestoreFence, sealedReceipts?: OccurrenceReceipt[]) {

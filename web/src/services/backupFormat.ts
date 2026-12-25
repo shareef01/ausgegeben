@@ -6,6 +6,10 @@ import { SUPPORTED_CURRENCIES } from '@/utils/currency';
 export const BACKUP_FORMAT_IDENTIFIER = 'ausgegeben-backup';
 export const CURRENT_BACKUP_SCHEMA_VERSION = 3;
 
+export function createBackupBlob(backup: AusgegebenBackup): Blob {
+  return new Blob([JSON.stringify(backup)], { type: 'application/json;charset=utf-8' });
+}
+
 export interface BackupPreferences {
   currency: string;
   monthlyBudget: number | null;

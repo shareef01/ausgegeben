@@ -25,7 +25,9 @@ import { useAuthStore } from '@/services/authStore';
 import { usePreferencesStore } from '@/services/preferencesStore';
 import { LocalCleanupError, runLocalCleanup } from '@/services/localCleanup';
 import { recurringRepository } from '@/services/recurringRepository';
+import { hasQueuedWrites } from '@/services/queuedWrites';
 import { beginCriticalOperation } from '@/services/staleBuild';
+import { clearStoredDraft } from '@/utils/draftStorage';
 import { TAB_PARAM } from '@/utils/tabHistory';
 
 let unsubscribe: (() => void) | null = null;
@@ -45,10 +47,7 @@ let sessionObservedAt = 0;
  *
  * The signOut must not re-broadcast (this handler would then run in every other tab,
  * which would broadcast again — an endless ping-pong between open tabs), and it must
- * not clear the Firestore cache: the originating tab's signOut()/deleteAccount()
- * already coordinates that on the shared cache-clear channel. The journal for this
- * account is also already cleared there (the journal's IndexedDB store is shared
- * origin-wide), so re-clearing it from this tab would only race the same deletions.
+ * preserve the Firestore queue. The original owner can still recover its writes.
  *
  * Firebase serializes initialization (including a still-in-flight session restore
  * from storage) and signOut() on one internal operations queue, so a broadcast that
@@ -110,6 +109,9 @@ function endSessionFromElsewhere(): void {
   sessionObservedAt = 0;
   const release = useAuthStore.getState().beginEndingSession();
   useAuthStore.getState().setUser(null);
+  if (!clearStoredDraft(endingUid)) {
+    console.warn('[auth] cross-tab invalidation could not clear the transaction draft');
+  }
   usePreferencesStore.getState().resetPreferences();
   resetTabParamForNewSession();
   void clearFirebaseAuthSessionLocally().finally(release).catch((error) => {
@@ -270,6 +272,7 @@ export const authService = {
   },
 
   async signOut(): Promise<void> {
+    if (hasQueuedWrites()) throw new Error('pending_sign_out_writes');
     const auth = getFirebaseAuth();
     const uid = auth?.currentUser?.uid;
     // Until the local wipe below has finished, App shows the loading screen rather than
@@ -351,13 +354,7 @@ async function finishSignOut(auth: Auth | null, uid: string | undefined): Promis
   sessionObservedUid = null;
   sessionObservedAt = 0;
   const cleanup = await runLocalCleanup({ uid: uid ?? '', mode: 'sign-out' });
-  useAuthStore.getState().setUser(null);
-  usePreferencesStore.getState().resetPreferences();
-  // A signed-out session must not leave its tab named in the URL (UX-4): the shell reads the
-  // tab from `?tab=`, so without this the next person signing in on this browser lands on
-  // whichever screen the previous one was on. Reset here because the shell unmounts on sign-out
-  // and cannot clean up after itself.
-  resetTabParamForNewSession();
+  resetEndedSessionView(uid);
   if (!cleanup.complete) throw new LocalCleanupError(cleanup);
 }
 
@@ -390,11 +387,16 @@ async function finishAccountDeletion(user: User): Promise<void> {
   sessionObservedUid = null;
   sessionObservedAt = 0;
   const cleanup = await runLocalCleanup({ uid: user.uid, mode: 'delete-account' });
+  resetEndedSessionView(user.uid);
+  if (!cleanup.complete) throw new LocalCleanupError(cleanup);
+}
+
+function resetEndedSessionView(endingUid: string | undefined): void {
+  const current = useAuthStore.getState().user;
+  if (current && current.uid !== endingUid) return;
   useAuthStore.getState().setUser(null);
   usePreferencesStore.getState().resetPreferences();
-  // Account deletion starts on Settings; without this the next sign-in lands there (UX-4).
   resetTabParamForNewSession();
-  if (!cleanup.complete) throw new LocalCleanupError(cleanup);
 }
 
 /**

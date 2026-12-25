@@ -201,7 +201,7 @@ object BackupFormat {
             root.put("recurring", JSONObject(recurring.serialize()))
         }
 
-        return root.toString(2)
+        return root.toString()
     }
 
     /**
@@ -609,7 +609,11 @@ object BackupFormat {
 
     fun parseBackupSummary(jsonString: String): BackupSummary? {
         val parsed = parseBackup(jsonString) ?: return null
-        return BackupSummary(
+        return summarizeBackup(parsed)
+    }
+
+    fun summarizeBackup(parsed: ParsedBackup): BackupSummary =
+        BackupSummary(
             schemaVersion = parsed.schemaVersion,
             appVersion = parsed.appVersion,
             exportedAt = parsed.exportedAt,
@@ -618,5 +622,4 @@ object BackupFormat {
             currency = parsed.preferences.currency,
             monthlyBudget = parsed.preferences.monthlyBudget,
         )
-    }
 }

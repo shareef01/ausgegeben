@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
+import { de } from '../src/i18n/de';
 import { en } from '../src/i18n/en';
-import { createVerifiedUser, resetAuthEmulator, resetFirestoreEmulator, signIn } from './helpers';
+import { createVerifiedUser, resetAuthEmulator, resetFirestoreEmulator, setLayoutViewport, signIn } from './helpers';
 
 /**
  * Responsive and interaction checks from the 2026-11 UI/UX audit. Each test pins a defect that
@@ -271,7 +272,7 @@ test('wide Record: columns, reading order and tab order agree, and nothing scrol
   await seedTransactions(page, 8);
 
   for (const [width, height] of [[1440, 900], [1920, 1080]] as const) {
-    await page.setViewportSize({ width, height });
+    await setLayoutViewport(page, width, height, 1440);
     await settleLayout(page);
 
     const x = async (selector: string) => (await page.locator(selector).first().boundingBox())!.x;
@@ -336,4 +337,104 @@ test('Insights splits the category cards by the content column, not the viewport
   // At 1280px it is ~860px: two side by side.
   expect(await columns(1280)).toBe(2);
   await context.close();
+});
+
+
+test('German settings and the mobile dock reflow with 200% text', async ({ browser }) => {
+  const email = 'responsive-settings@example.com';
+  await createVerifiedUser(email, password);
+  const context = await browser.newContext({
+    viewport: { width: 320, height: 568 }, colorScheme: 'dark', hasTouch: true, reducedMotion: 'reduce',
+  });
+  const page = await context.newPage();
+  try {
+    await signIn(page, email, password);
+    await page.evaluate(async () => {
+      const path = '/src/services/preferencesStore.ts';
+      const { usePreferencesStore } = await import(/* @vite-ignore */ path);
+      usePreferencesStore.getState().setLocale('de');
+    });
+    await page.getByRole('button', { name: de.navSettings, exact: true }).click();
+    await expect(page.getByRole('heading', { name: de.navSettings, exact: true, level: 1 })).toBeVisible();
+    await page.addStyleTag({ content: 'html { font-size: 200% !important; }' });
+    await expectNoHorizontalOverflow(page, 'German Settings at 200%');
+
+    const dock = page.locator('.mobile-dock');
+    const add = dock.getByRole('button', { name: de.navAdd, exact: true });
+    for (const width of [320, 375]) {
+      await page.setViewportSize({ width, height: 568 });
+      await settleLayout(page);
+      await expectNoHorizontalOverflow(page, `German Settings @${width} at 200%`);
+      const addBounds = (await add.boundingBox())!;
+      expect(addBounds.width).toBeGreaterThanOrEqual(44);
+      expect(addBounds.height).toBeGreaterThanOrEqual(44);
+
+      for (const name of [de.navRecord, de.navInsights, de.navSettings]) {
+        const button = dock.getByRole('button', { name, exact: true });
+        const label = button.locator('.bottom-nav-pill__label');
+        const fragments = await label.evaluate((element) => {
+          const range = document.createRange();
+          range.selectNodeContents(element);
+          return range.getClientRects().length;
+        });
+        expect(fragments, `${name} at ${width}px`).toBe(1);
+        const bounds = (await button.boundingBox())!;
+        expect(bounds.width).toBeGreaterThanOrEqual(44);
+        expect(bounds.height).toBeGreaterThanOrEqual(44);
+        expect(bounds.x + bounds.width).toBeLessThanOrEqual(addBounds.x);
+      }
+    }
+
+    let visited = 0;
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.locator('#app-main').focus();
+    for (let i = 0; i < 32; i += 1) {
+      await page.keyboard.press('Tab');
+      await settleLayout(page);
+      const focused = await page.evaluate(() => {
+        const target = document.activeElement;
+        if (!target?.closest('#app-main') || target.id === 'app-main') return null;
+        const bounds = target.getBoundingClientRect();
+        const inset = Math.min(4, bounds.width / 4, bounds.height / 4);
+        const middleX = bounds.left + bounds.width / 2;
+        const middleY = bounds.top + bounds.height / 2;
+        const points = [
+          [bounds.left + inset, bounds.top + inset], [bounds.right - inset, bounds.top + inset],
+          [bounds.left + inset, bounds.bottom - inset], [bounds.right - inset, bounds.bottom - inset],
+          [middleX, middleY],
+        ];
+        return {
+          visible: points.some(([x, y]) => target.contains(document.elementFromPoint(x, y))),
+          target: target.className,
+          y: bounds.top,
+          hits: points.map(([x, y]) => document.elementFromPoint(x, y)?.className),
+        };
+      });
+      if (focused === null) continue;
+      visited += 1;
+      expect(focused.visible, JSON.stringify(focused)).toBe(true);
+    }
+    expect(visited).toBeGreaterThan(0);
+  } finally {
+    await context.close();
+  }
+});
+
+test('retained storage guidance is inside the page and opens from the keyboard', async ({ page }) => {
+  const email = 'responsive-storage@example.com';
+  await createVerifiedUser(email, password);
+  await page.addInitScript(() => localStorage.setItem('ausgegeben-firestore-storage-retained', 'true'));
+  await page.goto('/');
+  const notice = page.getByRole('main').getByRole('region', { name: en.settingsLocalStorageStatus });
+  const summary = notice.locator('summary');
+  await summary.focus();
+  await page.keyboard.press('Enter');
+  await expect(notice.getByText(en.settingsFirestoreStorageRecovery)).toBeVisible();
+
+  await signIn(page, email, password);
+  const signedInNotice = page.locator('#app-main').getByRole('region', { name: en.settingsLocalStorageStatus });
+  await expect(signedInNotice).toBeVisible();
+  await signedInNotice.locator('summary').focus();
+  await page.keyboard.press('Space');
+  await expect(signedInNotice.getByText(en.settingsFirestoreStorageLeaveOff)).toBeVisible();
 });

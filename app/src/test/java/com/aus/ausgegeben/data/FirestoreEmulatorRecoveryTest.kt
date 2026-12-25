@@ -1,6 +1,8 @@
 package com.aus.ausgegeben.data
 
 import android.app.Application
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Looper
 import androidx.datastore.preferences.core.edit
 import androidx.test.core.app.ApplicationProvider
@@ -17,6 +19,8 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.FirebaseFirestoreSettings
 import com.google.firebase.firestore.MemoryCacheSettings
 import com.google.firebase.firestore.Source
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
@@ -37,6 +41,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowNetworkCapabilities
 import java.net.HttpURLConnection
 import java.net.URI
 import java.util.UUID
@@ -253,6 +258,12 @@ class FirestoreEmulatorRecoveryTest {
         }
 
         val context = ApplicationProvider.getApplicationContext<Application>()
+        // Robolectric's default network has no INTERNET capability, which the repository
+        // reads as "offline". Declare it, as a real device does, so tests use the online path.
+        val connectivity = context.getSystemService(ConnectivityManager::class.java)
+        val online = ShadowNetworkCapabilities.newInstance()
+        Shadows.shadowOf(online).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        Shadows.shadowOf(connectivity).setNetworkCapabilities(connectivity.activeNetwork, online)
         // FirestoreClient's production constructor uses the default app. A fresh
         // default app per serial JUnit test preserves that exact composition without
         // reflection or production changes. A unique application ID also isolates
@@ -362,6 +373,16 @@ class FirestoreEmulatorRecoveryTest {
     private fun expenseUrl(documentId: String? = null) =
         "http://$FIRESTORE_HOST/v1/projects/$projectId/databases/(default)/documents" +
             "/users/$uid/expenses" + (documentId?.let { "/$it" } ?: "")
+
+    private fun seedExpenseFields(id: String, fields: JSONObject, fieldMask: List<String>? = null) {
+        val name = "projects/$projectId/databases/(default)/documents/users/$uid/expenses/$id"
+        val write = JSONObject().put("update", JSONObject().put("name", name).put("fields", fields))
+        if (fieldMask != null) write.put("updateMask", JSONObject().put("fieldPaths", JSONArray(fieldMask)))
+        httpOkOrThrow(
+            "POST", "http://$FIRESTORE_HOST/v1/projects/$projectId/databases/(default)/documents:commit",
+            JSONObject().put("writes", JSONArray().put(write)).toString(), mapOf("Authorization" to "Bearer owner"),
+        )
+    }
 
     /**
      * Remote expense documents straight from the emulator REST API (no SDK cache).
@@ -593,6 +614,47 @@ class FirestoreEmulatorRecoveryTest {
         }
     }
 
+    // ---- INT-3c ------------------------------------------------------------------
+
+    /**
+     * With no network at all, Save must hand the write to the SDK's queue at once. The online
+     * transaction retries for about ten seconds before it gives up, and until then the entry
+     * exists only in memory: a process killed in that window lost it without a trace.
+     */
+    @Test
+    fun int3c_offlineInsertQueuesBeforeTheTransactionRetryWindow() = runRecoveryTest {
+        CuttableProxy(FIRESTORE_HOST.substringBefore(':'), FIRESTORE_PORT).use { proxy ->
+            db.terminate().await()
+            db = FirebaseFirestore.getInstance(firebaseApp)
+            configureFirestore(db, proxy.port)
+            buildProductionGraph()
+
+            val connectivity = ApplicationProvider.getApplicationContext<Application>()
+                .getSystemService(ConnectivityManager::class.java)
+            val operationId = preferenceManager.beginExpenseSubmission()
+            proxy.cut()
+            Shadows.shadowOf(connectivity).setDefaultNetworkActive(false)
+            try {
+                val started = System.nanoTime()
+                val saved = repository.insertExpense(expense("INT-3c offline"), operationId)
+                val elapsedMs = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+                assertTrue("offline insert failed: ${saved.exceptionOrNull()}", saved.isSuccess)
+                assertTrue("offline save took ${elapsedMs}ms to queue", elapsedMs < 5_000)
+                val queued = db.document("users/$uid/expenses/${saved.getOrThrow()}").get(Source.CACHE).await()
+                assertTrue("the entry must be queued", queued.exists() && queued.metadata.hasPendingWrites())
+                assertTrue("nothing may reach the server while offline", remoteExpenses().isEmpty())
+            } finally {
+                Shadows.shadowOf(connectivity).setDefaultNetworkActive(true)
+            }
+
+            proxy.restore()
+            db.disableNetwork().await()
+            db.enableNetwork().await()
+            db.waitForPendingWrites().await()
+            assertEquals("exactly one remote document", 1, remoteExpenses().size)
+        }
+    }
+
     // ---- INT-4 -------------------------------------------------------------------
 
     /**
@@ -806,8 +868,8 @@ class FirestoreEmulatorRecoveryTest {
                 assertTrue(editedRef.get(Source.CACHE).await().exists())
                 repository.updateExpense(expense("Offline edit").copy(id = editedId)).getOrThrow()
                 repository.deleteRecordExpense(expense("").copy(id = deletedId), uid).getOrThrow()
-                val blocked = runCatching { authRepository.signOut() }.exceptionOrNull()
-                assertTrue(blocked is com.aus.ausgegeben.data.auth.PendingWritesOnSignOutException)
+                val blocked = authRepository.signOut()
+                assertEquals(com.aus.ausgegeben.data.auth.SignOutResult.AuthenticationActive(writesPending = true), blocked)
                 assertEquals(userAUid, firebaseAuth.currentUser?.uid)
                 assertTrue(db === firestoreClient.get())
                 assertEquals(listOf(operationId), pendingJournalIds())
@@ -825,16 +887,11 @@ class FirestoreEmulatorRecoveryTest {
             deleteListener.remove()
         }
 
-        // Production sign-out path: Auth.signOut → clearAccountLocalState → journal gone.
-        // clearOfflineCache terminates the Firestore instance and installs a fresh one,
-        // which must be re-piped to the emulator (and kept on a memory cache — see
-        // setUp) before anything can use it.
-        authRepository.signOut()
-        val oldDb = db
-        db = firestoreClient.get()
-        assertTrue("terminate must evict the old SDK instance", oldDb !== db)
-        configureFirestore(db)
-        assertTrue("sign-out must abandon pending submissions", pendingJournalIds().isEmpty())
+        // A completed sign-out preserves SDK storage and parks the owner's journal.
+        val retained = authRepository.signOut()
+        assertEquals(com.aus.ausgegeben.data.auth.SignOutResult.StorageRetained, retained)
+        assertTrue("The offline queue remains on the existing SDK instance", db === firestoreClient.get())
+        assertTrue("The next account starts with a separate active journal", pendingJournalIds().isEmpty())
 
         // A different verified account signs in and recovers: nothing of A remains.
         email = "recovery-${UUID.randomUUID()}@example.com"
@@ -879,6 +936,154 @@ class FirestoreEmulatorRecoveryTest {
     }
 
     // ---- REL: backup replace / restore recovery ----------------------------------
+
+    @Test
+    fun financialAggregateExcludesFutureDeletedAndNonExpenseRows() = runRecoveryTest {
+        val start = 1_767_222_000_000L
+        val cutoff = start + 14 * 86_400_000L
+        fun seed(id: String, date: Long, amount: Double, type: String = "expense", deleted: Boolean = false) {
+            val fields = JSONObject()
+                .put("amount", JSONObject().put("doubleValue", amount))
+                .put("dateMillis", JSONObject().put("integerValue", date.toString()))
+                .put("transactionType", JSONObject().put("stringValue", type))
+                .put("categoryId", JSONObject().put("stringValue", categoryId))
+                .put("note", JSONObject().put("stringValue", "Synthetic aggregate"))
+                .put("updatedAt", JSONObject().put("integerValue", start.toString()))
+            if (deleted) fields.put("deleted", JSONObject().put("booleanValue", true))
+            seedExpenseFields(id, fields)
+        }
+        seed("actual-a", start, 0.10)
+        seed("actual-b", cutoff - 1, 0.20)
+        seed("future", cutoff, 70.0)
+        seed("deleted", start, 80.0, deleted = true)
+        seed("income", start, 90.0, type = "income")
+        seed("transfer", start, 100.0, type = "transfer")
+        assertEquals(0.30, repository.sumMonthExpenses(start, cutoff), 0.0)
+        assertEquals(0.10, repository.sumMonthExpenses(start, cutoff, "actual-b"), 0.0)
+        assertEquals(0.30, repository.sumMonthExpenses(start, cutoff, "future"), 0.0)
+    }
+
+    @Test
+    fun budgetAggregateRefusesToConfirmAnOfflineSubtotal() = runRecoveryTest {
+        val date = 1_767_222_000_000L
+        seedExpense("cached-budget", "Synthetic cached expense", System.currentTimeMillis(),
+            mapOf("dateMillis" to date))
+        coroutineScope {
+            val snapshots = MutableStateFlow<AnalyticsExpenseSnapshot?>(null)
+            val listener = launch { repository.analyticsExpenses.collect { snapshots.value = it } }
+            try {
+                withTimeout(15_000) {
+                    snapshots.first { it?.provisional == false && it.expenses.any { row -> row.id == "cached-budget" } }
+                }
+                assertEquals(99.0, repository.sumMonthExpenses(date, date + 1), 0.0)
+                db.disableNetwork().await()
+                try {
+                    val result = com.aus.ausgegeben.util.runSuspendCatching {
+                        repository.sumMonthExpenses(date, date + 1)
+                    }
+                    assertTrue("An offline subtotal must not be returned as authoritative", result.isFailure)
+                } finally {
+                    db.enableNetwork().await()
+                }
+            } finally {
+                listener.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun financialAllTimeSnapshotsDiscloseCacheUntilServerConfirmation() = runRecoveryTest {
+        seedExpense("analytics-actual", "Synthetic history", System.currentTimeMillis())
+        coroutineScope {
+            val snapshots = MutableStateFlow<AnalyticsExpenseSnapshot?>(null)
+            // Keep the query active while offline. The test SDK uses a memory-only cache
+            // and may evict results after the last listener for a query has detached.
+            val listener = launch { repository.analyticsExpenses.collect { snapshots.value = it } }
+            suspend fun snapshot(provisional: Boolean): AnalyticsExpenseSnapshot = withTimeout(15_000) {
+                checkNotNull(snapshots.first { state ->
+                    state?.provisional == provisional && state.expenses.any { it.id == "analytics-actual" }
+                })
+            }
+            try {
+                val confirmed = snapshot(provisional = false)
+                assertFalse(confirmed.truncated)
+                db.disableNetwork().await()
+                try {
+                    assertEquals(confirmed.expenses, snapshot(provisional = true).expenses)
+                } finally {
+                    db.enableNetwork().await()
+                }
+                assertEquals(confirmed.expenses, snapshot(provisional = false).expenses)
+            } finally {
+                listener.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun analyticsMarksThe5001stServerDocumentAndRetainsTheNewest5000() = runRecoveryTest {
+        val oldest = 1_767_222_000_000L
+        fun row(index: Int): Expense = Expense(
+            id = "analytics-$index",
+            dateMillis = oldest + index,
+            amount = (index + 1) / 100.0,
+            note = "",
+            categoryId = categoryId,
+            transactionType = when (index % 3) {
+                0 -> "expense"
+                1 -> "income"
+                else -> "transfer"
+            },
+        )
+
+        fun seedRows(indices: List<Int>) {
+            for (batch in indices.chunked(400)) {
+                val writes = JSONArray()
+                for (index in batch) {
+                    val expense = row(index)
+                    val fields = JSONObject()
+                        .put("amount", JSONObject().put("doubleValue", expense.amount))
+                        .put("dateMillis", JSONObject().put("integerValue", expense.dateMillis.toString()))
+                        .put("transactionType", JSONObject().put("stringValue", expense.transactionType))
+                        .put("categoryId", JSONObject().put("stringValue", expense.categoryId))
+                    val name = "projects/$projectId/databases/(default)/documents/users/$uid/expenses/${expense.id}"
+                    writes.put(JSONObject().put("update", JSONObject().put("name", name).put("fields", fields)))
+                }
+                httpOkOrThrow(
+                    "POST", "http://$FIRESTORE_HOST/v1/projects/$projectId/databases/(default)/documents:commit",
+                    JSONObject().put("writes", writes).toString(), mapOf("Authorization" to "Bearer owner"),
+                )
+            }
+        }
+
+        suspend fun assertSnapshot(serverRows: Int) {
+            val count = minOf(serverRows, 5_000)
+            val snapshot = withTimeout(60_000) {
+                repository.analyticsExpenses.first {
+                    !it.provisional && it.expenses.size == count && it.expenses.first().id == row(serverRows - 1).id
+                }
+            }
+            assertEquals(serverRows > 5_000, snapshot.truncated)
+            val actual = snapshot.expenses
+            val expected = (serverRows - 1 downTo serverRows - count).map(::row)
+            assertEquals(expected.map { it.id }, actual.map { it.id })
+            assertEquals(expected.map { it.categoryId }, actual.map { it.categoryId })
+            assertEquals(expected.map { it.transactionType }, actual.map { it.transactionType })
+            val cents = { expense: Expense -> com.aus.ausgegeben.util.CurrencyUtils.toMinorUnits(expense.amount) }
+            assertEquals(expected.map(cents), actual.map(cents))
+            assertEquals(
+                expected.groupBy { it.transactionType }.mapValues { (_, rows) -> rows.sumOf(cents) },
+                actual.groupBy { it.transactionType }.mapValues { (_, rows) -> rows.sumOf(cents) },
+            )
+        }
+
+        seedRows((0 until 4_999).toList())
+        assertSnapshot(4_999)
+        seedRows(listOf(4_999))
+        assertSnapshot(5_000)
+        seedRows(listOf(5_000))
+        assertSnapshot(5_001)
+    }
 
     private fun expenseRef(id: String) =
         db.collection("users").document(uid).collection("expenses").document(id)
@@ -1188,6 +1393,66 @@ class FirestoreEmulatorRecoveryTest {
     }
 
     @Test
+    fun rel17_unsupportedHistoricalExpenseStopsBeforeOverwrite() = runRecoveryTest {
+        val id = "historical-expense"
+        val fields = JSONObject()
+            .put("amount", JSONObject().put("integerValue", "0"))
+            .put("dateMillis", JSONObject().put("integerValue", "1700000000000"))
+            .put("categoryId", JSONObject().put("stringValue", categoryId))
+            .put("note", JSONObject().put("stringValue", "Synthetic historical entry"))
+            .put("transactionType", JSONObject().put("stringValue", "expense"))
+        seedExpenseFields(id, fields)
+        val before = expenseRef(id).get(Source.SERVER).await().data
+        val failure = repository.executeReplace(backupOf(backupExpense(id, "Replacement")), uid)
+        assertTrue(failure.exceptionOrNull()?.message.orEmpty().startsWith("SNAPSHOT_UNSUPPORTED_EXPENSE: $id"))
+        assertEquals(ReplacePlanner.RestorePhase.ROLLED_BACK, repository.getRestoreOperation(uid)?.phase)
+        assertEquals(before, expenseRef(id).get(Source.SERVER).await().data)
+    }
+
+    @Test
+    fun rel18_verificationRejectsWrongAmountBeforeCompletion() = runRecoveryTest {
+        val id = "verification-expense"
+        val failure = repository.executeReplace(backupOf(backupExpense(id, "Intended")), uid,
+            ReplacePlanner.ReplaceFaultHooks(beforeIo = { _, step ->
+                if (step == "verify-replace") {
+                    val fields = JSONObject().put("amount", JSONObject().put("integerValue", "999"))
+                    seedExpenseFields(id, fields, listOf("amount"))
+                }
+            }))
+        assertTrue(failure.exceptionOrNull().toString(),
+            failure.exceptionOrNull()?.message.orEmpty().startsWith("REPLACE_VERIFICATION_FAILED"))
+        val operation = checkNotNull(repository.getRestoreOperation(uid))
+        assertEquals(ReplacePlanner.RestorePhase.FAILED_RECOVERABLE, operation.phase)
+        assertEquals(ReplacePlanner.RestorePhase.VERIFYING, operation.failedFromPhase)
+        assertTrue(repository.rollbackReplace(operation, uid).isSuccess)
+        assertFalse(expenseRef(id).get(Source.SERVER).await().exists())
+    }
+
+    @Test
+    fun rel19_directRollbackRefusesIncompleteUntouchedSnapshot() = runRecoveryTest {
+        val id = "omitted-original"
+        val backup = backupOf(backupExpense(id, "Replacement"))
+        val capture = repository.executeReplace(backup, uid, ReplacePlanner.ReplaceFaultHooks(failAfterSnapshot = true))
+        assertEquals("FAULT_INJECTED_AFTER_SNAPSHOT", capture.exceptionOrNull()?.message)
+        val fields = JSONObject()
+            .put("amount", JSONObject().put("integerValue", "0"))
+            .put("dateMillis", JSONObject().put("integerValue", "1700000000000"))
+            .put("categoryId", JSONObject().put("stringValue", categoryId))
+            .put("note", JSONObject().put("stringValue", "Historical synthetic original"))
+            .put("transactionType", JSONObject().put("stringValue", "expense"))
+            .put("deleted", JSONObject().put("booleanValue", true))
+        seedExpenseFields(id, fields)
+        val original = expenseRef(id).get(Source.SERVER).await().data
+        val operation = checkNotNull(repository.getRestoreOperation(uid))
+        assertEquals("FAULT_INJECTED_AFTER_SNAPSHOT", operation.error)
+        val result = repository.rollbackReplace(operation, uid)
+        assertEquals(original, expenseRef(id).get(Source.SERVER).await().data)
+        assertTrue(result.exceptionOrNull().toString(),
+            result.exceptionOrNull()?.message.orEmpty().startsWith("SNAPSHOT_SOURCE_COUNT_MISMATCH:"))
+        assertEquals(operation, repository.getRestoreOperation(uid))
+    }
+
+    @Test
     fun rel13_captureAndMergeResumeWithServerCursors() = runRecoveryTest {
         val replace = backupOf(backupExpense("replacement", "Replacement"))
         val originalIds = (0..300).map { "original-$it" }
@@ -1440,6 +1705,47 @@ class FirestoreEmulatorRecoveryTest {
 
         assertTrue(store.clear(uid))
         assertNull(store.getCompleteCorpus(uid))
+    }
+
+    @Test
+    fun completedRecordTraversalCanMissALegacyEditAndHardDelete() = runRecoveryTest {
+        val store = repository.allTimeHistoryStore
+        store.setPersistenceForTests(AllTimeHistoryStore.MemoryHistoryPersistence())
+        val revision = System.currentTimeMillis() - 60_000
+        seedExpense("legacy-older", "Synthetic older row", revision, mapOf("amount" to 186.22))
+        seedExpense("legacy-deleted", "Synthetic removed row", revision + 1)
+        seedExpense("history-marker", "Synthetic marker", revision + 2)
+
+        coroutineScope {
+            val snapshots = MutableStateFlow<AllTimeHistoryStore.SnapshotState?>(null)
+            val listener = launch { store.observe(uid).collect { snapshots.value = it } }
+            try {
+                withTimeout(15_000) {
+                    snapshots.first { it?.incomplete == false && it.items.size == 3 }
+                }
+                seedExpenseFields(
+                    "legacy-older",
+                    JSONObject().put("amount", JSONObject().put("doubleValue", 11.11)),
+                    fieldMask = listOf("amount"),
+                )
+                httpOkOrThrow("DELETE", expenseUrl("legacy-deleted"), headers = mapOf("Authorization" to "Bearer owner"))
+                seedExpense("history-marker", "Synthetic marker advanced", revision + 3)
+
+                val preview = checkNotNull(withTimeout(15_000) {
+                    snapshots.first { state ->
+                        state?.incomplete == false && state.items.any {
+                            it.id == "history-marker" && it.note == "Synthetic marker advanced"
+                        }
+                    }
+                })
+                assertEquals(11.11, expenseRef("legacy-older").get(Source.SERVER).await().getDouble("amount")!!, 0.0)
+                assertFalse(expenseRef("legacy-deleted").get(Source.SERVER).await().exists())
+                assertEquals(186.22, preview.items.single { it.id == "legacy-older" }.amount, 0.0)
+                assertTrue(preview.items.any { it.id == "legacy-deleted" })
+            } finally {
+                listener.cancel()
+            }
+        }
     }
 
     // ---- rel11: recurring receipt identity + quarantine ---------------------------------

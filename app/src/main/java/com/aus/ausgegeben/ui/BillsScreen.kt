@@ -75,10 +75,11 @@ fun BillsScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val isWide = isWideScreen()
-    val hasAnalytics = remember(uiState.expensesByCategory, uiState.incomeByCategory, uiState.transfersByCategory) {
+    val hasAnalytics = remember(uiState.expensesByCategory, uiState.incomeByCategory, uiState.transfersByCategory, uiState.pace?.pendingRecurring) {
         uiState.expensesByCategory.isNotEmpty() ||
         uiState.incomeByCategory.isNotEmpty() ||
-        uiState.transfersByCategory.isNotEmpty()
+        uiState.transfersByCategory.isNotEmpty() ||
+        (uiState.pace?.pendingRecurring ?: 0.0) > 0
     }
 
     val localDay by remember { localDayFlow() }.collectAsStateWithLifecycle(initialValue = LocalDate.now())
@@ -210,6 +211,14 @@ fun BillsScreen(
                         )
                     }
                 }
+                if (!uiState.isLoading && (uiState.historyProvisional || uiState.periodProvisional)) {
+                    item(key = "provisional") {
+                        DataTruncatedBanner(
+                            modifier = Modifier.padding(horizontal = AppSpacing.md, vertical = AppSpacing.xs),
+                            message = stringResource(R.string.insights_history_provisional),
+                        )
+                    }
+                }
                 if (!uiState.isLoading && uiState.dataTruncated) {
                     item(key = "truncated") {
                         DataTruncatedBanner(
@@ -289,6 +298,7 @@ fun BillsScreen(
                                                 pace = uiState.pace!!,
                                                 currencyCode = currencyCode,
                                                 privacyMode = privacyMode,
+                                                provisional = uiState.periodProvisional,
                                             )
                                         }
                                         Box(modifier = Modifier.weight(1f)) {
@@ -303,7 +313,12 @@ fun BillsScreen(
                                 } else {
                                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                         uiState.pace?.let {
-                                            SpendingPaceCard(pace = it, currencyCode = currencyCode, privacyMode = privacyMode)
+                                            SpendingPaceCard(
+                                                pace = it,
+                                                currencyCode = currencyCode,
+                                                privacyMode = privacyMode,
+                                                provisional = uiState.periodProvisional,
+                                            )
                                         }
                                         uiState.comparison?.let {
                                             PeriodComparisonCard(comparison = it, currencyCode = currencyCode, toDate = uiState.comparisonToDate, privacyMode = privacyMode)
@@ -895,15 +910,15 @@ private fun CategoryMetricRow(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SpendingPaceCard(
+internal fun SpendingPaceCard(
     pace: SpendingPace,
     currencyCode: String,
     privacyMode: Boolean = false,
     modifier: Modifier = Modifier,
+    provisional: Boolean = false,
 ) {
     val pct = (pace.daysElapsed.toFloat() / pace.daysInMonth.toFloat()).coerceIn(0f, 1f)
     val overBudget = pace.projectedOverBudget
-    val isCompleted = pace.daysElapsed >= pace.daysInMonth
     fun fmt(v: Double) = if (privacyMode) "•••••" else CurrencyUtils.formatAmount(v, currencyCode)
 
     Box(
@@ -926,17 +941,16 @@ private fun SpendingPaceCard(
                     style = BillsAuroraTokens.labelStyle(),
                     modifier = Modifier.padding(end = AppSpacing.xs),
                 )
-                if (isCompleted) {
+                if (pace.periodComplete) {
                     InsightsBadge(
                         text = stringResource(R.string.insights_month_completed),
                         backgroundColor = MaterialTheme.colorScheme.surfaceVariant,
                         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                } else if (overBudget != null && CurrencyUtils.toMinorUnits(overBudget) > 0L) {
+                } else if (!provisional && overBudget != null && CurrencyUtils.toMinorUnits(overBudget) > 0L) {
                     // Approved warning rule: red only when actual spending is already
                     // over; amber when actual is within but the projection is over.
-                    val actualOver = pace.budget != null &&
-                        CurrencyUtils.toMinorUnits(pace.actualExpenses) > CurrencyUtils.toMinorUnits(pace.budget)
+                    val actualOver = pace.actualOverBudget
                     InsightsBadge(
                         text = stringResource(
                             R.string.insights_projected_over_budget,
@@ -946,7 +960,7 @@ private fun SpendingPaceCard(
                             .copy(alpha = 0.15f),
                         contentColor = if (actualOver) financeExpenseTextColor() else financeWarningTextColor(),
                     )
-                } else if (pace.budget != null) {
+                } else if (!provisional && pace.budget != null && pace.daysElapsed > 0 && !pace.actualOverBudget) {
                     InsightsBadge(
                         text = stringResource(R.string.insights_on_track_budget),
                         backgroundColor = financeIncomeColor().copy(alpha = 0.15f),
@@ -1007,10 +1021,25 @@ private fun SpendingPaceCard(
                 }
             }
 
-            if (!isCompleted && CurrencyUtils.toMinorUnits(pace.fixedExpenses) > 0L) {
+            if (!pace.periodComplete && CurrencyUtils.toMinorUnits(pace.fixedExpenses) > 0L) {
                 Text(
                     text = stringResource(R.string.insights_pace_fixed_note, fmt(pace.fixedExpenses)),
                     style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                    color = BillsAuroraTokens.slate(),
+                )
+            }
+
+            if (pace.overdueRecurring > 0.0) {
+                Text(
+                    text = stringResource(R.string.insights_pace_overdue_note, fmt(pace.overdueRecurring)),
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                    color = BillsAuroraTokens.slate(),
+                )
+            }
+            if (pace.inferredRecurringPayment) {
+                Text(
+                    text = stringResource(R.string.insights_pace_match_note),
+                    style = MaterialTheme.typography.bodySmall,
                     color = BillsAuroraTokens.slate(),
                 )
             }

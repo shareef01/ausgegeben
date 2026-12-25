@@ -2,11 +2,14 @@ import { clearExpenseSubmissionJournal } from '@/services/expenseSubmissionJourn
 import { clearAllTimeHistory } from '@/services/allTimeHistoryStore';
 import {
   clearLocalFirestoreCache,
+  FirestoreStorageRetainedError,
   clearResidualAuthStorage,
+  getStorageGrantIdForCleanup,
   resetPersistentStorageEnabled,
   setPersistentAuthEnabled,
 } from '@/services/firebase';
 import { clearStoredOnboarding } from '@/services/preferencesStore';
+import { clearStoredDraft } from '@/utils/draftStorage';
 import { useAuthStore } from '@/services/authStore';
 
 /**
@@ -18,13 +21,14 @@ import { useAuthStore } from '@/services/authStore';
  * collects the outcomes, and leaves a durable marker when anything failed so the next
  * launch can retry the remaining local cleanup without an authentication token.
  *
- * Ordering is deliberate: the Firestore cache is the largest financial-data store and is
- * attempted first. No step depends on a previous one having succeeded.
+ * The per-tab draft is cleared before awaited storage operations. No step depends on
+ * a previous one having succeeded.
  */
 
 export type LocalCleanupMode = 'sign-out' | 'delete-account';
 
 export type LocalCleanupStepId =
+  | 'transaction-draft'
   | 'firestore-cache'
   | 'all-time-history'
   | 'submission-journal'
@@ -62,6 +66,8 @@ export interface PendingLocalCleanup {
   uid: string;
   mode: LocalCleanupMode;
   requestedAt: number;
+  requestId?: string;
+  storageGrantId?: string | null;
 }
 
 /**
@@ -69,17 +75,17 @@ export interface PendingLocalCleanup {
  * browser or real IndexedDB. The defaults are the production implementations.
  */
 export interface LocalCleanupDeps {
+  clearTransactionDraft: (uid: string) => boolean;
   clearAllTimeHistory: (uid: string) => Promise<boolean>;
   clearSubmissionJournal: (uid: string) => Promise<boolean>;
   clearOnboardingFlag: (uid: string) => boolean;
   clearResidualAuthStorage: (uid?: string) => boolean;
   disableAuthPersistence: () => boolean;
-  disableStoragePreference: () => boolean;
-  /** `uid`: the account being cleaned up, so other accounts' memory-only tabs are left alone. */
-  clearFirestoreCache: (uid: string) => Promise<void>;
-  readPending: () => PendingLocalCleanup | null;
-  writePending: (pending: PendingLocalCleanup) => boolean;
-  removePending: () => boolean;
+  disableStoragePreference: (uid: string, grantId?: string | null) => boolean;
+  clearFirestoreCache: () => Promise<void>;
+  readPending: (key: string) => PendingLocalCleanup | null;
+  writePending: (pending: PendingLocalCleanup, key: string) => boolean;
+  removePending: (key: string) => boolean;
   now: () => number;
 }
 
@@ -92,44 +98,73 @@ export class LocalCleanupError extends Error {
 }
 
 export const LOCAL_CLEANUP_PENDING_KEY = 'ausgegeben-local-cleanup-pending-v1';
+export const LOCAL_CLEANUP_PENDING_PREFIX = 'ausgegeben-local-cleanup-pending-v2:';
+const LOCAL_CLEANUP_CHANGED_EVENT = 'ausgegeben:local-cleanup-changed';
 
 const DEFAULT_JOURNAL_TIMEOUT_MS = 10_000;
 const DEFAULT_CACHE_TIMEOUT_MS = 20_000;
 
 /**
- * A marker records only an opaque uid, a mode and a timestamp — never a transaction,
- * amount, note or credential. It exists so an interrupted cleanup can finish on a later
- * launch, when no authentication token exists or is needed.
+ * Separate keys let peer tabs write cleanup requests for different accounts independently.
+ * The record holds only account and grant identifiers plus cleanup metadata.
  */
-function readPendingFromStorage(): PendingLocalCleanup | null {
+function pendingKey(uid: string, mode: LocalCleanupMode): string {
+  return `${LOCAL_CLEANUP_PENDING_PREFIX}${mode}:${encodeURIComponent(uid)}`;
+}
+
+function pendingKeys(): string[] {
   try {
-    const raw = localStorage.getItem(LOCAL_CLEANUP_PENDING_KEY);
+    return Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i))
+      .filter((key): key is string => key !== null && isPendingKey(key));
+  } catch {
+    return [];
+  }
+}
+
+function isPendingKey(key: string): boolean {
+  return key === LOCAL_CLEANUP_PENDING_KEY || key.startsWith(LOCAL_CLEANUP_PENDING_PREFIX);
+}
+
+function readPendingFromStorage(key: string): PendingLocalCleanup | null {
+  try {
+    const raw = localStorage.getItem(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<PendingLocalCleanup>;
     if (typeof parsed.uid !== 'string' || parsed.uid.length === 0) return null;
     if (parsed.mode !== 'sign-out' && parsed.mode !== 'delete-account') return null;
+    if (key !== LOCAL_CLEANUP_PENDING_KEY && key !== pendingKey(parsed.uid, parsed.mode)) return null;
     return {
       uid: parsed.uid,
       mode: parsed.mode,
       requestedAt: typeof parsed.requestedAt === 'number' ? parsed.requestedAt : 0,
+      requestId: typeof parsed.requestId === 'string' ? parsed.requestId : undefined,
+      storageGrantId: typeof parsed.storageGrantId === 'string' || parsed.storageGrantId === null
+        ? parsed.storageGrantId
+        : undefined,
     };
   } catch {
     return null;
   }
 }
 
-function writePendingToStorage(pending: PendingLocalCleanup): boolean {
+function notifyPendingChanged(): void {
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(LOCAL_CLEANUP_CHANGED_EVENT));
+}
+
+function writePendingToStorage(pending: PendingLocalCleanup, key: string): boolean {
   try {
-    localStorage.setItem(LOCAL_CLEANUP_PENDING_KEY, JSON.stringify(pending));
+    localStorage.setItem(key, JSON.stringify(pending));
+    notifyPendingChanged();
     return true;
   } catch {
     return false;
   }
 }
 
-function removePendingFromStorage(): boolean {
+function removePendingFromStorage(key: string): boolean {
   try {
-    localStorage.removeItem(LOCAL_CLEANUP_PENDING_KEY);
+    localStorage.removeItem(key);
+    notifyPendingChanged();
     return true;
   } catch {
     return false;
@@ -139,6 +174,7 @@ function removePendingFromStorage(): boolean {
 const defaultDeps: LocalCleanupDeps = {
   // Arrow wrappers, not direct references: the exported bindings stay live, so tests and
   // future instrumentation can observe/replace a step without rebuilding this object.
+  clearTransactionDraft: (uid) => clearStoredDraft(uid),
   clearAllTimeHistory: (uid) => clearAllTimeHistory(uid),
   clearSubmissionJournal: (uid) => clearExpenseSubmissionJournal(uid),
   clearOnboardingFlag: (uid) => clearStoredOnboarding(uid),
@@ -146,24 +182,25 @@ const defaultDeps: LocalCleanupDeps = {
   // Returning false here means storage itself refused the write; that is not proof the
   // flag is gone, so cleanup reports it as a failed step instead of assuming success.
   disableAuthPersistence: () => setPersistentAuthEnabled(false),
-  disableStoragePreference: () => resetPersistentStorageEnabled(),
-  clearFirestoreCache: (uid) => clearLocalFirestoreCache(true, uid || null),
-  readPending: () => readPendingFromStorage(),
-  writePending: (pending) => writePendingToStorage(pending),
-  removePending: () => removePendingFromStorage(),
+  disableStoragePreference: (uid, grantId) => resetPersistentStorageEnabled(uid, grantId),
+  clearFirestoreCache: () => clearLocalFirestoreCache(),
+  readPending: readPendingFromStorage,
+  writePending: writePendingToStorage,
+  removePending: removePendingFromStorage,
   now: () => Date.now(),
 };
 
 const STEPS_BY_MODE: Record<LocalCleanupMode, readonly LocalCleanupStepId[]> = {
   'sign-out': [
+    'transaction-draft',
     'firestore-cache',
     'all-time-history',
-    'submission-journal',
     'auth-storage',
     'auth-persistence',
     'storage-preference',
   ],
   'delete-account': [
+    'transaction-draft',
     'firestore-cache',
     'all-time-history',
     'submission-journal',
@@ -199,16 +236,23 @@ async function runStep(
   id: LocalCleanupStepId,
   options: LocalCleanupOptions,
   deps: LocalCleanupDeps,
+  storageGrantId: string | null | undefined,
+  resuming: boolean,
 ): Promise<void> {
   switch (id) {
+    case 'transaction-draft':
+      if (!deps.clearTransactionDraft(options.uid)) throw new Error('transaction_draft_not_cleared');
+      return;
     case 'firestore-cache':
       await withTimeout(
-        deps.clearFirestoreCache(options.uid),
+        deps.clearFirestoreCache(),
         options.cacheTimeoutMs ?? DEFAULT_CACHE_TIMEOUT_MS,
         id,
       );
       return;
     case 'all-time-history': {
+      const grantId = resuming ? getStorageGrantIdForCleanup(options.uid) : null;
+      if (grantId && grantId !== storageGrantId) return;
       const cleared = await withTimeout(
         deps.clearAllTimeHistory(options.uid),
         options.journalTimeoutMs ?? DEFAULT_JOURNAL_TIMEOUT_MS,
@@ -232,11 +276,15 @@ async function runStep(
     case 'auth-storage':
       if (!deps.clearResidualAuthStorage(options.uid)) throw new Error('auth_storage_not_cleared');
       return;
-    case 'auth-persistence':
+    case 'auth-persistence': {
+      const current = useAuthStore.getState().user;
+      if (resuming || (current && current.uid !== options.uid)) return;
       if (!deps.disableAuthPersistence()) throw new Error('auth_persistence_not_reset');
       return;
+    }
     case 'storage-preference':
-      if (!deps.disableStoragePreference()) throw new Error('storage_preference_not_reset');
+      if (resuming && storageGrantId === undefined) return;
+      if (!deps.disableStoragePreference(options.uid, storageGrantId)) throw new Error('storage_preference_not_reset');
       return;
   }
 }
@@ -244,7 +292,7 @@ async function runStep(
 /**
  * Run every applicable local cleanup step, even if one fails.
  *
- * The pending marker is written first. It is removed only when every step succeeded, so
+ * Persist the request before cleanup. Keep it while there are retryable failures, so
  * a partial wipe is retried on the next launch (see [retryPendingLocalCleanup]). The
  * returned `complete` flag is the only thing callers may present as a successful local
  * deletion; `retryable` says whether that retry was actually persisted.
@@ -253,18 +301,38 @@ export async function runLocalCleanup(
   options: LocalCleanupOptions,
   deps: LocalCleanupDeps = defaultDeps,
 ): Promise<LocalCleanupResult> {
-  const requestedAt = deps.now();
   const pending: PendingLocalCleanup = {
     uid: options.uid,
     mode: options.mode,
-    requestedAt,
+    requestedAt: deps.now(),
+    requestId: globalThis.crypto?.randomUUID?.(),
+    storageGrantId: getStorageGrantIdForCleanup(options.uid),
   };
-  const pendingRecorded = deps.writePending(pending);
+  const key = pendingKey(options.uid, options.mode);
+  const recorded = options.uid !== '' && deps.writePending(pending, key);
+  return executeCleanup(options, deps, key, pending, recorded, false);
+}
 
+function matchesPending(stored: PendingLocalCleanup | null, expected: PendingLocalCleanup): boolean {
+  return stored?.uid === expected.uid && stored.mode === expected.mode
+    && stored.requestedAt === expected.requestedAt && stored.requestId === expected.requestId;
+}
+
+async function executeCleanup(
+  options: LocalCleanupOptions,
+  deps: LocalCleanupDeps,
+  key: string,
+  pending: PendingLocalCleanup,
+  pendingRecorded: boolean,
+  resuming: boolean,
+): Promise<LocalCleanupResult> {
   const steps: LocalCleanupStepResult[] = [];
   for (const id of STEPS_BY_MODE[options.mode]) {
     try {
-      await runStep(id, options, deps);
+      if (resuming && (useAuthStore.getState().user || !matchesPending(deps.readPending(key), pending))) {
+        return { complete: false, retryable: true, pendingRecorded, steps };
+      }
+      await runStep(id, options, deps, pending.storageGrantId, resuming);
       steps.push({ id, ok: true });
     } catch (error) {
       steps.push({ id, ok: false, error });
@@ -272,23 +340,16 @@ export async function runLocalCleanup(
   }
 
   const complete = steps.every((step) => step.ok);
-  if (complete) {
-    // A stale marker only causes a harmless idempotent retry, so a removal failure is
-    // not allowed to make an already-complete data wipe look incomplete.
-    try {
-      deps.removePending();
-    } catch {
-      // Ignore; the next launch re-runs the (successful) steps.
-    }
-  }
-
+  const retryableFailure = steps.some(step => !step.ok && !(step.error instanceof FirestoreStorageRetainedError));
   let retryable = false;
-  if (!complete && pendingRecorded) {
+  if (pendingRecorded) {
     try {
-      const stored = deps.readPending();
-      retryable = stored?.uid === options.uid && stored.mode === options.mode;
+      if (matchesPending(deps.readPending(key), pending)) {
+        if (retryableFailure) retryable = true;
+        else deps.removePending(key);
+      }
     } catch {
-      retryable = false;
+      // Re-reading or removing a marker can fail even after the cleanup finished.
     }
   }
 
@@ -296,37 +357,49 @@ export async function runLocalCleanup(
 }
 
 export function hasPendingLocalCleanup(): boolean {
-  return readPendingFromStorage() !== null;
+  return pendingKeys().some(key => readPendingFromStorage(key) !== null);
+}
+
+export function onPendingLocalCleanupChange(listener: () => void): () => void {
+  const storageChanged = (event: StorageEvent) => {
+    if (event.key === null || isPendingKey(event.key)) listener();
+  };
+  window.addEventListener(LOCAL_CLEANUP_CHANGED_EVENT, listener);
+  window.addEventListener('storage', storageChanged);
+  return () => {
+    window.removeEventListener(LOCAL_CLEANUP_CHANGED_EVENT, listener);
+    window.removeEventListener('storage', storageChanged);
+  };
 }
 
 let retryInFlight: Promise<LocalCleanupResult | null> | null = null;
 
 /**
- * Finish a cleanup that a previous launch could not complete.
- *
- * Runs only when no account is signed in: the Firestore cache is origin-wide, and
- * clearing it while another account is active could discard that account's queued
- * offline writes. The submission journal and onboarding marker are uid-scoped, but the
- * guard keeps the whole retry atomic with respect to the active session.
+ * Resume a snapshot of pending requests while signed out. A live session or newer
+ * request stops a stale retry before the next step. Resumed jobs preserve the
+ * device-wide Auth preference and any newer Trusted Device grant.
  */
 export function retryPendingLocalCleanup(): Promise<LocalCleanupResult | null> {
   if (retryInFlight) return retryInFlight;
   retryInFlight = (async () => {
-    const pending = readPendingFromStorage();
-    if (!pending) {
-      // Drop an unparseable marker so it cannot cause a retry loop.
-      removePendingFromStorage();
-      return null;
+    let outcome: LocalCleanupResult | null = null;
+    for (const key of pendingKeys()) {
+      if (useAuthStore.getState().user) break;
+      const pending = readPendingFromStorage(key);
+      if (!pending) {
+        removePendingFromStorage(key);
+        continue;
+      }
+      const result = await executeCleanup(pending, defaultDeps, key, pending, true, true);
+      if (!result.complete) {
+        console.warn('[localCleanup] retry did not finish', {
+          retryable: result.retryable,
+          failed: result.steps.filter(step => !step.ok).map(step => step.id),
+        });
+      }
+      if (!outcome || outcome.complete) outcome = result;
     }
-    if (useAuthStore.getState().user) return null;
-    const result = await runLocalCleanup({ uid: pending.uid, mode: pending.mode });
-    if (!result.complete) {
-      console.warn('[localCleanup] retry did not finish', {
-        retryable: result.retryable,
-        failed: result.steps.filter((step) => !step.ok).map((step) => step.id),
-      });
-    }
-    return result;
+    return outcome;
   })().finally(() => {
     retryInFlight = null;
   });

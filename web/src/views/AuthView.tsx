@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { useAuthStore } from '@/services/authStore';
 import { authService } from '@/services/authService';
 import { useTranslation } from '@/i18n';
@@ -6,7 +6,7 @@ import { AppBrandIcon } from '@/components/AppBrandIcon';
 import { IosSegmentedControl } from '@/components/IosSegmentedControl';
 import { IconCheck, IconEye, IconEyeOff } from '@/components/Icons';
 
-export function AuthView() {
+export function AuthView({ storageNotices }: { storageNotices?: ReactNode }) {
   const { t } = useTranslation();
   const syncing = useAuthStore((s) => s.syncing);
   const [tab, setTab] = useState<'signin' | 'signup'>('signin');
@@ -129,6 +129,8 @@ export function AuthView() {
           </h1>
           <p className="auth-page__tagline text-xs font-semibold">{t('authTagline')}</p>
         </div>
+
+        {storageNotices}
 
         {!firebaseReady ? (
           <div className="auth-page__alert" role="alert">{t('authFirebaseNotConfigured')}</div>

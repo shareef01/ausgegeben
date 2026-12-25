@@ -16,6 +16,17 @@ import kotlinx.coroutines.flow.distinctUntilChanged
  */
 object ConnectivityObserver {
 
+    /**
+     * True only when the system reports no internet-capable network. Unknown capabilities
+     * count as online, so callers fall back to asking the server.
+     */
+    fun isKnownOffline(context: Context): Boolean {
+        val connectivityManager = context.getSystemService(ConnectivityManager::class.java)
+        val network = connectivityManager.activeNetwork ?: return true
+        val capabilities = connectivityManager.getNetworkCapabilities(network) ?: return false
+        return !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
     fun observe(context: Context): Flow<Boolean> = callbackFlow {
         val connectivityManager =
             context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager

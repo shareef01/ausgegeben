@@ -3,6 +3,13 @@ package com.aus.ausgegeben.data
 import com.aus.ausgegeben.data.entity.Expense
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+
+data class AnalyticsExpenseSnapshot(
+    val expenses: List<Expense> = emptyList(),
+    val truncated: Boolean = false,
+    val provisional: Boolean = true,
+)
 
 /** Narrow expense surface used by the expense-related ViewModels (easy to fake in unit tests). */
 interface ExpenseActions {
@@ -15,18 +22,26 @@ interface ExpenseActions {
     suspend fun duplicateRecordExpense(expense: Expense, expectedUid: String): Result<Unit> = duplicateExpense(expense)
     val recordAccountId: Flow<String?> get() = kotlinx.coroutines.flow.emptyFlow()
     val allExpenses: Flow<List<Expense>>
+    val analyticsExpenses: Flow<AnalyticsExpenseSnapshot>
+        get() = combine(allExpenses, dataTruncated) { rows, truncated ->
+            AnalyticsExpenseSnapshot(rows, truncated)
+        }
 
     /** True while a capped listener actually hit the row cap. See AppRepository.dataTruncated. */
     val dataTruncated: StateFlow<Boolean>
 
     fun getExpensesInRange(startMillis: Long, endMillis: Long): Flow<List<Expense>>
     suspend fun insertExpense(expense: Expense, idempotencyKey: String? = null): Result<String>
+    suspend fun insertExpenseForAccount(expense: Expense, idempotencyKey: String, expectedUid: String?): Result<String> =
+        insertExpense(expense, idempotencyKey)
     /**
      * [original] is the transaction as the editor loaded it. With it, only the fields the
      * user changed are written (AUS-104, see expenseUpdatePatch); without it, the whole row.
      */
     suspend fun updateExpense(expense: Expense, original: Expense? = null): Result<Unit>
+    suspend fun updateExpenseForAccount(expense: Expense, original: Expense?, expectedUid: String?): Result<Unit> =
+        updateExpense(expense, original)
     suspend fun deleteExpense(expense: Expense): Result<Unit>
     suspend fun duplicateExpense(expense: Expense): Result<Unit>
-    suspend fun sumMonthExpenses(excludeExpenseId: String = ""): Double
+    suspend fun sumMonthExpenses(startMillis: Long, endMillis: Long, excludeExpenseId: String = ""): Double
 }

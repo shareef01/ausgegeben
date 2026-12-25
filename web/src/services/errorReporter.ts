@@ -61,7 +61,8 @@ function emit(report: AppErrorReport): void {
     sink(report);
   } catch (sinkError) {
     // A throwing sink must never escalate the error it was handed.
-    console.warn('[errorReporter] sink threw', sinkError);
+    if (import.meta.env.DEV) console.warn('[errorReporter] sink threw', sinkError);
+    else console.warn('[errorReporter] sink threw');
   }
 }
 
@@ -88,7 +89,8 @@ export function reportError(
       pending.push(report);
     }
   }
-  console.error(`[${source}]`, error, context ?? '');
+  if (import.meta.env.DEV) console.error(`[${source}]`, error, context ?? '');
+  else console.error(`[${source}] application error`);
   emit(report);
 }
 

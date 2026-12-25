@@ -1,3 +1,4 @@
+import { downloadBlob } from '@/utils/downloadBlob';
 import { CategoryBudgetManager } from '@/components/CategoryBudgets';
 import { useState, type ReactNode, useRef, useCallback, useEffect } from 'react';
 import { RecurringManager } from '@/components/RecurringManager';
@@ -40,7 +41,7 @@ import packageJson from '../../package.json';
 import { useCssProps } from '@/utils/cssVars';
 import { applyErrorReportingPreference } from '@/services/errorSink';
 import { readErrorReportingEnabled, writeErrorReportingEnabled } from '@/services/errorReportPreference';
-import { isPersistentStorageEnabled, setPersistentStorageEnabled } from '@/services/firebase';
+import { finishFirestoreRevocation, FirestoreStorageRetainedError, isPersistentStorageEnabled, PERSISTENT_STORAGE_KEY, setPersistentStorageEnabled } from '@/services/firebase';
 import { hasQueuedWrites } from '@/services/queuedWrites';
 import { handleRadioGroupKeyDown, radioTabIndex } from '@/utils/radioGroupKeys';
 
@@ -87,7 +88,7 @@ export function SettingsView({ onManageCategories, isOnline = true, pendingChang
   const [showSignOutConfirm, setShowSignOutConfirm] = useState(false);
   const [showDeleteAccountConfirm, setShowDeleteAccountConfirm] = useState(false);
   const [showExportTruncatedConfirm, setShowExportTruncatedConfirm] = useState(false);
-  const [pendingExportCsv, setPendingExportCsv] = useState<string | null>(null);
+  const [pendingExportCsv, setPendingExportCsv] = useState<{ csv: string; owner: string } | null>(null);
   const backupState = useSettingsBackup();
   const [deletingAccount, setDeletingAccount] = useState(false);
   const [deletePassword, setDeletePassword] = useState('');
@@ -97,6 +98,7 @@ export function SettingsView({ onManageCategories, isOnline = true, pendingChang
   const [deletionPending, setDeletionPending] = useState(false);
   const [reportErrors, setReportErrors] = useState(() => readErrorReportingEnabled());
   const [persistentStorage, setPersistentStorage] = useState(() => isPersistentStorageEnabled());
+  const [storageChangePending, setStorageChangePending] = useState(false);
   const [persistentAuth, setPersistentAuth] = useState(() => authService.isPersistentAuth());
   const budgetInputRef = useRef<HTMLInputElement>(null);
   const parsedBudget = parseAmount(budgetInput, locale);
@@ -105,6 +107,41 @@ export function SettingsView({ onManageCategories, isOnline = true, pendingChang
   // permission error that names no field.
   const canSaveBudget = parsedBudget != null && parsedBudget > 0 && parsedBudget < 1_000_000_000;
   const budgetInvalid = budgetInput.length > 0 && !canSaveBudget;
+
+  useEffect(() => {
+    const syncConsent = (event: StorageEvent) => {
+      if (event.key === PERSISTENT_STORAGE_KEY || event.key === null) {
+        setPersistentStorage(isPersistentStorageEnabled());
+      }
+    };
+    window.addEventListener('storage', syncConsent);
+    return () => window.removeEventListener('storage', syncConsent);
+  }, []);
+
+  async function changeTrustedDevice(enabled: boolean): Promise<void> {
+    if (!user || useAuthStore.getState().user?.uid !== user.uid) return;
+    if (enabled && hasQueuedWrites()) {
+      useToastStore.getState().show(t('settingsTrustedDevicePendingWrites'));
+      return;
+    }
+    setStorageChangePending(true);
+    try {
+      await setPersistentStorageEnabled(enabled);
+      if (enabled && !hasQueuedWrites()) window.location.reload();
+    } catch (error) {
+      setPersistentStorage(isPersistentStorageEnabled());
+      if (error instanceof FirestoreStorageRetainedError) return;
+      useToastStore.getState().show(
+        t('settingsTrustedDeviceCleanupFailed'),
+        t('actionRetry'),
+        () => void changeTrustedDevice(enabled),
+      );
+    } finally {
+      setPersistentStorage(isPersistentStorageEnabled());
+      if (!enabled) void finishFirestoreRevocation();
+      setStorageChangePending(false);
+    }
+  }
 
   const saveBudget = useCallback(() => {
     if (!canSaveBudget || parsedBudget == null) return;
@@ -148,22 +185,20 @@ export function SettingsView({ onManageCategories, isOnline = true, pendingChang
     // is the app's data-portability promise. Added at the file layer, not in exportCsv(),
     // so the CSV string itself stays pure and its parity tests keep asserting exact bytes.
     const blob = new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'ausgegeben-export.csv';
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadBlob(blob, 'ausgegeben-export.csv');
     useToastStore.getState().show(truncated ? t('settingsExportTruncated') : t('settingsExportOk'));
   };
 
   const exportData = async () => {
+    const owner = useAuthStore.getState().user?.uid;
+    if (!owner) return;
     try {
       const { items: expenses, truncated } = await expenseRepository.getAllExpensesCapped(5_000);
-      const categories = await expenseRepository.getAllCategories();
+      const categories = await expenseRepository.getAllCategoriesFromServer();
+      if (useAuthStore.getState().user?.uid !== owner) throw new Error('AUTH_ACCOUNT_CHANGED');
       const csv = exportCsv(expenses, categories, t('recordUnknownCategory'));
       if (truncated) {
-        setPendingExportCsv(csv);
+        setPendingExportCsv({ csv, owner });
         setShowExportTruncatedConfirm(true);
         return;
       }
@@ -378,19 +413,8 @@ export function SettingsView({ onManageCategories, isOnline = true, pendingChang
                 className="settings-row__toggle"
                 checked={persistentStorage}
                 aria-label={t('settingsTrustedDevice')}
-                onChange={(event) => {
-                  const enabled = event.target.checked;
-                  if (hasQueuedWrites()) {
-                    useToastStore.getState().show(t('settingsTrustedDevicePendingWrites'));
-                    return;
-                  }
-                  void setPersistentStorageEnabled(enabled)
-                    .then(() => {
-                      setPersistentStorage(enabled);
-                      window.location.reload();
-                    })
-                    .catch(() => useToastStore.getState().show(t('settingsLocalCleanupFailed')));
-                }}
+                disabled={storageChangePending}
+                onChange={(event) => void changeTrustedDevice(event.target.checked)}
               />
             </label>
             <label className="settings-row settings-row--static settings-row--toggle">
@@ -481,6 +505,10 @@ export function SettingsView({ onManageCategories, isOnline = true, pendingChang
         onConfirm={() => {
           setShowSignOutConfirm(false);
           void authService.signOut().catch((err: unknown) => {
+            if (err instanceof Error && err.message === 'pending_sign_out_writes') {
+              useToastStore.getState().show(t('settingsSignOutPendingWarning'));
+              return;
+            }
             const retryable = err instanceof LocalCleanupError && err.result.retryable;
             useToastStore.getState().show(
               t(retryable ? 'settingsLocalCleanupRetrying' : 'settingsLocalCleanupFailed'),
@@ -498,10 +526,12 @@ export function SettingsView({ onManageCategories, isOnline = true, pendingChang
         cancelLabel={t('actionCancel')}
         destructive={false}
         onConfirm={() => {
-          const csv = pendingExportCsv;
+          const exportSnapshot = pendingExportCsv;
           setShowExportTruncatedConfirm(false);
           setPendingExportCsv(null);
-          if (csv) downloadCsv(csv, true);
+          if (exportSnapshot && useAuthStore.getState().user?.uid === exportSnapshot.owner) {
+            downloadCsv(exportSnapshot.csv, true);
+          }
         }}
         onCancel={() => {
           setShowExportTruncatedConfirm(false);

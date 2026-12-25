@@ -354,11 +354,11 @@ class InsightsStateTest {
             "EUR", listOf(groceries, dining), rentMonth(), "month:2026-11", truncated = false,
             monthlyBudget = 1500.0, nowMillis = now,
         )
-        // 1,090 / 14 = 77.857... -> 77.86 per day x 30.
+        // 1,090 × 30 / 14, rounded once at the final cent.
         val pace = state.pace!!
-        assertEquals(2335.80, pace.projectedTotal, 0.0)
+        assertEquals(2335.71, pace.projectedTotal, 0.0)
         assertEquals(0.0, pace.fixedExpenses, 0.0)
-        assertEquals(835.80, pace.projectedOverBudget!!, 0.0)
+        assertEquals(835.71, pace.projectedOverBudget!!, 0.0)
     }
 
     @Test
@@ -383,7 +383,7 @@ class InsightsStateTest {
             "EUR", listOf(groceries, dining), rentMonth(), "month:2026-11", truncated = false,
             nowMillis = now, recurringTemplates = listOf(rentTemplate.copy(enabled = false)),
         )
-        assertEquals(2335.80, state.pace!!.projectedTotal, 0.0)
+        assertEquals(2335.71, state.pace!!.projectedTotal, 0.0)
     }
 
     // --- Bills due later this month that have no row yet ---

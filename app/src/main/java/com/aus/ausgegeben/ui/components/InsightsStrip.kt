@@ -50,10 +50,10 @@ fun BudgetProgressBar(
     fun fmt(v: Double) = if (privacyMode) "•••••" else CurrencyUtils.formatAmount(v, currencyCode)
     val ratio = (spentMinor.toDouble() / budgetMinor.toDouble()).coerceAtLeast(0.0)
     val displayRatio = ratio.coerceAtMost(1.0).toFloat()
-    val overBudget = spentMinor > budgetMinor
+    val overBudget = !incomplete && spentMinor > budgetMinor
     // Approved F-05 rule: red only when actual spending is over; amber when actual is
     // within budget but the anticipated total (actual + upcoming) is over.
-    val projectedOver = !overBudget && anticipatedMinor > budgetMinor
+    val projectedOver = !incomplete && !overBudget && anticipatedMinor > budgetMinor
     val nearLimit = ratio >= 0.8 && spentMinor < budgetMinor && !projectedOver
     val expenseColor = financeExpenseTextColor()
     val barColor = when {
@@ -118,7 +118,7 @@ fun BudgetProgressBar(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (!incomplete || overBudget) {
+            if (!incomplete) {
                 val status = when {
                     overBudget -> stringResource(R.string.budget_over_by, fmt(CurrencyUtils.fromMinorUnits(spentMinor - budgetMinor)))
                     spentMinor == budgetMinor -> stringResource(R.string.budget_reached)

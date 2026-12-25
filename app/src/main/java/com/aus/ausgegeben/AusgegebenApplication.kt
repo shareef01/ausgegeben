@@ -64,7 +64,6 @@ class AusgegebenApplication : Application(), Configuration.Provider {
         return try {
             FirebaseAuth.getInstance().useEmulator(FirestoreClient.EMULATOR_HOST, authPort)
             FirebaseFirestore.getInstance().useEmulator(FirestoreClient.EMULATOR_HOST, firestorePort)
-            FirestoreClient.emulatorFirestorePort = firestorePort
             Log.i(TAG, "Using local Firebase emulators (auth:$authPort, firestore:$firestorePort)")
             true
         } catch (e: Exception) {

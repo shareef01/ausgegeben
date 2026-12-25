@@ -45,10 +45,10 @@ class AutoScalingTextTest {
     }
 
     @Test
-    fun wrappedAmounts_breakOnlyAfterGroupSeparators() {
+    fun wrappedAmounts_keepTheCentsTogetherInGermanAndEnglish() {
         val zw = '\u200B'
-        assertEquals("1.${zw}104.${zw}064,${zw}70", breakAfterGroupSeparators("1.104.064,70"))
-        assertEquals("Net: 12", breakAfterGroupSeparators("Net: 12"))
-        assertEquals("v2.${zw}1.${zw}7 ok.", breakAfterGroupSeparators("v2.1.7 ok."))
+        assertEquals("−1.${zw}104.${zw}064,70\u00a0${zw}CHF", breakAfterGroupSeparators("−1.104.064,70\u00a0CHF", '.'))
+        assertEquals("CHF\u00a0${zw}1,${zw}104,${zw}064.70", breakAfterGroupSeparators("CHF\u00a01,104,064.70", ','))
+        assertEquals("Net: 12.34", breakAfterGroupSeparators("Net: 12.34", ','))
     }
 }

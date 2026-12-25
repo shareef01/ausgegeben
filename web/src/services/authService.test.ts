@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { authService } from './authService';
 import * as firebaseServices from './firebase';
 import * as journal from './expenseSubmissionJournal';
-import { LocalCleanupError, LOCAL_CLEANUP_PENDING_KEY, resetLocalCleanupForTests } from './localCleanup';
+import { LocalCleanupError, LOCAL_CLEANUP_PENDING_PREFIX, resetLocalCleanupForTests } from './localCleanup';
 import { expenseRepository } from '@/repositories/expenseRepository';
 import { useAuthStore } from './authStore';
 import { deleteUser } from 'firebase/auth';
@@ -93,13 +93,12 @@ describe('authService persistence integration', () => {
   // AUTH-1: a "trusted device" flag left on after sign-out silently opts whoever signs
   // in next on this browser into durable, on-disk Firestore caching.
   it('resets the trusted-device storage preference on signOut', async () => {
-    await firebaseServices.setPersistentStorageEnabled(true);
-    expect(firebaseServices.isPersistentStorageEnabled()).toBe(true);
+    storageValues.set(firebaseServices.PERSISTENT_STORAGE_KEY, JSON.stringify({ owner: 'u1', id: 'grant' }));
     vi.spyOn(firebaseServices, 'getFirebaseAuth').mockReturnValue({ currentUser: { uid: 'u1' } } as any);
 
     await authService.signOut();
 
-    expect(firebaseServices.isPersistentStorageEnabled()).toBe(false);
+    expect(storageValues.has(firebaseServices.PERSISTENT_STORAGE_KEY)).toBe(false);
   });
 
   it('attempts every local wipe when the Firestore cache is blocked, then reports failure', async () => {
@@ -110,11 +109,11 @@ describe('authService persistence integration', () => {
 
     await expect(authService.signOut()).rejects.toBeInstanceOf(LocalCleanupError);
 
-    expect(journalSpy).toHaveBeenCalledWith('u1');
+    expect(journalSpy).not.toHaveBeenCalled();
     expect(residualSpy).toHaveBeenCalled();
     // The account is signed out (Auth and in-memory state) even though local cleanup is
     // incomplete; a durable marker lets the next launch finish the wipe.
-    expect(storageValues.get(LOCAL_CLEANUP_PENDING_KEY)).toContain('u1');
+    expect(storageValues.get(LOCAL_CLEANUP_PENDING_PREFIX + 'sign-out:u1')).toContain('u1');
   });
 
   // UX-4: the shell mounts on whatever `?tab=` names, so every path that ends a session must
@@ -199,6 +198,26 @@ describe('authService persistence integration', () => {
       release();
       await done;
       expect(useAuthStore.getState().endingSession).toBe(false);
+    });
+
+    it('keeps a replacement account and its auth preference when earlier cleanup resumes', async () => {
+      let finish!: () => void;
+      vi.spyOn(firebaseServices, 'clearLocalFirestoreCache').mockImplementation(() =>
+        new Promise(resolve => { finish = resolve; }),
+      );
+      vi.spyOn(firebaseServices, 'getFirebaseAuth').mockReturnValue({ currentUser: { uid: 'u1' } } as any);
+      try {
+        const signingOut = authService.signOut();
+        await vi.waitFor(() => expect(finish).toBeDefined());
+        firebaseServices.setPersistentAuthEnabled(true);
+        useAuthStore.getState().setUser({ uid: 'u2' } as any);
+        finish();
+        await signingOut;
+        expect(useAuthStore.getState().user?.uid).toBe('u2');
+        expect(firebaseServices.isPersistentAuthEnabled()).toBe(true);
+      } finally {
+        useAuthStore.getState().setUser(null);
+      }
     });
 
     it('on signOut: cleared even when the wipe fails', async () => {
@@ -382,15 +401,6 @@ describe('cross-tab lifecycle messages', () => {
     expect(read({ type: 'clear-firestore-cache', uid: 'alice' }, 'session-invalidated')).toBeNull();
     expect(read('something-else', 'session-invalidated')).toBeNull();
     expect(read(null, 'session-invalidated')).toBeNull();
-  });
-
-  it("closes a memory-only Firestore instance only for its own account's sign-out", () => {
-    const close = firebaseServices.peerMustCloseFirestore;
-    expect(close('alice', 'bob', false)).toBe(false); // other account, nothing on disk: keep its queue
-    expect(close('alice', 'bob', true)).toBe(true); // the shared disk cache must be released
-    expect(close('alice', 'alice', false)).toBe(true);
-    expect(close(null, 'bob', false)).toBe(true); // unknown account: as before
-    expect(close('alice', null, false)).toBe(true); // signed out: nothing to protect
   });
 
   it('persists session invalidation in localStorage for suspended/non-BroadcastChannel tabs (AUS-A07)', () => {

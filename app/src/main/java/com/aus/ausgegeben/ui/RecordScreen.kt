@@ -135,6 +135,11 @@ fun RecordScreen(
     }
     
     val allTimeLabel = stringResource(R.string.record_period_all_time)
+    val coverageNotice = when {
+        uiState.toolbar.listPeriod == RecordListPeriod.ALL_TIME.key -> R.string.record_history_unverified
+        uiState.dataTruncated -> R.string.record_cache_incomplete
+        else -> null
+    }
     val listPeriodLabel = remember(uiState.toolbar.listPeriod, allTimeLabel, locale) {
         when (uiState.toolbar.listPeriod) {
             RecordListPeriod.THIS_MONTH.key -> AnalyticsPeriod.THIS_MONTH.displayTitle()
@@ -425,7 +430,7 @@ fun RecordScreen(
 
                 item(key = "toolbar-spacer") { Spacer(Modifier.height(AppSpacing.xs)) }
 
-                if (uiState.dataTruncated && !uiState.isLoading) {
+                if (coverageNotice != null && !uiState.isLoading && allExpenses.isNotEmpty()) {
                     item(key = "truncated") {
                         Box(
                             modifier = Modifier
@@ -434,7 +439,7 @@ fun RecordScreen(
                                 .appGlassCard(shape = RoundedCornerShape(AppRadius.interactive)),
                         ) {
                             Text(
-                                text = stringResource(R.string.record_cache_incomplete),
+                                text = stringResource(coverageNotice),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = readableSecondaryColor(),
                                 modifier = Modifier.padding(horizontal = AppSpacing.sm, vertical = AppSpacing.xs),
@@ -592,8 +597,7 @@ fun RecordScreen(
                         EmptyStateMessage(
                             icon = if (isConstrained) Icons.Rounded.SearchOff else Icons.AutoMirrored.Rounded.List,
                             title = stringResource(
-                                if (uiState.dataTruncated) R.string.record_cache_incomplete
-                                else if (isConstrained) R.string.record_no_matches_title else R.string.record_empty_title
+                                coverageNotice ?: if (isConstrained) R.string.record_no_matches_title else R.string.record_empty_title
                             ),
                             subtitle = stringResource(
                                 if (isConstrained) R.string.record_no_matches_subtitle else R.string.record_empty_subtitle

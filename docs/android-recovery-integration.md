@@ -151,7 +151,7 @@ proven explanation of those earlier moving rules failures.
 | INT-3 / INT-3b | Retrying one operation ID (online or after offline insert) returns the same deterministic document and leaves one expense. |
 | INT-4 | Recreated production wrappers plus a fresh, empty Firestore memory cache recover a pending durable journal entry through the server. |
 | INT-5 | Completing A late preserves pending B, which reconciles independently. |
-| INT-6 | Production sign-out clears the journal; B cannot read or reconcile A's expense, and A's remote document survives. |
+| INT-6 | Pending writes defer sign-out. Completed sign-out parks A's journal under A's account and retains SDK storage for recovery. B starts with an empty active journal and cannot read or reconcile A's expense. |
 | REL-1..REL-6 | Replace/merge restore and rollback over post-backup edits, failed resumes, legacy rows, future-skewed revisions, retry-margin refusals, and authorization refusals preserve journal/snapshot consistency and restore fencing. |
 | REL-11 / REL-11b | Recurring receipt canonical SHA-256 identity, malformed-document quarantine, and concurrent idempotent materialization. |
 

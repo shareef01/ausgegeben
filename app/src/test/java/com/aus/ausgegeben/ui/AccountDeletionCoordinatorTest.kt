@@ -38,7 +38,9 @@ class AccountDeletionCoordinatorTest {
             return wipeResult
         }
         var localStateCleared = 0
-        override suspend fun clearAccountLocalState(): Result<Unit> {
+        var clearedUid: String? = null
+        override suspend fun clearAccountLocalState(deletedUid: String): Result<Unit> {
+            clearedUid = deletedUid
             localStateCleared += 1
             return if (localClearFails) {
                 Result.failure(IllegalStateException("local clear"))
@@ -53,9 +55,12 @@ class AccountDeletionCoordinatorTest {
         var deleteResult: Result<Unit> = Result.success(Unit)
         var deleteCalls = 0
 
+        private var uid: String? = "deletion-owner"
+        override fun currentAccountUid(): String? = uid
         override suspend fun reauthenticate(password: String): Result<Unit> = reauthResult
-        override suspend fun deleteAccount(): Result<Unit> {
+        override suspend fun deleteAccount(expectedUid: String): Result<Unit> {
             deleteCalls += 1
+            if (deleteResult.isSuccess) uid = null
             return deleteResult
         }
     }
@@ -99,10 +104,11 @@ class AccountDeletionCoordinatorTest {
     fun deleteAccount_cancellationRemainsCancellationAndDoesNotWipe() = runTest {
         val account = FakeAccount()
         val auth = object : AccountDeletionAuth {
+            override fun currentAccountUid(): String = "deletion-owner"
             override suspend fun reauthenticate(password: String): Result<Unit> {
                 throw CancellationException("cancelled")
             }
-            override suspend fun deleteAccount(): Result<Unit> = Result.success(Unit)
+            override suspend fun deleteAccount(expectedUid: String): Result<Unit> = Result.success(Unit)
         }
         val coordinator = AccountDeletionCoordinator(account, auth)
         var cancelled = false
@@ -186,6 +192,7 @@ class AccountDeletionCoordinatorTest {
         val coordinator = AccountDeletionCoordinator(account, FakeAuth())
         assertEquals(DeleteAccountOutcome.Success, coordinator.deleteAccount("ok"))
         assertEquals(1, account.localStateCleared)
+        assertEquals("deletion-owner", account.clearedUid)
     }
 
     @Test
@@ -200,6 +207,7 @@ class AccountDeletionCoordinatorTest {
         )
         assertEquals(1, auth.deleteCalls)
         assertEquals(1, account.localStateCleared)
+        assertEquals("deletion-owner", account.clearedUid)
     }
 
     /** A failed callable may be partial, so the local copy must stay for recovery. */
@@ -235,8 +243,9 @@ class AccountDeletionCoordinatorTest {
     fun deleteAccount_parentCancelledAfterAuthDelete_stillClearsLocalState() = runTest {
         val account = FakeAccount()
         val auth = object : AccountDeletionAuth {
+            override fun currentAccountUid(): String = "deletion-owner"
             override suspend fun reauthenticate(password: String): Result<Unit> = Result.success(Unit)
-            override suspend fun deleteAccount(): Result<Unit> {
+            override suspend fun deleteAccount(expectedUid: String): Result<Unit> {
                 // Simulate SettingsScreen unmounting and cancelling its scope the instant
                 // Firebase Auth completes deletion.
                 currentCoroutineContext().cancel()
@@ -247,6 +256,7 @@ class AccountDeletionCoordinatorTest {
         val job = launch { coordinator.deleteAccount("ok") }
         job.join()
         assertEquals(1, account.localStateCleared)
+        assertEquals("deletion-owner", account.clearedUid)
         assertFalse(coordinator.state.value.deleting)
     }
 }
