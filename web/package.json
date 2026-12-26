@@ -16,7 +16,7 @@
     "lint:telemetry": "node scripts/check-telemetry-throw-sites.mjs",
     "lint:hooks": "eslint src",
     "test": "vitest run",
-    "test:prod-env": "node --test scripts/prod-env.test.mjs",
+    "test:prod-env": "node --test scripts/prod-env.test.mjs scripts/hosting.test.mjs",
     "test:watch": "vitest",
     "test:rules": "npx firebase emulators:exec --only firestore --project demo-ausgegeben-rules \"vitest run --config vitest.rules.config.ts\"",
     "test:emulator": "npx firebase emulators:exec --only firestore --project demo-ausgegeben-repo \"vitest run --config vitest.emulator.config.ts\"",

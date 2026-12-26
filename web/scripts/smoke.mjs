@@ -77,6 +77,9 @@ async function main() {
   const bundleUrl = ORIGIN + bundleMatch[0];
   const bundleRes = await fetch(bundleUrl);
   record(bundleRes.ok, `entry bundle serves ${bundleRes.status}`, bundleMatch[0]);
+  // A 200 alone is not proof: it can be index.html served in the script's place.
+  const bundleType = bundleRes.headers.get('content-type') || '';
+  record(/javascript/.test(bundleType), 'entry bundle is JavaScript', bundleType);
 
   // The build config is not guaranteed to land in the entry chunk: from 2.1.2 the
   // bundler hoisted the Firebase config into a shared chunk, and searching only
@@ -87,6 +90,17 @@ async function main() {
     chunkPaths.map(async (p) => (p === bundleMatch[0] ? bundleRes : await fetch(ORIGIN + p)).text()),
   );
   const bundle = chunks.join('\n');
+
+  // Hosting used to answer a missing script with index.html, status 200 and a one-year
+  // cache lifetime. A browser that asked while a deploy was still spreading kept that page
+  // as the script and stayed blank until a forced reload. Soft until a hosting deploy has
+  // shipped the fix in firebase.json.
+  const missing = await fetch(`${ORIGIN}/assets/index-smoke-missing.js`);
+  record(missing.status === 404, 'a missing script is a 404', `HTTP ${missing.status}`, true);
+  for (const [name, res] of [['a missing script', missing], ['the entry bundle', bundleRes]]) {
+    const cache = res.headers.get('cache-control') || '';
+    record(/no-cache|no-store|max-age=0\b/.test(cache), `${name} is revalidated on every load`, cache || '(no Cache-Control header)', true);
+  }
 
   // ── the Firebase key baked into that bundle is still alive ──
   // A read-only probe: no sign-in attempt, so this can run on a schedule without
