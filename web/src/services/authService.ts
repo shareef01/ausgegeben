@@ -25,7 +25,7 @@ import { useAuthStore } from '@/services/authStore';
 import { usePreferencesStore } from '@/services/preferencesStore';
 import { LocalCleanupError, runLocalCleanup } from '@/services/localCleanup';
 import { recurringRepository } from '@/services/recurringRepository';
-import { hasQueuedWrites } from '@/services/queuedWrites';
+import { queuedWriteCount } from '@/services/queuedWrites';
 import { beginCriticalOperation } from '@/services/staleBuild';
 import { clearStoredDraft } from '@/utils/draftStorage';
 import { TAB_PARAM } from '@/utils/tabHistory';
@@ -272,9 +272,11 @@ export const authService = {
   },
 
   async signOut(): Promise<void> {
-    if (hasQueuedWrites()) throw new Error('pending_sign_out_writes');
     const auth = getFirebaseAuth();
     const uid = auth?.currentUser?.uid;
+    // Only this account's writes: those of an account that was signed in here before cannot
+    // sync during this session, and signing out leaves them where they are.
+    if (uid && queuedWriteCount(uid) > 0) throw new Error('pending_sign_out_writes');
     // Until the local wipe below has finished, App shows the loading screen rather than
     // the sign-in form (see AuthStore.endingSession).
     const release = useAuthStore.getState().beginEndingSession();

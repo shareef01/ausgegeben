@@ -1,4 +1,4 @@
-import { hasQueuedWrites, waitForTrackedWrites } from '@/services/queuedWrites';
+import { hasQueuedWrites, queuedWriteCount, releaseQueuedWrites, waitForTrackedWrites } from '@/services/queuedWrites';
 import { hasCriticalOperations, waitForCriticalOperations } from '@/services/staleBuild';
 import { initializeApp, type FirebaseApp } from 'firebase/app';
 import {
@@ -335,6 +335,84 @@ export function getFirebaseFirestore(): Firestore | null {
     }
   }
   return firestore;
+}
+
+/** Longest wait for IndexedDB to show the previous account's queue. */
+const HANDOVER_TIMEOUT_MS = 5_000;
+
+/**
+ * Whether IndexedDB holds at least `count` queued writes of `uid`. Trusted-device storage
+ * can fall back to memory without the SDK saying so, and closing that instance would drop
+ * them. This reads the SDK's own `mutations` store (one record per write); if a later SDK
+ * lays it out differently, the answer is no and the instance is kept.
+ */
+async function isQueueOnDisk(uid: string, count: number): Promise<boolean> {
+  const { name, options } = getFirebaseApp()!;
+  const dbName = `firestore/${name}/${options.projectId}/main`;
+  let expired = false;
+  const read = async (): Promise<boolean> => {
+    // Opening a database that is not there would create it.
+    if (!(await indexedDB.databases()).some(entry => entry.name === dbName) || expired) return false;
+    return new Promise<boolean>((resolve, reject) => {
+      const open = indexedDB.open(dbName);
+      open.onupgradeneeded = () => open.transaction?.abort();
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const db = open.result;
+        try {
+          const queued = db.transaction('mutations').objectStore('mutations')
+            .index('userMutationsIndex').count(IDBKeyRange.bound([uid], [uid, []]));
+          queued.onsuccess = () => resolve(queued.result >= count);
+          queued.onerror = () => reject(queued.error);
+        } catch (error) {
+          reject(error);
+        } finally {
+          // Takes effect once the transaction above has finished.
+          db.close();
+        }
+      };
+    });
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<boolean>(resolve => {
+    timer = setTimeout(() => { expired = true; resolve(false); }, HANDOVER_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([read(), timeout]);
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * True when the signed-in account cannot get a Firestore instance yet, because the previous
+ * account's trusted-device instance still has unsent writes (see getFirebaseFirestore).
+ */
+export function needsFirestoreHandover(): boolean {
+  const uid = auth?.currentUser?.uid;
+  return uid !== undefined && firestore !== null && firestoreCachePersistent
+    && firestoreOwner !== uid && hasQueuedWrites();
+}
+
+/**
+ * Close the previous account's instance once its unsent writes are known to be on disk, where
+ * they wait for that account to return. Otherwise it stays open, and the signed-in account
+ * goes without Firestore until the page is reloaded.
+ */
+export async function completeFirestoreHandover(): Promise<void> {
+  const previous = firestore;
+  const owner = firestoreOwner;
+  if (!needsFirestoreHandover() || !previous || !owner || !firestoreSdk) return;
+  const count = queuedWriteCount(owner);
+  if (count === 0 || !(await isQueueOnDisk(owner, count))) return;
+  if (firestore !== previous || !needsFirestoreHandover()) return;
+  firestore = null;
+  releaseQueuedWrites(owner);
+  // Tells the user that data remains on this device, and how to recover it.
+  flagRetainedFirestoreStorage();
+  void firestoreSdk.terminate(previous).catch(() => {});
 }
 
 export class FirestoreStorageRetainedError extends Error {
