@@ -101,6 +101,10 @@ async function main() {
     const cache = res.headers.get('cache-control') || '';
     record(/no-cache|no-store|max-age=0\b/.test(cache), `${name} is revalidated on every load`, cache || '(no Cache-Control header)', true);
   }
+  // Revalidating is only cheap if an unchanged file is answered without its content. Soft:
+  // it costs transfer quota, it does not break the app.
+  const unchanged = await fetch(bundleUrl, { headers: { 'If-None-Match': bundleRes.headers.get('etag') || '' } });
+  record(unchanged.status === 304, 'an unchanged script is not sent again', `HTTP ${unchanged.status}`, true);
 
   // ── the Firebase key baked into that bundle is still alive ──
   // A read-only probe: no sign-in attempt, so this can run on a schedule without

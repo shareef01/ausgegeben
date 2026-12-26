@@ -30,7 +30,7 @@
       },
       {
         "source": "/assets/**/*.@(js|css)",
-        "headers": [{ "key": "Cache-Control", "value": "no-cache" }]
+        "headers": [{ "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" }]
       },
       {
         "source": "/assets/**/*.@(svg|png|jpg|jpeg|gif|ico|woff|woff2)",
