@@ -28,8 +28,16 @@ function blockUnloadWhileQueued(event: BeforeUnloadEvent): void {
 
 let unloadGuardBound = false;
 let queueGeneration = 0;
-/** Each unacknowledged write with the account that made it. */
-const outstandingWrites = new Map<Promise<unknown>, string | null>();
+export interface OutstandingWrite {
+  /** The account that made the write. */
+  owner: string | null;
+  /** The document written, or null when the caller did not say. */
+  path: string | null;
+  /** When the write was submitted (`Date.now()`). */
+  submittedAt: number;
+}
+
+const outstandingWrites = new Map<Promise<unknown>, OutstandingWrite>();
 
 useAuthStore.subscribe((state, previous) => {
   if (state.user?.uid !== previous.user?.uid) {
@@ -56,10 +64,15 @@ function adjustPending(delta: number): void {
 
 }
 
-/** Install the unload guard as soon as the SDK write is submitted. */
-export function trackInFlightWrite(ack: Promise<unknown>): void {
+/**
+ * Install the unload guard as soon as the SDK write is submitted. Call it in the same turn
+ * as the write: `path` and the current time identify the write in the SDK's stored queue.
+ */
+export function trackInFlightWrite(ack: Promise<unknown>, path: string | null = null): void {
   if (outstandingWrites.has(ack)) return;
-  outstandingWrites.set(ack, useAuthStore.getState().user?.uid ?? null);
+  outstandingWrites.set(ack, {
+    owner: useAuthStore.getState().user?.uid ?? null, path, submittedAt: Date.now(),
+  });
   syncUnloadGuard();
   const settle = () => {
     outstandingWrites.delete(ack);
@@ -101,9 +114,12 @@ export function hasQueuedWrites(): boolean {
 
 /** How many of `uid`'s writes from this page are waiting for the server. */
 export function queuedWriteCount(uid: string): number {
-  let count = 0;
-  for (const owner of outstandingWrites.values()) if (owner === uid) count++;
-  return count;
+  return queuedWritesOf(uid).length;
+}
+
+/** `uid`'s writes from this page that are waiting for the server, oldest first. */
+export function queuedWritesOf(uid: string): OutstandingWrite[] {
+  return [...outstandingWrites.values()].filter(write => write.owner === uid);
 }
 
 /**
@@ -111,7 +127,7 @@ export function queuedWriteCount(uid: string): number {
  * being closed: their promises never settle, and the SDK resends them when `uid` returns.
  */
 export function releaseQueuedWrites(uid: string): void {
-  for (const [ack, owner] of outstandingWrites) if (owner === uid) outstandingWrites.delete(ack);
+  for (const [ack, write] of outstandingWrites) if (write.owner === uid) outstandingWrites.delete(ack);
   syncUnloadGuard();
   // Wake subscribers that wait for the queue to drain, such as a deferred reload.
   useQueuedWritesStore.setState({});

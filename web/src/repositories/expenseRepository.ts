@@ -379,7 +379,7 @@ function isActiveExpenseRestore(operation: DocumentData | undefined): boolean {
 const QUEUED_WRITE_GRACE_MS = 4_000;
 
 /**
- * Wait for `ack` (a write's server acknowledgement), but only up to `graceMs`.
+ * Wait for `ack` (the server's acknowledgement of a write to `path`), but only up to `graceMs`.
  *
  * The SDK applies a write to the local cache as soon as it is issued and resolves its
  * promise only when the server confirms it, so with no connection the promise never
@@ -388,9 +388,9 @@ const QUEUED_WRITE_GRACE_MS = 4_000;
  * callers stop waiting on a server that is not there. A rejection inside the grace period
  * still throws, keeping online errors such as permission-denied visible to the caller.
  */
-async function settleOrQueue(ack: Promise<void>, graceMs = isKnownOffline() ? 0 : QUEUED_WRITE_GRACE_MS): Promise<'synced' | 'queued'> {
+async function settleOrQueue(path: string, ack: Promise<void>, graceMs = isKnownOffline() ? 0 : QUEUED_WRITE_GRACE_MS): Promise<'synced' | 'queued'> {
   const owner = uid();
-  trackInFlightWrite(ack);
+  trackInFlightWrite(ack, path);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const queued = new Promise<'queued'>((resolve) => {
     timer = setTimeout(() => resolve('queued'), graceMs);
@@ -990,7 +990,7 @@ export const expenseRepository = {
           // Known offline: the server acknowledgement cannot arrive, so report the
           // entry as queued at once rather than after the grace period.
           if (uid() !== userId) throw new Error('AUTH_ACCOUNT_CHANGED');
-          await settleOrQueue(setDoc(ref, payload), 0);
+          await settleOrQueue(ref.path, setDoc(ref, payload), 0);
           emitDataChanged();
           return id;
         }
@@ -999,8 +999,9 @@ export const expenseRepository = {
     }
     const id = crypto.randomUUID();
     if (uid() !== userId) throw new Error('AUTH_ACCOUNT_CHANGED');
-    await settleOrQueue(setDoc(
-      expDoc(userId, id),
+    const ref = expDoc(userId, id);
+    await settleOrQueue(ref.path, setDoc(
+      ref,
       { ...expenseWritePayload(
         { ...expense, id },
         { updatedAt: now(), idempotencyKey },
@@ -1037,9 +1038,10 @@ export const expenseRepository = {
     // Nothing changed: no write, so no new revision and the row keeps its key.
     if (Object.keys(patch).length === 0) return;
     if (uid() !== userId) throw new Error('AUTH_ACCOUNT_CHANGED');
+    const ref = expDoc(userId, expense.id);
     try {
-      await settleOrQueue(updateDoc(
-        expDoc(userId, expense.id),
+      await settleOrQueue(ref.path, updateDoc(
+        ref,
         {
           ...patch,
           updatedAt: Math.max(now(), existingUpdatedAt),
@@ -1067,7 +1069,7 @@ export const expenseRepository = {
     const expense = snapshot.data();
     if (!expense || expense.deleted === true) return null;
     if (uid() !== userId) throw new Error('AUTH_ACCOUNT_CHANGED');
-    await settleOrQueue(updateDoc(ref, {
+    await settleOrQueue(ref.path, updateDoc(ref, {
       deleted: true,
       deleteFence: {
         generation: expenseRecoveryGeneration(operation),
