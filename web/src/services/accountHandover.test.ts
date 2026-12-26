@@ -47,7 +47,7 @@ async function queueWrite(id: string): Promise<void> {
   const ref = sdk.doc(firebase.getFirebaseFirestore()!, 'users', currentUid!, 'expenses', id);
   const ack = sdk.setDoc(ref, { note: id });
   ack.catch(() => {});
-  queued.trackInFlightWrite(ack);
+  queued.trackInFlightWrite(ack, ref.path);
   queued.trackQueuedWrite(ack);
   expect((await sdk.getDocFromCache(ref)).data()).toEqual({ note: id });
 }
@@ -184,5 +184,51 @@ describe('an unsent write of the previous account', () => {
     switchTo(null);
     switchTo('a');
     expect(await readsFromCache('a', 'a-unsent')).toBe(true);
+  });
+
+  it.each([
+    ['another entry', 'a-older'],
+    ['the same entry', 'a-unsent'],
+  ])('is not mistaken for an older write of %s that is already on disk', async (_, olderId) => {
+    switchTo('a');
+    trustDevice('a');
+    await queueWrite(olderId);
+    await closePage();
+
+    // The next page load cannot open the database, so its write exists only in memory.
+    await openPage();
+    switchTo('a');
+    const open = vi.spyOn(indexedDB, 'open').mockImplementation(() => {
+      throw new DOMException('blocked', 'InvalidStateError');
+    });
+    await queueWrite('a-unsent');
+    expect(warnings()).toContain('Falling back to memory cache');
+    open.mockRestore();
+    switchTo(null);
+    switchTo('b');
+    await services.firebase.completeFirestoreHandover();
+    expect(services.queued.hasQueuedWrites()).toBe(true);
+    expect(services.firebase.getFirebaseFirestore()).toBeNull();
+
+    switchTo(null);
+    switchTo('a');
+    expect(await readsFromCache('a', 'a-unsent')).toBe(true);
+  });
+
+  it('is handed over when older writes and several edits of one entry are on disk', async () => {
+    switchTo('a');
+    trustDevice('a');
+    await queueWrite('a-older');
+    await closePage();
+    await openPage();
+    switchTo('a');
+    await queueWrite('a-unsent');
+    await queueWrite('a-unsent');
+    await queueWrite('a-second');
+    switchTo(null);
+    switchTo('b');
+    await services.firebase.completeFirestoreHandover();
+    expect(services.queued.hasQueuedWrites()).toBe(false);
+    expect(services.firebase.getFirebaseFirestore()).not.toBeNull();
   });
 });

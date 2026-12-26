@@ -1,4 +1,4 @@
-import { hasQueuedWrites, queuedWriteCount, releaseQueuedWrites, waitForTrackedWrites } from '@/services/queuedWrites';
+import { hasQueuedWrites, queuedWritesOf, releaseQueuedWrites, waitForTrackedWrites, type OutstandingWrite } from '@/services/queuedWrites';
 import { hasCriticalOperations, waitForCriticalOperations } from '@/services/staleBuild';
 import { initializeApp, type FirebaseApp } from 'firebase/app';
 import {
@@ -340,15 +340,41 @@ export function getFirebaseFirestore(): Firestore | null {
 /** Longest wait for IndexedDB to show the previous account's queue. */
 const HANDOVER_TIMEOUT_MS = 5_000;
 
+/** The parts of a record in the SDK's `mutations` store that identify a queued write. */
+interface StoredBatch {
+  localWriteTimeMs: number;
+  mutations: Array<{ update?: { name?: string }; delete?: string }>;
+}
+
 /**
- * Whether IndexedDB holds at least `count` queued writes of `uid`. Trusted-device storage
- * can fall back to memory without the SDK saying so, and closing that instance would drop
- * them. This reads the SDK's own `mutations` store (one record per write); if a later SDK
- * lays it out differently, the answer is no and the instance is kept.
+ * Whether each of `writes` has a stored record of its own: same document, stored no earlier
+ * than the write was submitted. Older queued writes, even of the same document, don't count.
  */
-async function isQueueOnDisk(uid: string, count: number): Promise<boolean> {
+function areWritesStored(writes: OutstandingWrite[], stored: StoredBatch[], documentRoot: string): boolean {
+  const unmatched = [...stored];
+  // Latest first: a record that is new enough for one write also is for every earlier one.
+  return [...writes].sort((a, b) => b.submittedAt - a.submittedAt).every(write => {
+    if (write.path === null) return false;
+    const name = documentRoot + write.path;
+    const match = unmatched.findIndex(batch => batch.localWriteTimeMs >= write.submittedAt
+      && batch.mutations.some(mutation => mutation.update?.name === name || mutation.delete === name));
+    if (match === -1) return false;
+    unmatched.splice(match, 1);
+    return true;
+  });
+}
+
+/**
+ * Whether IndexedDB holds these queued `writes` of `uid`. Trusted-device storage can fall
+ * back to memory without telling the app, and closing that instance would drop them, while
+ * writes from earlier visits may still be on disk. This reads the SDK's own `mutations`
+ * store (one record per write); if a later SDK lays it out differently, the answer is no
+ * and the instance is kept.
+ */
+async function isQueueOnDisk(uid: string, writes: OutstandingWrite[]): Promise<boolean> {
   const { name, options } = getFirebaseApp()!;
   const dbName = `firestore/${name}/${options.projectId}/main`;
+  const documentRoot = `projects/${options.projectId}/databases/(default)/documents/`;
   let expired = false;
   const read = async (): Promise<boolean> => {
     // Opening a database that is not there would create it.
@@ -361,8 +387,14 @@ async function isQueueOnDisk(uid: string, count: number): Promise<boolean> {
         const db = open.result;
         try {
           const queued = db.transaction('mutations').objectStore('mutations')
-            .index('userMutationsIndex').count(IDBKeyRange.bound([uid], [uid, []]));
-          queued.onsuccess = () => resolve(queued.result >= count);
+            .index('userMutationsIndex').getAll(IDBKeyRange.bound([uid], [uid, []]));
+          queued.onsuccess = () => {
+            try {
+              resolve(areWritesStored(writes, queued.result as StoredBatch[], documentRoot));
+            } catch (error) {
+              reject(error);
+            }
+          };
           queued.onerror = () => reject(queued.error);
         } catch (error) {
           reject(error);
@@ -405,8 +437,8 @@ export async function completeFirestoreHandover(): Promise<void> {
   const previous = firestore;
   const owner = firestoreOwner;
   if (!needsFirestoreHandover() || !previous || !owner || !firestoreSdk) return;
-  const count = queuedWriteCount(owner);
-  if (count === 0 || !(await isQueueOnDisk(owner, count))) return;
+  const writes = queuedWritesOf(owner);
+  if (writes.length === 0 || !(await isQueueOnDisk(owner, writes))) return;
   if (firestore !== previous || !needsFirestoreHandover()) return;
   firestore = null;
   releaseQueuedWrites(owner);
