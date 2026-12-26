@@ -14,5 +14,6 @@ test('a missing build file is not answered with the app page', () => {
 test('scripts and styles are revalidated, because a 404 gets the same header', () => {
   const rules = hosting.headers.filter(({ source }) => source.startsWith('/assets/') && /\b(js|css)\b/.test(source));
   assert.equal(rules.length, 1);
-  assert.deepEqual(rules[0].headers, [{ key: 'Cache-Control', value: 'no-cache' }]);
+  // Not no-cache: Hosting then never answers 304 and sends every file again on each load.
+  assert.deepEqual(rules[0].headers, [{ key: 'Cache-Control', value: 'public, max-age=0, must-revalidate' }]);
 });
