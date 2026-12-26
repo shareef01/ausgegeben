@@ -5,7 +5,7 @@ import { AuthView } from '@/views/AuthView';
 import { usePreferencesStore } from '@/services/preferencesStore';
 import { useAuthStore } from '@/services/authStore';
 import { authService } from '@/services/authService';
-import { finishFirestoreRevocation, hasPendingFirestoreRevocation, hasRetainedFirestoreStorage, onRetainedFirestoreStorageChange, prepareFirebaseFirestore, PERSISTENT_STORAGE_KEY } from '@/services/firebase';
+import { completeFirestoreHandover, finishFirestoreRevocation, hasPendingFirestoreRevocation, hasRetainedFirestoreStorage, needsFirestoreHandover, onRetainedFirestoreStorageChange, prepareFirebaseFirestore, PERSISTENT_STORAGE_KEY } from '@/services/firebase';
 import { hasPendingLocalCleanup, onPendingLocalCleanupChange, retryPendingLocalCleanup } from '@/services/localCleanup';
 import { purgeUntrustedAllTimeHistory } from '@/services/allTimeHistoryStore';
 import { useTranslation } from '@/i18n';
@@ -33,6 +33,7 @@ export function App(): JSX.Element {
   const [revocationPending, setRevocationPending] = useState(hasPendingFirestoreRevocation);
   const [localCleanupPending, setLocalCleanupPending] = useState(hasPendingLocalCleanup);
   const [historyCleanupFailed, setHistoryCleanupFailed] = useState(false);
+  const [handoverTriedFor, setHandoverTriedFor] = useState<string | null>(null);
   const themeMode = usePreferencesStore((s) => s.themeMode);
   const highContrast = usePreferencesStore((s) => s.highContrast);
   const locale = usePreferencesStore((s) => s.locale);
@@ -119,6 +120,19 @@ export function App(): JSX.Element {
     };
   }, [endingSession, user?.uid]);
 
+  // An account that signs in while the previous one still has unsent writes: settle whose
+  // Firestore instance this is before any screen subscribes to it.
+  useEffect(() => {
+    const uid = user?.uid;
+    if (!uid || !needsFirestoreHandover()) return;
+    let active = true;
+    void completeFirestoreHandover().finally(() => { if (active) setHandoverTriedFor(uid); });
+    return () => {
+      active = false;
+      setHandoverTriedFor(null);
+    };
+  }, [user?.uid]);
+
   useEffect(() => onRetainedFirestoreStorageChange(() => {
     setSdkCacheRetained(hasRetainedFirestoreStorage());
     setRevocationPending(hasPendingFirestoreRevocation());
@@ -153,6 +167,7 @@ export function App(): JSX.Element {
     </section>
   ) : null;
   if (!user) return endingSession ? <AppLoading /> : <AuthView storageNotices={storageNotices} />;
+  if (handoverTriedFor !== user.uid && needsFirestoreHandover()) return <AppLoading />;
 
   return (
     <Suspense fallback={<AppLoading />}>

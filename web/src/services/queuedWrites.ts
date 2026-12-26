@@ -28,7 +28,8 @@ function blockUnloadWhileQueued(event: BeforeUnloadEvent): void {
 
 let unloadGuardBound = false;
 let queueGeneration = 0;
-const outstandingWrites = new Set<Promise<unknown>>();
+/** Each unacknowledged write with the account that made it. */
+const outstandingWrites = new Map<Promise<unknown>, string | null>();
 
 useAuthStore.subscribe((state, previous) => {
   if (state.user?.uid !== previous.user?.uid) {
@@ -58,7 +59,7 @@ function adjustPending(delta: number): void {
 /** Install the unload guard as soon as the SDK write is submitted. */
 export function trackInFlightWrite(ack: Promise<unknown>): void {
   if (outstandingWrites.has(ack)) return;
-  outstandingWrites.add(ack);
+  outstandingWrites.set(ack, useAuthStore.getState().user?.uid ?? null);
   syncUnloadGuard();
   const settle = () => {
     outstandingWrites.delete(ack);
@@ -90,14 +91,35 @@ export function trackQueuedWrite(ack: Promise<unknown>): void {
   );
 }
 
-/** True while at least one write is waiting for the server. */
+/**
+ * True while any account's write is waiting for the server. For whatever would end this
+ * page or its Firestore instance; use `queuedWriteCount` for what concerns one account.
+ */
 export function hasQueuedWrites(): boolean {
   return outstandingWrites.size > 0;
 }
 
+/** How many of `uid`'s writes from this page are waiting for the server. */
+export function queuedWriteCount(uid: string): number {
+  let count = 0;
+  for (const owner of outstandingWrites.values()) if (owner === uid) count++;
+  return count;
+}
+
+/**
+ * Stop tracking `uid`'s writes once they are safely on disk and their Firestore instance is
+ * being closed: their promises never settle, and the SDK resends them when `uid` returns.
+ */
+export function releaseQueuedWrites(uid: string): void {
+  for (const [ack, owner] of outstandingWrites) if (owner === uid) outstandingWrites.delete(ack);
+  syncUnloadGuard();
+  // Wake subscribers that wait for the queue to drain, such as a deferred reload.
+  useQueuedWritesStore.setState({});
+}
+
 /** Capture the app writes already submitted, including other auth generations. */
 export async function waitForTrackedWrites(): Promise<void> {
-  await Promise.allSettled(outstandingWrites);
+  await Promise.allSettled(outstandingWrites.keys());
 }
 
 function resetQueue(): void {

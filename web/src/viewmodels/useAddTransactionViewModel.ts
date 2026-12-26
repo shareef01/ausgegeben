@@ -15,7 +15,7 @@ import {
   beginExpenseSubmission,
   completeExpenseSubmission,
 } from '@/services/expenseSubmissionJournal';
-import { hasQueuedWrites } from '@/services/queuedWrites';
+import { queuedWriteCount } from '@/services/queuedWrites';
 import { isFirestoreCachePersistent } from '@/services/firebase';
 import { beginCriticalOperation } from '@/services/staleBuild';
 
@@ -413,8 +413,8 @@ export function useAddTransactionViewModel(expenseId?: string) {
         const uid = useAuthStore.getState().user?.uid;
         const savedId = await writeExpense({ uid, expenseId, payload, original: loadedExpense.current ?? undefined });
         if (!expenseId) clearStoredDraft(uid);
-        // Writes reach the server in order, so anything still pending includes this one.
-        if (hasQueuedWrites()) {
+        // An account's writes reach the server in order, so any still pending include this one.
+        if (uid && queuedWriteCount(uid) > 0) {
           // The budget projection is a server-side sum and cannot run offline.
           return { ok: true, savedId, queued: true, queuedInTabOnly: !isFirestoreCachePersistent() };
         }
