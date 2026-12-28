@@ -132,6 +132,7 @@ export const de: Record<TranslationKey, string> = {
   categoryDeduplicateMessage: 'Kategorien mit identischen Namen werden zusammengeführt und ihre Transaktionen kombiniert.',
   categoryDeduplicateConfirm: 'zusammenführen',
   categoryDeduplicateDone: 'kategorien zusammengeführt',
+  categoryDeduplicateBlocked: 'nicht zusammengeführt: {names}. wiederkehrende buchungen nutzen mehrere dieser kategorien. wähle für alle dieselbe und führe sie dann erneut zusammen.',
   categoryErrorAddFailed: 'kategorie konnte nicht hinzugefügt werden',
   categoryErrorUpdateFailed: 'kategorie konnte nicht aktualisiert werden',
   categoryErrorDeleteFailed: 'kategorie konnte nicht gelöscht werden',

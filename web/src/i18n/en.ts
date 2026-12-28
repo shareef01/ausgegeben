@@ -130,6 +130,7 @@ export const en = {
   categoryDeduplicateMessage: 'Categories with identical names will be merged and their transactions combined into one.',
   categoryDeduplicateConfirm: 'merge',
   categoryDeduplicateDone: 'categories merged',
+  categoryDeduplicateBlocked: 'not merged: {names}. recurring transactions use more than one of these categories. choose the same one for all of them, then merge again.',
   categoryErrorAddFailed: 'Failed to add category',
   categoryErrorUpdateFailed: 'Failed to update category',
   categoryErrorDeleteFailed: 'Failed to delete category',

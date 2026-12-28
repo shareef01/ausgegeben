@@ -93,7 +93,7 @@ describe('orphan repair under enforced rules', () => {
   it('repairs healthy orphans even when one document is rejected', async () => {
     await seed(3, 1);
 
-    await expect(expenseRepository.deduplicateCategories()).resolves.toBeUndefined();
+    await expect(expenseRepository.deduplicateCategories()).resolves.toEqual([]);
 
     expect(await repairedCount()).toBe(3);
   });
