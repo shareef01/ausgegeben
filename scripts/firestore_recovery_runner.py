@@ -55,6 +55,7 @@ TESTS = (
     "sync002_anUnusableCategoryIsReportedAndOtherTemplatesAreCharged",
     "fin002_mergeKeepsCurrencyAndBudgetOfAnAccountInUse",
     "data001_dedupeSkipsOnlyWhatRecurringItemsBlockAndKeepsBudgets",
+    "sync003_categoryEditsPassAStoredRevisionAheadOfThisClock",
 )
 REPORT = f"TEST-{TEST_CLASS}.xml"
 

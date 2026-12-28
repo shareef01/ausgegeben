@@ -610,7 +610,7 @@ class AppRepository @Inject constructor(
             }
             desired.transactionType != persisted.transactionType ->
                 migrateCategoryType(u, desired, persisted.transactionType, desired.transactionType)
-            else -> ref.update(categoryPayload(desired)).await()
+            else -> ref.update(categoryPayload(desired, storedRevision(snapshot))).await()
         }
     }
 
@@ -660,11 +660,11 @@ class AppRepository @Inject constructor(
                 .takeIf { latest.migrationState == CATEGORY_MIGRATION_STATE }
             when {
                 latestTarget == targetType && latest.transactionType == currentType ->
-                    transaction.set(ref, categoryPayload(staged), SetOptions.merge())
+                    transaction.set(ref, categoryPayload(staged, storedRevision(snap)), SetOptions.merge())
                 latestTarget != null ->
                     throw IllegalStateException("CATEGORY_TYPE_MIGRATION_IN_PROGRESS")
                 latest.transactionType == currentType ->
-                    transaction.set(ref, categoryPayload(staged), SetOptions.merge())
+                    transaction.set(ref, categoryPayload(staged, storedRevision(snap)), SetOptions.merge())
                 latest.transactionType == targetType -> return@runTransaction false
                 else -> throw IllegalStateException("CATEGORY_TYPE_CHANGED")
             }
@@ -693,8 +693,10 @@ class AppRepository @Inject constructor(
         finalized["migrationState"] = FieldValue.delete()
         finalized["pendingTransactionType"] = FieldValue.delete()
         firestore.runTransaction { transaction ->
-            val latest = categoryFromDoc(transaction.get(ref))
+            val snap = transaction.get(ref)
+            val latest = categoryFromDoc(snap)
                 ?: throw IllegalStateException("CATEGORY_NOT_FOUND")
+            finalized["updatedAt"] = maxOf(System.currentTimeMillis(), storedRevision(snap))
             if (latest.migrationState == CATEGORY_MIGRATION_STATE &&
                 latest.pendingTransactionType == targetType &&
                 latest.transactionType == currentType
@@ -742,9 +744,10 @@ class AppRepository @Inject constructor(
                 unwritable.joinToString(", ") { it.name.trim().ifBlank { it.id } },
             )
         }
+        val revisions = catCol(u).get().await().documents.associate { it.id to storedRevision(it) }
         firestore.runBatch { batch ->
             prepared.forEach { c ->
-                batch.update(catDoc(u, c.id), categoryPayload(c))
+                batch.update(catDoc(u, c.id), categoryPayload(c, revisions[c.id] ?: 0L))
             }
         }.await()
     }
@@ -1822,13 +1825,23 @@ class AppRepository @Inject constructor(
         }.getOrNull()
     }
 
-    private fun categoryPayload(c: Category): Map<String, Any> = buildMap {
+    /**
+     * The rules refuse a category revision below the stored one, and a device whose clock
+     * runs ahead may have written that. An edit passes it on as its lower bound (SYNC-003).
+     */
+    private fun storedRevision(doc: DocumentSnapshot): Long = when (val stored = doc.get("updatedAt")) {
+        is Number -> stored.toLong()
+        is com.google.firebase.Timestamp -> stored.toDate().time
+        else -> 0L
+    }
+
+    private fun categoryPayload(c: Category, storedRevision: Long = 0L): Map<String, Any> = buildMap {
         put("name", c.name)
         put("iconName", c.iconName)
         put("colorInt", c.colorInt.toLong())
         put("transactionType", c.transactionType)
         put("sortOrder", c.sortOrder)
-        put("updatedAt", System.currentTimeMillis())
+        put("updatedAt", maxOf(System.currentTimeMillis(), storedRevision))
         c.migrationState?.let { put("migrationState", it) }
         c.pendingTransactionType?.let { put("pendingTransactionType", it) }
     }

@@ -1945,6 +1945,28 @@ class FirestoreEmulatorRecoveryTest {
     }
 
     /**
+     * SYNC-003: a category last edited on a device whose clock runs ahead could not be edited
+     * here until this clock had caught up.
+     */
+    @Test
+    fun sync003_categoryEditsPassAStoredRevisionAheadOfThisClock() = runRecoveryTest {
+        val ahead = System.currentTimeMillis() + 120_000
+        val ref = recUser.collection("categories").document("sync003-category")
+        ref.set(categoryData("Before", 9, ahead)).await()
+        val stored = suspend { ref.get(Source.SERVER).await() }
+        val category = com.aus.ausgegeben.data.entity.Category(ref.id, "Renamed", "shopping_bag", -1, "expense", 9)
+
+        repository.updateCategory(category).getOrThrow()
+        assertEquals("Renamed", stored().getString("name"))
+        assertEquals("not further ahead than it was", ahead, stored().getLong("updatedAt"))
+        repository.updateCategoriesBatch(listOf(category.copy(sortOrder = 4))).getOrThrow()
+        assertEquals(4L, stored().getLong("sortOrder"))
+        repository.updateCategory(category.copy(transactionType = "income")).getOrThrow()
+        assertEquals("income", stored().getString("transactionType"))
+        assertNull(stored().get("migrationState"))
+    }
+
+    /**
      * FIN-002: a merge also replaced the account's currency and monthly budget, although no
      * amount is ever converted. Same cases as web/emulator/mergeSettings.test.ts.
      */
