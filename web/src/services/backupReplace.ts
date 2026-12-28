@@ -692,7 +692,7 @@ export async function executeReplace(
     }
     if (backup.schemaVersion === 3 && backup.recurring) {
       await faultHooks?.beforeIo?.('write', 'replace-recurring');
-      await replaceRecurringCollection(expectedUid, backup.recurring, makeFence('recurring'));
+      await replaceRecurringCollection(expectedUid, backup.recurring, makeFence('recurring'), true);
     }
     if (faultHooks?.failBeforePreferences) {
       throw new Error('FAULT_INJECTED_BEFORE_PREFERENCES');
@@ -1147,8 +1147,9 @@ async function replaceRecurringCollection(
   for (const t of section.templates) {
     await recurringRepository.restoreTemplate(uid, t, t.id, fence);
   }
-  // During rollback the ledger is fenced, so both receipt operations can use
-  // one server view. Newly restored receipts always belong to the keep set.
+  // The ledger is fenced, so both receipt operations can use one server view. Newly
+  // restored receipts always belong to the keep set. Extra ones have to go: they would make
+  // catch-up skip charges this restore has just removed (FIN-001).
   const sealedReceipts = deleteExtraReceipts ? await recurringRepository.getAllReceipts(uid) : undefined;
   await recurringRepository.restoreReceipts(uid, section.receipts, fence, sealedReceipts);
   if (deleteExtraReceipts) {
