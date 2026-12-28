@@ -354,6 +354,8 @@ export const en = {
   errorBudgetExceeded: 'monthly budget exceeded: {spent} of {budget}',
   errorBudgetCheckFailed: 'could not check the monthly budget. the transaction was saved.',
   errorSaveFailed: 'could not save. please try again.',
+  errorClockFast: "could not save because this device's clock is ahead. set the date and time to automatic, then try again.",
+  errorRestoreRunning: 'could not save while a backup is being restored. try again when the restore has finished.',
   errorSaveUnresolved:
     "we couldn't confirm whether this transaction was saved. don't add it again yet — we'll check again automatically.",
   submissionRecoveredSuccess: 'your earlier transaction was found and is already saved. tap save again to add a new one.',
