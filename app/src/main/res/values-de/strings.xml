@@ -25,6 +25,8 @@
     <string name="auth_loading_sign_up">konto wird erstellt…</string>
     <string name="auth_error_timeout">zeitüberschreitung. prüfe internet und firebase-setup.</string>
     <string name="auth_error_weak_password">passwort ist zu schwach. verwende mindestens 8 zeichen mit buchstaben und zahlen.</string>
+    <string name="error_clock_fast">Speichern nicht möglich, weil die Uhr dieses Geräts vorgeht. Stelle Datum und Uhrzeit auf automatisch und versuche es erneut.</string>
+    <string name="error_restore_running">Speichern nicht möglich, während eine Sicherung wiederhergestellt wird. Versuche es danach erneut.</string>
     <string name="auth_verify_required">bestätige deine e-mail, um transaktionen zu speichern.</string>
     <string name="auth_verify_banner">bestätige deine e-mail, um transaktionen und kategorien freizuschalten.</string>
     <string name="auth_verify_resend">erneut senden</string>
@@ -429,9 +431,9 @@
     <string name="category_deduplicate_title">Duplikate zusammenführen?</string>
     <string name="category_deduplicate_message">Dies führt Kategorien mit identischen Namen zusammen und verschiebt alle ihre Transaktionen an einen Ort.</string>
     <string name="category_deduplicate_confirm">Zusammenführen</string>
+    <string name="category_deduplicate_blocked">Nicht zusammengeführt: %1$s. Wiederkehrende Buchungen nutzen mehrere dieser Kategorien. Wähle für alle dieselbe und führe sie dann erneut zusammen.</string>
     <string name="settings_deduplicate_label">kategorien deduplizieren</string>
     <string name="auth_content_desc_back">Zurück</string>
-    <string name="category_deduplicate_blocked">Nicht zusammengeführt: %1$s. Wiederkehrende Buchungen nutzen mehrere dieser Kategorien. Wähle für alle dieselbe und führe sie dann erneut zusammen.</string>
     <string name="add_unsaved_changes_title">Ungespeicherte Änderungen</string>
     <string name="add_unsaved_changes_body">Du hast ungespeicherte Änderungen. Verwerfen?</string>
     <string name="add_discard">Verwerfen</string>

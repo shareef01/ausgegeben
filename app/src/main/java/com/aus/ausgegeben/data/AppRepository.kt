@@ -1225,6 +1225,8 @@ class AppRepository @Inject constructor(
         saved.getOrThrow()
     }
 
+    override suspend fun deviceClockRunsFast(): Boolean = authRepository.deviceClockRunsFast()
+
     // Backup restore and Replace live in BackupRestoreRepository; these keep the public API.
     suspend fun restoreBackup(
         backup: BackupFormat.ParsedBackup,

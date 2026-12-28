@@ -56,6 +56,7 @@ TESTS = (
     "fin002_mergeKeepsCurrencyAndBudgetOfAnAccountInUse",
     "data001_dedupeSkipsOnlyWhatRecurringItemsBlockAndKeepsBudgets",
     "sync003_categoryEditsPassAStoredRevisionAheadOfThisClock",
+    "sync004_theDeviceClockIsComparedWithTheServer",
 )
 REPORT = f"TEST-{TEST_CLASS}.xml"
 

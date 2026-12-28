@@ -24,6 +24,8 @@
     <string name="auth_loading_sign_up">Creating account…</string>
     <string name="auth_error_timeout">Request timed out. Check your internet and Firebase setup.</string>
     <string name="auth_error_weak_password">Password is too weak. Use at least 8 characters with letters and numbers.</string>
+    <string name="error_clock_fast">Could not save because this device\'s clock is ahead. Set the date and time to automatic, then try again.</string>
+    <string name="error_restore_running">Could not save while a backup is being restored. Try again when the restore has finished.</string>
     <string name="auth_verify_required">Verify your email to add or edit transactions.</string>
     <string name="auth_verify_banner">Verify your email to unlock transactions and categories.</string>
     <string name="auth_verify_resend">Resend</string>
@@ -429,9 +431,9 @@
     <string name="category_deduplicate_title">Merge Duplicates?</string>
     <string name="category_deduplicate_message">This will combine categories with identical names and move all their transactions to one place.</string>
     <string name="category_deduplicate_confirm">Merge</string>
+    <string name="category_deduplicate_blocked">Not merged: %1$s. Recurring transactions use more than one of these categories. Choose the same one for all of them, then merge again.</string>
     <string name="settings_deduplicate_label">Deduplicate categories</string>
     <string name="auth_content_desc_back">Go back</string>
-    <string name="category_deduplicate_blocked">Not merged: %1$s. Recurring transactions use more than one of these categories. Choose the same one for all of them, then merge again.</string>
     <string name="add_unsaved_changes_title">Unsaved changes</string>
     <string name="add_unsaved_changes_body">You have unsaved changes. Discard them?</string>
     <string name="add_discard">Discard</string>

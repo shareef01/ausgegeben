@@ -41,6 +41,10 @@ data class AuthUser(
 private fun FirebaseUser.toAuthUser(): AuthUser =
     AuthUser(uid = uid, email = email, displayName = displayName, isEmailVerified = isEmailVerified)
 
+/** firestore.rules refuses an `updatedAt` further ahead of the server than this. */
+private const val MAX_CLOCK_LEAD_MS = 300_000L
+private const val SERVER_TIME_TIMEOUT_MS = 5_000L
+
 @Singleton
 class AuthRepository @Inject constructor(
     private val firebaseAuth: FirebaseAuth,
@@ -93,6 +97,15 @@ class AuthRepository @Inject constructor(
         firebaseAuth.currentUser?.getIdToken(true)?.await()
         _authUser.value = firebaseAuth.currentUser?.toAuthUser()
     }
+
+    /**
+     * Whether this device's clock is further ahead than firestore.rules accept. A new ID token
+     * carries the server's time, so no extra service is needed to ask for it (web parity).
+     */
+    suspend fun deviceClockRunsFast(now: () -> Long = System::currentTimeMillis): Boolean = runSuspendCatching {
+        val token = withTimeoutOrNull(SERVER_TIME_TIMEOUT_MS) { firebaseAuth.currentUser?.getIdToken(true)?.await() }
+        token != null && now() - token.issuedAtTimestamp * 1000 > MAX_CLOCK_LEAD_MS
+    }.getOrDefault(false) // No server time, no claim about the clock.
 
     override fun currentAccountUid(): String? = firebaseAuth.currentUser?.uid
 

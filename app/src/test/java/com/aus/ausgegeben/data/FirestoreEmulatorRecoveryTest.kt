@@ -1966,6 +1966,17 @@ class FirestoreEmulatorRecoveryTest {
         assertNull(stored().get("migrationState"))
     }
 
+    /** SYNC-004: a new ID token carries the server's time, which the rules compare with. */
+    @Test
+    fun sync004_theDeviceClockIsComparedWithTheServer() = runRecoveryTest {
+        val minutesAhead: suspend (Int) -> Boolean = { minutes ->
+            authRepository.deviceClockRunsFast { System.currentTimeMillis() + minutes * 60_000L }
+        }
+        assertTrue(minutesAhead(10))
+        assertFalse(minutesAhead(4))
+        assertFalse(minutesAhead(-10))
+    }
+
     /**
      * FIN-002: a merge also replaced the account's currency and monthly budget, although no
      * amount is ever converted. Same cases as web/emulator/mergeSettings.test.ts.
