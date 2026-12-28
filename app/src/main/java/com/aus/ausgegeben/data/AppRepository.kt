@@ -443,7 +443,7 @@ class AppRepository @Inject constructor(
         }
     }
 
-    override suspend fun deduplicateCategories(): Result<Unit> = runSuspendCatching {
+    override suspend fun deduplicateCategories(): Result<List<String>> = runSuspendCatching {
         requireVerifiedEmail()
         val u = uid() ?: throw IllegalStateException("Not signed in")
         
@@ -451,15 +451,25 @@ class AppRepository @Inject constructor(
         val allSnap = catCol(u).get().await()
         val categories = allSnap.documents.mapNotNull { categoryFromDoc(it) }
             .filter { it.id != UNCATEGORIZED_ID }
+        val usedByRecurring = allSnap.documents
+            .filter { (it.getLong("recurringTemplateCount") ?: 0L) > 0L }
+            .mapTo(mutableSetOf()) { it.id }
+        val blocked = mutableSetOf<String>()
         
         val groups = categories.groupBy { it.name.lowercase(Locale.ROOT).trim() to it.transactionType }
         
         groups.filter { it.value.size > 1 }.forEach { (_, group) ->
-            val master = CategoryDedupe.pickMaster(group)
+            // A recurring item keeps its category, so the one it uses survives (DATA-001).
+            val master = CategoryDedupe.pickMaster(group.filter { it.id in usedByRecurring }.ifEmpty { group })
             val duplicates = group.filter { it.id != master.id }
 
             duplicates.forEach { dup ->
-                deleteCategoryInto(u, dup.id, master.id)
+                try {
+                    deleteCategoryInto(u, dup.id, master.id, keepBudget = true)
+                } catch (e: IllegalStateException) {
+                    if (e.message != "CATEGORY_HAS_RECURRING") throw e
+                    blocked += master.name
+                }
             }
         }
         
@@ -474,6 +484,7 @@ class AppRepository @Inject constructor(
         // Dedupe's own TOCTOU window can orphan an expense, and this is the user's
         // "repair my categories" action — so sweep here rather than on every launch.
         sweepOrphanedExpenses(u)
+        blocked.toList()
     }
 
     /**
@@ -1623,7 +1634,12 @@ class AppRepository @Inject constructor(
         toCategoryId: String,
     ): Int = reassignExpenses(u, expenseDocsForCategory(u, fromCategoryId), toCategoryId)
 
-    private suspend fun deleteCategoryInto(u: String, fromCategoryId: String, toCategoryId: String?) {
+    private suspend fun deleteCategoryInto(
+        u: String,
+        fromCategoryId: String,
+        toCategoryId: String?,
+        keepBudget: Boolean = false,
+    ) {
         val source = catDoc(u, fromCategoryId)
         val sourceSnap = source.get(com.google.firebase.firestore.Source.SERVER).await()
         check((sourceSnap.getLong("recurringTemplateCount") ?: 0) == 0L) { "CATEGORY_HAS_RECURRING" }
@@ -1644,7 +1660,22 @@ class AppRepository @Inject constructor(
                 linked = expenseDocsForCategory(u, fromCategoryId)
                 if (linked.isNotEmpty()) throw CategoryInUseException()
             }
-            firestore.runBatch { batch -> batch.delete(budgetCol(u).document(fromCategoryId)); batch.delete(source) }.await()
+            val budgetRef = budgetCol(u).document(fromCategoryId)
+            if (toCategoryId != null && keepBudget) {
+                val keptRef = budgetCol(u).document(toCategoryId)
+                firestore.runTransaction { transaction ->
+                    val budget = transaction.get(budgetRef).data
+                    val kept = transaction.get(keptRef)
+                    if (budget != null && !kept.exists()) {
+                        transaction.set(keptRef, budget + ("updatedAt" to System.currentTimeMillis()))
+                    }
+                    transaction.delete(budgetRef)
+                    transaction.delete(source)
+                    Unit
+                }.await()
+            } else {
+                firestore.runBatch { batch -> batch.delete(budgetRef); batch.delete(source) }.await()
+            }
         } catch (cancelled: CancellationException) {
             reopenCategoryAfterFailedDelete(source, barrierTs)
             throw cancelled

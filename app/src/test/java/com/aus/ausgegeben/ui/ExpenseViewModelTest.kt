@@ -733,7 +733,7 @@ class ExpenseViewModelTest {
         override suspend fun updateCategory(category: Category) = Result.success(Unit)
         override suspend fun updateCategoriesBatch(categories: List<Category>) = Result.success(Unit)
         override suspend fun deleteCategory(category: Category) = Result.success(Unit)
-        override suspend fun deduplicateCategories() = Result.success(Unit)
+        override suspend fun deduplicateCategories() = Result.success(emptyList<String>())
         override suspend fun updateExpenseTypesForCategory(categoryId: String, transactionType: String) =
             Result.success(Unit)
         override suspend fun countExpensesForCategory(categoryId: String) = 0

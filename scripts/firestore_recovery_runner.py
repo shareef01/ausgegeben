@@ -54,6 +54,7 @@ TESTS = (
     "fin001_replaceWithAnOlderBackupRecordsLaterRecurringChargesAgain",
     "sync002_anUnusableCategoryIsReportedAndOtherTemplatesAreCharged",
     "fin002_mergeKeepsCurrencyAndBudgetOfAnAccountInUse",
+    "data001_dedupeSkipsOnlyWhatRecurringItemsBlockAndKeepsBudgets",
 )
 REPORT = f"TEST-{TEST_CLASS}.xml"
 

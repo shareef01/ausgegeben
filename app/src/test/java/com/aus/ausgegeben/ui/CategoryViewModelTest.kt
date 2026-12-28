@@ -216,6 +216,22 @@ class CategoryViewModelTest {
         )
     }
 
+    @Test
+    fun deduplicateCategories_namesTheGroupsItHadToLeave() = runTest(dispatcher) {
+        viewModel.deduplicateCategories()
+        advanceUntilIdle()
+        assertEquals(null, viewModel.errorMessage.value)
+
+        fakeActions.dedupeResult = Result.success(listOf("Food", "Taxi"))
+        viewModel.deduplicateCategories()
+        advanceUntilIdle()
+        assertEquals(
+            ApplicationProvider.getApplicationContext<Application>()
+                .getString(R.string.category_deduplicate_blocked, "Food, Taxi"),
+            viewModel.errorMessage.value,
+        )
+    }
+
     private fun appString(id: Int): String =
         ApplicationProvider.getApplicationContext<Application>().getString(id)
 
@@ -227,7 +243,7 @@ class CategoryViewModelTest {
         var updateResult: Result<Unit> = Result.success(Unit)
         var batchResult: Result<Unit> = Result.success(Unit)
         var deleteResult: Result<Unit> = Result.success(Unit)
-        var dedupeResult: Result<Unit> = Result.success(Unit)
+        var dedupeResult: Result<List<String>> = Result.success(emptyList())
         var updateExpenseTypesResult: Result<Unit> = Result.success(Unit)
         var countResult: Int = 0
 
@@ -261,7 +277,7 @@ class CategoryViewModelTest {
             return deleteResult
         }
 
-        override suspend fun deduplicateCategories(): Result<Unit> {
+        override suspend fun deduplicateCategories(): Result<List<String>> {
             return dedupeResult
         }
 

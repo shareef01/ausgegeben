@@ -141,7 +141,12 @@ class CategoryViewModel @Inject constructor(
 
     fun deduplicateCategories() {
         viewModelScope.launch {
-            repository.deduplicateCategories().onFailure { e ->
+            repository.deduplicateCategories().onSuccess { blocked ->
+                if (blocked.isNotEmpty()) {
+                    _errorMessage.value = getApplication<Application>()
+                        .getString(R.string.category_deduplicate_blocked, blocked.joinToString(", "))
+                }
+            }.onFailure { e ->
                 _errorMessage.value = errorText(e, R.string.category_error_deduplicate_failed)
             }
         }

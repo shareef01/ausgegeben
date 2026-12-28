@@ -431,6 +431,7 @@
     <string name="category_deduplicate_confirm">Merge</string>
     <string name="settings_deduplicate_label">Deduplicate categories</string>
     <string name="auth_content_desc_back">Go back</string>
+    <string name="category_deduplicate_blocked">Not merged: %1$s. Recurring transactions use more than one of these categories. Choose the same one for all of them, then merge again.</string>
     <string name="add_unsaved_changes_title">Unsaved changes</string>
     <string name="add_unsaved_changes_body">You have unsaved changes. Discard them?</string>
     <string name="add_discard">Discard</string>

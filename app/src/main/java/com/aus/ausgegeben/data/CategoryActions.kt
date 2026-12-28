@@ -20,7 +20,11 @@ interface CategoryActions {
     suspend fun updateCategory(category: Category): Result<Unit>
     suspend fun updateCategoriesBatch(categories: List<Category>): Result<Unit>
     suspend fun deleteCategory(category: Category): Result<Unit>
-    suspend fun deduplicateCategories(): Result<Unit>
+    /**
+     * Merges categories with the same name and type. Returns the names it had to leave,
+     * because recurring items use more than one of the duplicates (DATA-001).
+     */
+    suspend fun deduplicateCategories(): Result<List<String>>
     suspend fun updateExpenseTypesForCategory(categoryId: String, transactionType: String): Result<Unit>
     suspend fun countExpensesForCategory(categoryId: String): Int
 }
