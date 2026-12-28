@@ -9,7 +9,7 @@ import { expenseRepository } from '@/repositories/expenseRepository';
 import { categoryBudgetRepository } from '@/services/categoryBudgets';
 import { recurringRepository } from '@/services/recurringRepository';
 import { createBackup, createBackupBlob, validateBackup, type AusgegebenBackup, type BackupSummary } from '@/services/backupFormat';
-import { MAX_BACKUP_FILE_BYTES, readAndValidateBackupFile, restoreBackup } from '@/services/backupRestore';
+import { MAX_BACKUP_FILE_BYTES, readAndValidateBackupFile, readMergeSettings, restoreBackup, type MergeSettings } from '@/services/backupRestore';
 import {
   executeReplace,
   getRestoreOperation,
@@ -24,6 +24,7 @@ import {
 } from '@/services/backupReplace';
 import { formatAmount } from '@/utils/currency';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { IosSegmentedControl } from '@/components/IosSegmentedControl';
 import { SettingsRow } from '@/components/SettingsRow';
 import { IconAlertTriangle, IconShield, IconUpload } from '@/components/Icons';
 import packageJson from '../../package.json';
@@ -49,6 +50,9 @@ export function useSettingsBackup() {
     backup: AusgegebenBackup;
     summary: BackupSummary;
     fileUid: string;
+    settings: MergeSettings;
+    /** The user's answer when the file is in another currency than their account. */
+    useFileSettings: boolean;
   } | null>(null);
   const [restoringBackup, setRestoringBackup] = useState(false);
   const restoreFileInputRef = useRef<HTMLInputElement>(null);
@@ -130,7 +134,14 @@ export function useSettingsBackup() {
     if (!currentUser) return;
     try {
       const { backup, summary } = await readAndValidateBackupFile(file);
-      setPendingRestore({ backup, summary, fileUid: currentUser.uid });
+      let settings: MergeSettings;
+      try {
+        settings = await readMergeSettings(backup, currentUser.uid);
+      } catch (err: unknown) {
+        useToastStore.getState().show(t(isRestoreQuotaError(err) ? 'settingsFirestoreAtCapacity' : 'settingsRestoreFailed'));
+        return;
+      }
+      setPendingRestore({ backup, summary, fileUid: currentUser.uid, settings, useFileSettings: false });
       setShowRestoreConfirm(true);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : '';
@@ -150,7 +161,9 @@ export function useSettingsBackup() {
     if (!pendingRestore) return;
     setRestoringBackup(true);
     try {
-      const res = await restoreBackup(pendingRestore.backup, pendingRestore.fileUid);
+      const res = await restoreBackup(pendingRestore.backup, pendingRestore.fileUid, undefined, {
+        useFileSettings: pendingRestore.useFileSettings,
+      });
       setShowRestoreConfirm(false);
       setPendingRestore(null);
       useToastStore.getState().show(
@@ -444,6 +457,48 @@ export function SettingsBackupRows({ backup }: { backup: SettingsBackupState }) 
   );
 }
 
+/**
+ * What happens to the currency and budget of an account that already has transactions. No
+ * amount is converted, so with two currencies either side ends up relabelled: ask (FIN-002).
+ */
+function MergeMoneySettings({ file, mine, useFile, onChange }: {
+  file: BackupSummary;
+  mine: MergeSettings;
+  useFile: boolean;
+  onChange: (useFile: boolean) => void;
+}) {
+  const { t } = useTranslation();
+  const budget = (amount: number | null | undefined, currency: string) =>
+    amount ? formatAmount(amount, currency) : t('settingsMonthlyLimitNotSet');
+  if (file.currency === mine.currency) {
+    return (
+      <p className="confirm-dialog__message">
+        {t('settingsRestoreKeepsSettings', { currency: mine.currency, budget: budget(mine.monthlyBudget, mine.currency) })}
+      </p>
+    );
+  }
+  const question = t('settingsRestoreCurrencyDiffers', { file: file.currency, mine: mine.currency });
+  return (
+    <>
+      <p className="confirm-dialog__message">{question}</p>
+      <IosSegmentedControl
+        aria-label={question}
+        value={useFile ? 'file' : 'mine'}
+        onChange={(value) => onChange(value === 'file')}
+        options={[
+          { value: 'mine', label: t('settingsRestoreKeepCurrency', { currency: mine.currency }) },
+          { value: 'file', label: t('settingsRestoreUseCurrency', { currency: file.currency }) },
+        ]}
+      />
+      <p className="confirm-dialog__message" role="status">
+        {useFile
+          ? t('settingsRestoreUseCurrencyEffect', { currency: file.currency, budget: budget(file.monthlyBudget, file.currency) })
+          : t('settingsRestoreKeepCurrencyEffect', { currency: mine.currency, budget: budget(mine.monthlyBudget, mine.currency) })}
+      </p>
+    </>
+  );
+}
+
 /** The export-backup-truncated, restore and Replace confirmation dialogs. */
 export function SettingsBackupDialogs({ backup }: { backup: SettingsBackupState }) {
   const { t } = useTranslation();
@@ -492,7 +547,14 @@ export function SettingsBackupDialogs({ backup }: { backup: SettingsBackupState 
               {pendingRestore.backup.schemaVersion === 1 && (
                 <p className="confirm-dialog__message">{t('categoryBudgetV1')}</p>
               )}
-              {pendingRestore.summary.monthlyBudget ? (
+              {pendingRestore.settings.inUse ? (
+                <MergeMoneySettings
+                  file={pendingRestore.summary}
+                  mine={pendingRestore.settings}
+                  useFile={pendingRestore.useFileSettings}
+                  onChange={(useFileSettings) => setPendingRestore({ ...pendingRestore, useFileSettings })}
+                />
+              ) : pendingRestore.summary.monthlyBudget ? (
                 <p className="confirm-dialog__message">
                   {t('settingsRestoreBackupBudget', {
                     budget: formatAmount(pendingRestore.summary.monthlyBudget, pendingRestore.summary.currency),

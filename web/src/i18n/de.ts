@@ -447,6 +447,12 @@ export const de: Record<TranslationKey, string> = {
   settingsRestoreBackupSummary:
     'Sicherung enthält {transactions} und {categories}. Währung: {currency}.',
   settingsRestoreBackupBudget: 'Monatliches Budget: {budget}.',
+  settingsRestoreKeepsSettings: 'Deine Währung ({currency}) und dein monatliches Budget ({budget}) bleiben unverändert.',
+  settingsRestoreCurrencyDiffers: 'Diese Sicherung ist in {file}, dein Konto in {mine}. Beträge werden nicht umgerechnet.',
+  settingsRestoreKeepCurrency: '{currency} behalten',
+  settingsRestoreUseCurrency: 'Zu {currency} wechseln',
+  settingsRestoreKeepCurrencyEffect: 'Die hinzugefügten Beträge werden in {currency} angezeigt. Dein monatliches Budget bleibt: {budget}.',
+  settingsRestoreUseCurrencyEffect: 'Alle vorhandenen Beträge werden in {currency} angezeigt. Dein monatliches Budget ändert sich zu: {budget}.',
   settingsRestoreSuccess: 'Sicherung wiederhergestellt: {transactions}, {categories}',
   countTransactionsOne: '{count} Transaktion',
   countTransactionsOther: '{count} Transaktionen',

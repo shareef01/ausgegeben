@@ -447,6 +447,12 @@ export const en = {
   settingsRestoreBackupSummary:
     'Backup contains {transactions} and {categories}. Currency: {currency}.',
   settingsRestoreBackupBudget: 'Monthly budget: {budget}.',
+  settingsRestoreKeepsSettings: 'Your currency ({currency}) and monthly budget ({budget}) stay as they are.',
+  settingsRestoreCurrencyDiffers: 'This backup is in {file}, but your account is in {mine}. Amounts are not converted.',
+  settingsRestoreKeepCurrency: 'Keep {currency}',
+  settingsRestoreUseCurrency: 'Switch to {currency}',
+  settingsRestoreKeepCurrencyEffect: 'The added amounts will be shown in {currency}. Your monthly budget stays: {budget}.',
+  settingsRestoreUseCurrencyEffect: 'All your existing amounts will be shown in {currency}. Your monthly budget changes to: {budget}.',
   settingsRestoreSuccess: 'Backup restored: {transactions}, {categories}',
   countTransactionsOne: '{count} transaction',
   countTransactionsOther: '{count} transactions',

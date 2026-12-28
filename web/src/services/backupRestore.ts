@@ -2,7 +2,7 @@ import { categoryBudgetRepository } from '@/services/categoryBudgets';
 import { recurringRepository } from '@/services/recurringRepository';
 import { computeBackupFingerprint } from '@/services/backupReplace';
 import { assertReceiptIdentities } from '@/services/recurringBackupSection';
-import { collection, deleteField, doc, getDocFromServer, getDocsFromServer, documentId, query, where, runTransaction, writeBatch } from 'firebase/firestore';
+import { collection, deleteField, doc, getCountFromServer, getDocFromServer, getDocsFromServer, documentId, query, where, runTransaction, writeBatch, type DocumentData, type Firestore } from 'firebase/firestore';
 import { getFirebaseFirestore } from '@/services/firebase';
 import { useAuthStore } from '@/services/authStore';
 import { chunkByBudgetCheck, chunkByCategory } from '@/utils/restoreBatches';
@@ -13,6 +13,7 @@ import { beginCriticalOperation } from '@/services/staleBuild';
 import { expenseRecoveryGeneration, expenseWriteFence } from '@/services/restoreOperation';
 import {
   CATEGORIES_COLLECTION,
+  EXPENSES_COLLECTION,
   META_COLLECTION,
   MERGE_PROGRESS_DOC,
   RESTORE_OPERATION_DOC,
@@ -54,6 +55,58 @@ export interface RestoreFaultHooks {
   afterReceiptBatch?: (ids: readonly string[]) => Promise<void> | void;
   /** Runs after the preference revision was computed and before the final preference write. */
   beforePreferences?: () => Promise<void> | void;
+}
+
+export interface MergeSettings {
+  /** The account had transactions before this merge, so it keeps its currency and budget. */
+  inUse: boolean;
+  currency: string;
+  monthlyBudget: number | null;
+}
+
+/**
+ * Ends the operation id of a merge that started in an account without transactions. A retry
+ * finds the rows of the first attempt and could no longer tell.
+ */
+const NEW_ACCOUNT_MARK = ':new';
+
+async function hasTransactions(db: Firestore, uid: string): Promise<boolean> {
+  const expenses = collection(db, 'users', uid, EXPENSES_COLLECTION);
+  // Deleted rows stay on the server and don't count. Live rows carry no `deleted` field, so
+  // no single filter finds them.
+  const [all, deleted] = await Promise.all([
+    getCountFromServer(expenses),
+    getCountFromServer(query(expenses, where('deleted', '==', true))),
+  ]);
+  return all.data().count > deleted.data().count;
+}
+
+/** The account's own currency and budget: the stored ones, or a newer change on this device. */
+function accountMoneySettings(stored: DocumentData | undefined): Pick<SyncedPreferences, 'currency' | 'monthlyBudget'> {
+  const local = usePreferencesStore.getState();
+  const newest = stored && (stored.updatedAt ?? 0) >= local.preferencesUpdatedAt ? stored : local;
+  return { currency: newest.currency ?? 'EUR', monthlyBudget: newest.monthlyBudget ?? null };
+}
+
+function resumesMerge(current: DocumentData | undefined, fingerprint: string, generation: string): boolean {
+  return current?.fingerprint === fingerprint && current.generation === generation && current.platform === 'web';
+}
+
+/** What `restoreBackup` will do with the currency and budget, for the confirmation. */
+export async function readMergeSettings(backup: AusgegebenBackup, uid: string): Promise<MergeSettings> {
+  const db = getFirebaseFirestore();
+  if (!db) throw new Error('FIRESTORE_UNAVAILABLE');
+  const [prefs, progress, recovery, used] = await Promise.all([
+    getDocFromServer(doc(db, 'users', uid, SETTINGS_COLLECTION, PREFERENCES_DOC)),
+    getDocFromServer(doc(db, 'users', uid, META_COLLECTION, MERGE_PROGRESS_DOC)),
+    getDocFromServer(doc(db, 'users', uid, META_COLLECTION, RESTORE_OPERATION_DOC)),
+    hasTransactions(db, uid),
+  ]);
+  const resumes = resumesMerge(progress.data(), await computeBackupFingerprint(backup), expenseRecoveryGeneration(recovery.data()));
+  return {
+    inUse: resumes ? !String(progress.data()!.operationId).endsWith(NEW_ACCOUNT_MARK) : used,
+    ...accountMoneySettings(prefs.data()),
+  };
 }
 
 /**
@@ -110,11 +163,14 @@ export async function readAndValidateBackupFile(
  * 3. Chunks writes into batches of <= 400 documents.
  * 4. Merges onto stable document IDs (repeat restore is idempotent and does not create duplicates).
  * 5. Updates preferences with monotonic timestamp and syncs local + cloud stores.
+ * 6. Keeps the currency and monthly budget of an account that has transactions, unless
+ *    `useFileSettings` says otherwise. Amounts are never converted (FIN-002).
  */
 export async function restoreBackup(
   backup: AusgegebenBackup,
   expectedUid: string,
   faultHooks?: RestoreFaultHooks,
+  { useFileSettings = false }: { useFileSettings?: boolean } = {},
 ): Promise<RestoreResult> {
   const user = useAuthStore.getState().user;
   if (!user || user.uid !== expectedUid) {
@@ -154,14 +210,15 @@ export async function restoreBackup(
     const progressRef = doc(db, 'users', expectedUid, META_COLLECTION, MERGE_PROGRESS_DOC);
     const restoreRef = doc(db, 'users', expectedUid, META_COLLECTION, RESTORE_OPERATION_DOC);
     const fingerprint = await computeBackupFingerprint(backup);
+    const used = await hasTransactions(db, expectedUid);
     const progress = await runTransaction(db, async tx => {
       const recovery = (await tx.get(restoreRef)).data();
       const current = (await tx.get(progressRef)).data();
       const generation = expenseRecoveryGeneration(recovery);
-      if (current?.fingerprint === fingerprint && current.generation === generation && current.platform === 'web') {
+      if (current && resumesMerge(current, fingerprint, generation)) {
         return { operationId: current.operationId as string, nextBatch: current.nextBatch as number, generation };
       }
-      const next = { operationId: crypto.randomUUID(), nextBatch: 0 };
+      const next = { operationId: crypto.randomUUID() + (used ? '' : NEW_ACCOUNT_MARK), nextBatch: 0 };
       tx.set(progressRef, { ...next, fingerprint, generation, platform: 'web' });
       return { ...next, generation };
     });
@@ -279,8 +336,9 @@ export async function restoreBackup(
 
     // 3. Restore preferences — `newTimestamp` was computed and validated in the pre-flight.
     const currentPrefs = usePreferencesStore.getState();
-    const synced: SyncedPreferences = sanitizeSyncedPreferences({
-      currency: backup.preferences.currency,
+    const takeFileSettings = useFileSettings || progress.operationId.endsWith(NEW_ACCOUNT_MARK);
+    const syncedWith = (money: Pick<SyncedPreferences, 'currency' | 'monthlyBudget'>) => sanitizeSyncedPreferences({
+      ...money,
       locale: backup.preferences.locale ?? currentPrefs.locale,
       themeMode: (backup.preferences.themeMode as ThemeMode) ?? currentPrefs.themeMode,
       onboardingComplete: true,
@@ -288,19 +346,23 @@ export async function restoreBackup(
       reminderHour: currentPrefs.reminderHour,
       reminderMinute: currentPrefs.reminderMinute,
       analyticsPeriod: currentPrefs.analyticsPeriod,
-      monthlyBudget: backup.preferences.monthlyBudget,
       updatedAt: newTimestamp,
     });
 
     const prefRef = doc(db, 'users', expectedUid, SETTINGS_COLLECTION, PREFERENCES_DOC);
     await faultHooks?.beforePreferences?.();
-    await runTransaction(db, async tx => {
+    const synced = await runTransaction(db, async tx => {
       const current = (await tx.get(progressRef)).data();
+      const stored = (await tx.get(prefRef)).data();
       if (current?.operationId !== progress.operationId || current.nextBatch !== totalBatches) {
         throw new Error('MERGE_CHECKPOINT_CHANGED');
       }
-      tx.set(prefRef, synced, { merge: true });
+      const next = syncedWith(takeFileSettings
+        ? { currency: backup.preferences.currency, monthlyBudget: backup.preferences.monthlyBudget }
+        : accountMoneySettings(stored));
+      tx.set(prefRef, next, { merge: true });
       tx.delete(progressRef);
+      return next;
     });
     usePreferencesStore.getState().applySyncedPreferences(synced);
 
