@@ -1560,7 +1560,12 @@ internal class BackupRestoreRepository(
                 applyBudgetCollection(expectedUid, backup.categoryBudgets, true) { fenceUpdate("budgets") }
             }
             if (backup.schemaVersion == 3 && backup.recurring != null) {
-                applyRecurringCollection(expectedUid, backup.recurring, true, fenceUpdate = { fenceUpdate("recurring") })
+                // A receipt newer than the backup would make catch-up skip a charge this
+                // Replace has just removed (FIN-001).
+                applyRecurringCollection(
+                    expectedUid, backup.recurring, true,
+                    fenceUpdate = { fenceUpdate("recurring") }, deleteExtraReceipts = true,
+                )
             }
             if (faultHooks?.failBeforePreferences == true) {
                 throw IllegalStateException("FAULT_INJECTED_BEFORE_PREFERENCES")

@@ -51,6 +51,7 @@ TESTS = (
     "sync001_queuedCreateRefusedAfterRestart_isFoundByTheStartupCheck",
     "sync001_startupReconciliationKeepsARowThatIsStillQueued",
     "sync001_queuedCreateThatLands_clearsItsEntry_andADuplicateIsJournaledToo",
+    "fin001_replaceWithAnOlderBackupRecordsLaterRecurringChargesAgain",
 )
 REPORT = f"TEST-{TEST_CLASS}.xml"
 

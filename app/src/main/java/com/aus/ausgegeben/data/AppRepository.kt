@@ -791,7 +791,7 @@ class AppRepository @Inject constructor(
             check(uid() == u) { "AUTH_ACCOUNT_CHANGED" }
             recurringRepository.restoreTemplate(u, t, t.id, fenceUpdate)
         }
-        // A fenced rollback can use the same server view for both operations.
+        // The ledger is fenced, so both operations can use the same server view.
         val sealedReceipts = if (deleteExtraReceipts && fenceUpdate != null) recurringRepository.getReceipts(u) else null
         recurringRepository.restoreReceipts(u, section.receipts, fenceUpdate, sealedReceipts)
         if (deleteExtraReceipts && fenceUpdate != null) {

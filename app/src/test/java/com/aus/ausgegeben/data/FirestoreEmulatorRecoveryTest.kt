@@ -1892,6 +1892,70 @@ class FirestoreEmulatorRecoveryTest {
 
     private lateinit var recurringRepo: RecurringRepository
 
+    private suspend fun recDates(collection: String, field: String): List<String> =
+        recUser.collection(collection).get(Source.SERVER).await().documents
+            .filter { it.getBoolean("deleted") != true }
+            .map {
+                if (field == "scheduledDate") it.getString(field)!!
+                else java.time.Instant.ofEpochMilli(it.getLong(field)!!).atZone(java.time.ZoneId.of("Europe/Berlin")).toLocalDate().toString()
+            }
+            .sorted()
+
+    /**
+     * FIN-001: Replace moves a template back to the backup's date and deletes the charges
+     * made since. Their receipts have to go too, or catch-up steps over those dates and the
+     * charges are missing for good. Rolling back has to restore the receipts, or it would
+     * charge twice.
+     */
+    @Test
+    fun fin001_replaceWithAnOlderBackupRecordsLaterRecurringChargesAgain() = runRecoveryTest {
+        recurringRepo = RecurringRepository(firestoreClient, authRepository)
+        val id = "11111111-1111-4111-8111-111111111111"
+        val february = 1_709_294_400_000L // 2024-03-01: January and February are due
+        val april = 1_714_564_800_000L // 2024-05-01: March and April as well
+        val all = listOf("2024-01-31", "2024-02-29", "2024-03-31", "2024-04-30")
+        val charges: suspend () -> List<String> = { recDates("expenses", "dateMillis") }
+        val receipts: suspend () -> List<String> = { recDates("recurringOccurrences", "scheduledDate") }
+
+        recurringRepo.save(uid, recurringTemplate(id), null, 1_704_067_200_000L)
+        recurringRepo.reconcile(uid, february)
+        assertEquals(all.take(2), charges())
+        val rows = recUser.collection("expenses").get(Source.SERVER).await().documents.map {
+            BackupFormat.ParsedExpense(
+                id = it.id, amount = it.getDouble("amount")!!, dateMillis = it.getLong("dateMillis")!!,
+                categoryId = it.getString("categoryId")!!, note = it.getString("note")!!,
+                transactionType = "expense", updatedAt = it.getLong("updatedAt"),
+            )
+        }
+        val backup = backupOf(*rows.toTypedArray()).copy(
+            schemaVersion = 3,
+            recurring = com.aus.ausgegeben.util.RecurringBackupSection(
+                recurringRepo.getAll(uid, true), recurringRepo.getReceipts(uid, true),
+            ),
+        )
+        recurringRepo.reconcile(uid, april)
+        assertEquals(all, charges())
+
+        // Interrupted after the receipts are gone, then rolled back.
+        val interrupted = repository.executeReplace(
+            backup, uid, com.aus.ausgegeben.util.ReplacePlanner.ReplaceFaultHooks(failBeforePreferences = true),
+        )
+        assertEquals("FAULT_INJECTED_BEFORE_PREFERENCES", interrupted.exceptionOrNull()?.message)
+        assertEquals(all.take(2), receipts())
+        repository.rollbackReplace(repository.getRestoreOperation(uid)!!, uid).getOrThrow()
+        assertEquals(all, receipts())
+        assertEquals("a rollback charges nothing twice", 0, recurringRepo.reconcile(uid, april))
+        assertEquals(all, charges())
+
+        repository.executeReplace(backup, uid).getOrThrow()
+        assertEquals(all.take(2), charges())
+        assertEquals(all.take(2), receipts())
+        assertEquals(2, recurringRepo.reconcile(uid, april))
+        assertEquals("the later charges are recorded again", all, charges())
+        assertTrue(recurringRepo.getRecurringIssues(uid).isEmpty())
+        assertEquals(0, recurringRepo.reconcile(uid, april))
+    }
+
     /**
      * rel11 - recurring receipt identity and per-template quarantine against the real
      * Firestore rules. Seeding uses production paths (RecurringRepository.save /
