@@ -105,6 +105,15 @@ internal interface BackupRestoreHost {
     )
 }
 
+/** What a merge finds before it starts: whether the account has transactions, and its own settings. */
+data class MergeSettings(val inUse: Boolean, val currency: String, val monthlyBudget: Double?)
+
+/**
+ * Ends the operation id of a merge that started in an account without transactions (web
+ * parity). A retry finds the rows of the first attempt and could no longer tell.
+ */
+private const val NEW_ACCOUNT_MARK = ":new"
+
 /**
  * Backup restore (merge) and the journalled Replace: planning, the recovery lease, the
  * Firestore safety snapshot, execution, resume and rollback. Moved out of AppRepository
@@ -117,11 +126,51 @@ internal class BackupRestoreRepository(
 ) : BackupRestoreHost by host {
     private val activeReplaceOperations = ConcurrentHashMap.newKeySet<String>()
 
+    /** Web hasTransactions parity. Deleted rows stay on the server and don't count. Live rows
+     *  carry no `deleted` field, so no single filter finds them. */
+    private suspend fun hasTransactions(u: String): Boolean {
+        val source = com.google.firebase.firestore.AggregateSource.SERVER
+        val all = expCol(u).count().get(source).await().count
+        return all > 0 && all > expCol(u).whereEqualTo("deleted", true).count().get(source).await().count
+    }
+
+    /** The account's own currency and budget: the stored ones, or a newer change on this device. */
+    private fun accountMoneySettings(stored: DocumentSnapshot, local: SyncedPreferences): Pair<String, Double?> =
+        if (stored.exists() && (stored.getLong("updatedAt") ?: 0L) >= local.updatedAt) {
+            (stored.getString("currency") ?: "EUR") to stored.getDouble("monthlyBudget")?.takeIf { it > 0.0 }
+        } else {
+            local.currency to local.monthlyBudget
+        }
+
+    private fun resumesMerge(progress: DocumentSnapshot, fingerprint: String, generation: String) =
+        progress.getString("fingerprint") == fingerprint && progress.getString("generation") == generation &&
+            progress.getString("platform") == "android"
+
+    /** What [restoreBackup] will do with the currency and budget, for the confirmation. */
+    suspend fun readMergeSettings(backup: BackupFormat.ParsedBackup, expectedUid: String): Result<MergeSettings> = runSuspendCatching {
+        check(uid() == expectedUid) { "AUTH_ACCOUNT_CHANGED" }
+        val stored = settingsPrefsDoc(expectedUid).get(Source.SERVER).await()
+        val progress = restoreOpDoc(expectedUid).parent.document(FirestorePaths.MERGE_PROGRESS_DOC).get(Source.SERVER).await()
+        val generation = expenseRecoveryGeneration(restoreOpDoc(expectedUid).get(Source.SERVER).await())
+        val inUse = if (resumesMerge(progress, ReplacePlanner.computeBackupFingerprint(backup), generation)) {
+            progress.getString("operationId")?.endsWith(NEW_ACCOUNT_MARK) != true
+        } else {
+            hasTransactions(expectedUid)
+        }
+        val (currency, monthlyBudget) = accountMoneySettings(stored, preferenceManager.snapshotSyncedPreferences())
+        MergeSettings(inUse, currency, monthlyBudget)
+    }
+
+    /**
+     * Merges [backup] into the account. An account that has transactions keeps its currency
+     * and monthly budget unless [useFileSettings]; amounts are never converted (FIN-002).
+     */
     suspend fun restoreBackup(
         backup: BackupFormat.ParsedBackup,
         expectedUid: String,
         beforeMergeExpenseRead: ((List<String>) -> Unit)? = null,
         afterMergePostExpenseStep: ((String) -> Unit)? = null,
+        useFileSettings: Boolean = false,
     ): Result<RestoreUtils.RestoreResult> = runSuspendCatching {
         val u = uid() ?: throw IllegalStateException("Not signed in")
         if (u != expectedUid) {
@@ -142,16 +191,15 @@ internal class BackupRestoreRepository(
 
         val progressRef = restoreOpDoc(u).parent.document(FirestorePaths.MERGE_PROGRESS_DOC)
         val fingerprint = ReplacePlanner.computeBackupFingerprint(backup)
+        val used = hasTransactions(u)
         val (operationId, nextBatch, generation) = firestore.runTransaction { tx ->
             val recovery = tx.get(restoreOpDoc(u))
             val current = tx.get(progressRef)
             val generation = expenseRecoveryGeneration(recovery)
-            if (current.getString("fingerprint") == fingerprint && current.getString("generation") == generation &&
-                current.getString("platform") == "android"
-            ) {
+            if (resumesMerge(current, fingerprint, generation)) {
                 Triple(checkNotNull(current.getString("operationId")), checkNotNull(current.getLong("nextBatch")).toInt(), generation)
             } else {
-                val id = UUID.randomUUID().toString()
+                val id = UUID.randomUUID().toString() + if (used) "" else NEW_ACCOUNT_MARK
                 tx.set(progressRef, mapOf("operationId" to id, "nextBatch" to 0, "fingerprint" to fingerprint,
                     "generation" to generation, "platform" to "android"))
                 Triple(id, 0, generation)
@@ -231,7 +279,6 @@ internal class BackupRestoreRepository(
             "light", "dark", "system", "amoled", "midnight",
             "ocean", "forest", "sunset", "lavender", "soft_light"
         )
-        val cur = if (backup.preferences.currency in validCurrencies) backup.preferences.currency else "EUR"
         val loc = if (backup.preferences.locale in validLocales) backup.preferences.locale else "en"
         val theme = if (backup.preferences.themeMode in validThemes) backup.preferences.themeMode else "system"
         for (index in maxOf(0, nextBatch - budgetOffset) until budgetItems.size) {
@@ -256,15 +303,13 @@ internal class BackupRestoreRepository(
             afterMergePostExpenseStep?.invoke("receipts:$index")
         }
 
-        val budget = backup.preferences.monthlyBudget?.takeIf { it > 0.0 && it < 1_000_000_000.0 }
-            ?.let(CurrencyUtils::roundAmount)
-
         // Backups carry no reminder or analytics-period settings, so keep this device's
         // (as web restore does). Hard-coded defaults here re-enabled a reminder the user
         // had switched off and reset it to 19:00 on every merge restore.
         val current = preferenceManager.snapshotSyncedPreferences()
-        val syncedPrefs = SyncedPreferences(
-            currency = cur,
+        val takeFileSettings = useFileSettings || operationId.endsWith(NEW_ACCOUNT_MARK)
+        fun syncedWith(currency: String?, monthlyBudget: Double?) = SyncedPreferences(
+            currency = currency?.takeIf { it in validCurrencies } ?: "EUR",
             locale = loc,
             themeMode = theme,
             onboardingComplete = true,
@@ -272,32 +317,39 @@ internal class BackupRestoreRepository(
             reminderHour = current.reminderHour,
             reminderMinute = current.reminderMinute,
             analyticsPeriod = current.analyticsPeriod,
-            monthlyBudget = budget,
+            monthlyBudget = monthlyBudget?.takeIf { it > 0.0 && it < 1_000_000_000.0 }?.let(CurrencyUtils::roundAmount),
             updatedAt = newTimestamp,
         )
 
-        firestore.runTransaction { tx ->
+        val syncedPrefs = firestore.runTransaction { tx ->
+            val stored = tx.get(settingsPrefsDoc(u))
             val currentProgress = tx.get(progressRef)
             check(currentProgress.getString("operationId") == operationId && currentProgress.getLong("nextBatch") == totalBatches.toLong()) {
                 "MERGE_CHECKPOINT_CHANGED"
             }
+            val next = if (takeFileSettings) {
+                syncedWith(backup.preferences.currency, backup.preferences.monthlyBudget)
+            } else {
+                accountMoneySettings(stored, current).let { (currency, monthlyBudget) -> syncedWith(currency, monthlyBudget) }
+            }
             tx.set(
                 settingsPrefsDoc(u),
                 buildMap<String, Any?> {
-                    put("currency", cur)
+                    put("currency", next.currency)
                     put("locale", loc)
                     put("themeMode", theme)
                     put("onboardingComplete", true)
-                    put("dailyReminder", syncedPrefs.dailyReminder)
-                    put("reminderHour", syncedPrefs.reminderHour)
-                    put("reminderMinute", syncedPrefs.reminderMinute)
-                    put("analyticsPeriod", syncedPrefs.analyticsPeriod)
-                    put("monthlyBudget", budget)
+                    put("dailyReminder", next.dailyReminder)
+                    put("reminderHour", next.reminderHour)
+                    put("reminderMinute", next.reminderMinute)
+                    put("analyticsPeriod", next.analyticsPeriod)
+                    put("monthlyBudget", next.monthlyBudget)
                     put("updatedAt", newTimestamp)
                 },
                 SetOptions.merge(),
             )
             tx.delete(progressRef)
+            next
         }.await()
 
         preferenceManager.applySyncedPreferences(syncedPrefs)

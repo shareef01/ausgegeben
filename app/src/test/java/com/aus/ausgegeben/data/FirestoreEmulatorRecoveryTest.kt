@@ -1902,6 +1902,51 @@ class FirestoreEmulatorRecoveryTest {
             .sorted()
 
     /**
+     * FIN-002: a merge also replaced the account's currency and monthly budget, although no
+     * amount is ever converted. Same cases as web/emulator/mergeSettings.test.ts.
+     */
+    @Test
+    fun fin002_mergeKeepsCurrencyAndBudgetOfAnAccountInUse() = runRecoveryTest {
+        val settings = recUser.collection("settings").document("preferences")
+        val stored: suspend () -> Pair<String?, Double?> = {
+            settings.get(Source.SERVER).await().let { it.getString("currency") to it.getDouble("monthlyBudget") }
+        }
+        val setMine: suspend () -> Unit = {
+            val revision = maxOf(System.currentTimeMillis(), (settings.get(Source.SERVER).await().getLong("updatedAt") ?: 0L) + 1)
+            settings.set(mapOf(
+                "currency" to "USD", "monthlyBudget" to 500.0, "locale" to "en", "themeMode" to "system",
+                "onboardingComplete" to true, "dailyReminder" to false, "reminderHour" to 19, "reminderMinute" to 0,
+                "analyticsPeriod" to "this_month", "updatedAt" to revision,
+            )).await()
+        }
+        val file = backupOf(backupExpense("fin002-file", "From file")).let {
+            it.copy(schemaVersion = 2, preferences = it.preferences.copy(currency = "EUR", monthlyBudget = 750.0))
+        }
+
+        // No transactions yet: the file's settings, also when the first attempt was cut off
+        // after it had added rows.
+        setMine()
+        assertFalse(repository.readMergeSettings(file, uid).getOrThrow().inUse)
+        val withBudget = file.copy(categoryBudgets = listOf(com.aus.ausgegeben.data.entity.CategoryBudget(categoryId, 100.0, 80, 1L)))
+        val interrupted = repository.restoreBackup(withBudget, uid, afterMergePostExpenseStep = { error("INTERRUPTED") })
+        assertEquals("INTERRUPTED", interrupted.exceptionOrNull()?.message)
+        assertTrue(expenseRef("fin002-file").get(Source.SERVER).await().exists())
+        assertFalse(repository.readMergeSettings(withBudget, uid).getOrThrow().inUse)
+        repository.restoreBackup(withBudget, uid).getOrThrow()
+        assertEquals("EUR" to 750.0, stored())
+
+        // Transactions exist now: the account's own settings stay.
+        setMine()
+        assertEquals(MergeSettings(true, "USD", 500.0), repository.readMergeSettings(file, uid).getOrThrow())
+        repository.restoreBackup(file, uid).getOrThrow()
+        assertEquals("USD" to 500.0, stored())
+
+        // Unless the user chose the file's.
+        repository.restoreBackup(file, uid, useFileSettings = true).getOrThrow()
+        assertEquals("EUR" to 750.0, stored())
+    }
+
+    /**
      * SYNC-002: a template whose category can't be used was skipped without telling anyone.
      * It is now reported, and the other templates are still charged.
      */

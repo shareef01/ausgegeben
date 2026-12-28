@@ -1217,7 +1217,12 @@ class AppRepository @Inject constructor(
         expectedUid: String,
         beforeMergeExpenseRead: ((List<String>) -> Unit)? = null,
         afterMergePostExpenseStep: ((String) -> Unit)? = null,
-    ): Result<RestoreUtils.RestoreResult> = backupRestore.restoreBackup(backup, expectedUid, beforeMergeExpenseRead, afterMergePostExpenseStep)
+        useFileSettings: Boolean = false,
+    ): Result<RestoreUtils.RestoreResult> =
+        backupRestore.restoreBackup(backup, expectedUid, beforeMergeExpenseRead, afterMergePostExpenseStep, useFileSettings)
+
+    suspend fun readMergeSettings(backup: BackupFormat.ParsedBackup, expectedUid: String): Result<MergeSettings> =
+        backupRestore.readMergeSettings(backup, expectedUid)
 
     suspend fun planReplace(backup: BackupFormat.ParsedBackup): Result<ReplacePlanner.ReplacePlan> =
         backupRestore.planReplace(backup)

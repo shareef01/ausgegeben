@@ -53,6 +53,7 @@ TESTS = (
     "sync001_queuedCreateThatLands_clearsItsEntry_andADuplicateIsJournaledToo",
     "fin001_replaceWithAnOlderBackupRecordsLaterRecurringChargesAgain",
     "sync002_anUnusableCategoryIsReportedAndOtherTemplatesAreCharged",
+    "fin002_mergeKeepsCurrencyAndBudgetOfAnAccountInUse",
 )
 REPORT = f"TEST-{TEST_CLASS}.xml"
 
