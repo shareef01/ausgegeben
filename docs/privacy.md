@@ -13,11 +13,15 @@ Insights work inside the clients. Ausgegeben has no advertising or usage analyti
   session storage for reload recovery. It is scoped to the signed-in account and expires on
   next access after 24 hours. Save, discard, sign-out or account deletion clears that
   account's form in affected open tabs. The durable submission journal holds operation IDs,
-  account IDs and timestamps for reconciliation. It has no amounts or notes.
+  account IDs and timestamps for reconciliation. In this mode it has no amounts or notes.
 - With **Trusted Device** on, the browser can keep Firestore documents and pending writes
   in IndexedDB. An account-specific All Time cache also keeps loaded rows and scan checkpoints.
   Both can help offline. A different signed-in account gets its own view and must choose
-  Trusted Device for itself.
+  Trusted Device for itself. The submission journal also keeps the amount, date, category,
+  note and type of a new transaction until the server confirms it. If the server refuses it,
+  the entry stays until you save it again, discard it or delete the account, even if you turn
+  Trusted Device off. Signing out is refused while such a transaction is listed. If the
+  session ends another way, the entry stays in this browser profile for its owner.
 - Turning Trusted Device off starts removal of derived All Time history. A previously
   trusted, open tab may still use the durable Firestore queue until it reconnects, flushes
   writes and finishes open editing or recovery work. It then reloads with the current

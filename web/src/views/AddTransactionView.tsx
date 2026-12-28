@@ -10,6 +10,7 @@ import { hasArithmeticOperator, parseAmountExpression } from '@/utils/amountExpr
 import { toMinorUnits } from '@/utils/money';
 import { usePreferencesStore } from '@/services/preferencesStore';
 import { useToastStore } from '@/services/toastStore';
+import type { UnsavedExpense } from '@/services/unsavedExpenses';
 import { useRecordSessionStore } from '@/services/recordSessionStore';
 import { expenseRepository } from '@/repositories/expenseRepository';
 import { useRef, useEffect, useLayoutEffect, useCallback, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react';
@@ -23,6 +24,8 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 
 interface AddTransactionViewProps {
   expenseId?: string;
+  /** A transaction the server refused, to be corrected and saved again. */
+  unsaved?: UnsavedExpense;
   suspended?: boolean;
   onClose: () => void;
   onSaved: () => void;
@@ -31,6 +34,7 @@ interface AddTransactionViewProps {
 
 export function AddTransactionView({
   expenseId,
+  unsaved,
   suspended = false,
   onClose,
   onSaved,
@@ -39,7 +43,7 @@ export function AddTransactionView({
   const { t } = useTranslation();
   const currency = usePreferencesStore((s) => s.currency);
   const locale = usePreferencesStore((s) => s.locale);
-  const vm = useAddTransactionViewModel(expenseId);
+  const vm = useAddTransactionViewModel(expenseId, unsaved);
   const haptics = useHaptics();
   const amountInputRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -508,7 +512,7 @@ export function AddTransactionView({
             </>
           ) : (
             <div className="add-txn__footer-actions">
-              {!vm.isEditing ? (
+              {!vm.isEditing && !vm.isRetrying ? (
                 <button
                   type="button"
                   className="btn btn-secondary add-txn__save-another"

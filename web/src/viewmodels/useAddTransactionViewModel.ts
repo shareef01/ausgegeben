@@ -11,13 +11,13 @@ import { isTransactionDraftDirty } from '@/viewmodels/transactionDirty';
 import { usePreferencesStore } from '@/services/preferencesStore';
 import { useTranslation } from '@/i18n';
 import { useAuthStore } from '@/services/authStore';
-import {
-  beginExpenseSubmission,
-  completeExpenseSubmission,
-} from '@/services/expenseSubmissionJournal';
+import { writeExpense } from '@/services/expenseSubmission';
+import type { UnsavedExpense } from '@/services/unsavedExpenses';
 import { queuedWriteCount } from '@/services/queuedWrites';
 import { isFirestoreCachePersistent } from '@/services/firebase';
 import { beginCriticalOperation } from '@/services/staleBuild';
+
+export { writeExpense };
 
 export interface AddTransactionForm {
   amountInput: string;
@@ -86,43 +86,6 @@ export function isStoredCategorySelectable(
 }
 
 /**
- * Writes one expense — a new document (minting a fresh operation id) or an update to
- * `expenseId` — and best-effort clears its journal entry on success. Exported so
- * regression tests exercise the exact write path `save()` uses (including against a
- * real Firestore emulator), separate from the React-only concerns (`saving`/`error`
- * state, i18n) that stay in the hook.
- */
-export async function writeExpense(params: {
-  uid: string | undefined;
-  expenseId?: string;
-  payload: Omit<Expense, 'id'>;
-  /** The transaction as the editor loaded it, so an edit writes only changed fields (AUS-104). */
-  original?: Expense;
-}): Promise<string> {
-  const { uid, expenseId, payload, original } = params;
-  if (!uid) throw new Error('Not signed in');
-  if (expenseId) {
-    await expenseRepository.updateExpense({ ...payload, id: expenseId }, original);
-    return expenseId;
-  }
-  // A fresh operation id per explicit Save tap — never derived from the field
-  // values — so two genuinely distinct transactions can never be collapsed into
-  // one, even if every field happens to match. Persisted before Firestore is
-  // called so a crash between the write landing and this journal entry being
-  // cleared is reconciled (not resubmitted) on next sign-in; see ensureSeeded().
-  const prepared = await beginExpenseSubmission(uid);
-  const savedId = await expenseRepository.insertExpense(payload, prepared.operationId);
-  try {
-    await completeExpenseSubmission(prepared);
-  } catch (journalError) {
-    // The financial write is already acknowledged. Keeping the journal is safer
-    // than reporting a false save failure: a retry will resolve to the same doc.
-    console.warn('[useAddTransactionViewModel] could not clear submission journal', journalError);
-  }
-  return savedId;
-}
-
-/**
  * Runs `fn` only if `guardRef.current` is not already true, claiming it synchronously
  * first — before `fn`'s first `await` — so a second, overlapping call (e.g. a rapid
  * double-tap on Save, invoked before React has committed `setSaving(true)`) is
@@ -156,7 +119,8 @@ export async function runExclusive<T>(
   }
 }
 
-export function useAddTransactionViewModel(expenseId?: string) {
+/** With `unsaved`, the form retries a transaction the server refused instead of a blank one. */
+export function useAddTransactionViewModel(expenseId?: string, unsaved?: UnsavedExpense) {
   const { t } = useTranslation();
   const [form, setForm] = useState<AddTransactionForm>(defaultForm);
   const [categories, setCategories] = useState<Category[]>([]);
@@ -200,6 +164,8 @@ export function useAddTransactionViewModel(expenseId?: string) {
    */
   const savingRef = useRef(false);
   const editorOwnerUid = useRef<string | null>(null);
+  /** Only a new transaction uses this tab's stored draft; a retry must not replace it. */
+  const usesDraft = !expenseId && !unsaved;
   /** The stored transaction this editor loaded; an edit writes only what changed from it. */
   const loadedExpense = useRef<Expense | null>(null);
 
@@ -252,6 +218,21 @@ export function useAddTransactionViewModel(expenseId?: string) {
           setError(t('errorLoadFailed'));
           setLoadFailed(true);
         }
+      } else if (unsaved) {
+        const { content } = unsaved;
+        reconciledType.current = content.transactionType;
+        const selectable = isStoredCategorySelectable(cats, content.transactionType, content.categoryId);
+        setCategoryUnresolved(!selectable);
+        if (!selectable) setError(t('errorChooseCategory'));
+        const refusedForm: AddTransactionForm = {
+          amountInput: formatAmountForInput(content.amount, usePreferencesStore.getState().locale),
+          transactionType: content.transactionType,
+          categoryId: content.categoryId,
+          note: content.note,
+          dateMillis: content.dateMillis,
+        };
+        setForm(refusedForm);
+        setBaseline(refusedForm);
       } else {
         const first = selectableCategoriesFor(cats, 'expense')[0];
         const blankForm: AddTransactionForm = { ...defaultForm(), categoryId: first?.id ?? null };
@@ -279,11 +260,11 @@ export function useAddTransactionViewModel(expenseId?: string) {
       console.error('[useAddTransactionViewModel] load failed', err);
       setReady(true);
       setError(t('errorLoadFailed'));
-      setLoadFailed(Boolean(expenseId));
+      setLoadFailed(Boolean(expenseId || unsaved));
     } finally {
       clearTimeout(timeoutHandle);
     }
-  }, [expenseId, t]);
+  }, [expenseId, unsaved, t]);
 
   useEffect(() => {
     void load();
@@ -339,8 +320,8 @@ export function useAddTransactionViewModel(expenseId?: string) {
   }, []);
 
   const discardDraft = useCallback(() => {
-    if (!expenseId) clearStoredDraft(editorOwnerUid.current);
-  }, [expenseId]);
+    if (usesDraft) clearStoredDraft(editorOwnerUid.current);
+  }, [usesDraft]);
 
   const checkBudgetAlert = async (
     type: TransactionType,
@@ -389,7 +370,7 @@ export function useAddTransactionViewModel(expenseId?: string) {
       setError(t('authErrorGeneric'));
       return { ok: false };
     }
-    if (expenseId && editorOwnerUid.current && editorOwnerUid.current !== currentUid) {
+    if (!usesDraft && editorOwnerUid.current && editorOwnerUid.current !== currentUid) {
       setError(t('authErrorGeneric'));
       return { ok: false };
     }
@@ -411,8 +392,8 @@ export function useAddTransactionViewModel(expenseId?: string) {
       setError(null);
       try {
         const uid = useAuthStore.getState().user?.uid;
-        const savedId = await writeExpense({ uid, expenseId, payload, original: loadedExpense.current ?? undefined });
-        if (!expenseId) clearStoredDraft(uid);
+        const savedId = await writeExpense({ uid, expenseId, payload, original: loadedExpense.current ?? undefined, unsaved });
+        if (usesDraft) clearStoredDraft(uid);
         // An account's writes reach the server in order, so any still pending include this one.
         if (uid && queuedWriteCount(uid) > 0) {
           // The budget projection is a server-side sum and cannot run offline.
@@ -462,13 +443,13 @@ export function useAddTransactionViewModel(expenseId?: string) {
   // Persist unfinished new-transaction drafts in sessionStorage so accidental reloads keep work.
   useEffect(() => {
     const session = useAuthStore.getState();
-    if (!ready || expenseId || session.endingSession || session.user?.uid !== editorOwnerUid.current) return;
+    if (!ready || !usesDraft || session.endingSession || session.user?.uid !== editorOwnerUid.current) return;
     if (isDirty) {
       writeStoredDraft(editorOwnerUid.current, form);
     } else {
       clearStoredDraft(editorOwnerUid.current);
     }
-  }, [ready, expenseId, isDirty, form]);
+  }, [ready, usesDraft, isDirty, form]);
 
   // Hold off stale-build auto-reloads while the user has unsaved edits in this dialog.
   useEffect(() => {
@@ -491,6 +472,7 @@ export function useAddTransactionViewModel(expenseId?: string) {
     /** True while the stored category is the Uncategorized sentinel or an orphan. */
     categoryUnresolved,
     isEditing: Boolean(expenseId),
+    isRetrying: Boolean(unsaved),
     /**
      * Whether closing now would throw away user input. Derived from the opened values,
      * so it works for edits (which are non-empty at rest) as well as new drafts.

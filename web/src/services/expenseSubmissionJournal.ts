@@ -1,3 +1,5 @@
+import type { Expense } from '@/models/types';
+
 const DB_NAME = 'ausgegeben-operations';
 const DB_VERSION = 1;
 const STORE_NAME = 'pendingExpenseSubmissions';
@@ -24,18 +26,34 @@ const ENTRY_TTL_MS = 24 * 60 * 60 * 1000;
  *
  * The remaining gap is a real process/tab death between the Firestore write acknowledging
  * and this module's own `completeExpenseSubmission` running: the durable entry survives,
- * but the in-memory `PreparedExpenseSubmission` (and the original payload, which this
- * journal never stores) does not. [reconcilePendingExpenseSubmissions] closes that gap
- * without ever attempting a write of its own: it only checks whether the operation's
- * document already exists and, if so, forgets the now-redundant bookkeeping. If the
- * write never reached the server, the entry is abandoned after the grace period — the
- * transaction is not silently resubmitted (this module never had the field values to
- * resubmit), but nor can it ever collide with an unrelated, later submission.
+ * but the in-memory `PreparedExpenseSubmission` does not. [reconcilePendingExpenseSubmissions]
+ * closes that gap without ever attempting a write of its own: it only checks whether the
+ * operation's document already exists and, if so, forgets the now-redundant bookkeeping.
+ *
+ * An entry stays until the *server* has the transaction, not merely the device (SYNC-001).
+ * On a trusted device it also holds the transaction's fields, so one that the server
+ * refuses after a restart can be offered again: [findRefusedExpenseSubmissions] marks it
+ * and it is kept until the user saves or discards it. Without Trusted Device no field
+ * values are written here; such an entry is abandoned after the grace period.
  */
+export type SubmissionContent = Pick<
+  Expense, 'amount' | 'dateMillis' | 'categoryId' | 'note' | 'transactionType'
+>;
+
+export interface RefusedSubmission {
+  operationId: string;
+  createdAt: number;
+  content: SubmissionContent;
+}
+
 interface JournalEntry {
   operationId: string;
   uid: string;
   createdAt: number;
+  /** Only on a trusted device. */
+  content?: SubmissionContent;
+  /** The server does not have this transaction and never will without the user's help. */
+  refused?: boolean;
 }
 
 export interface PreparedExpenseSubmission {
@@ -85,14 +103,22 @@ function transactionDone(transaction: IDBTransaction): Promise<void> {
  * even given byte-identical payloads. Callers that need to retry the *same* operation
  * (e.g. a transient-error retry within the same save attempt) must keep the returned
  * `PreparedExpenseSubmission` and reuse it directly rather than calling this again.
+ *
+ * Pass `content` only when this device may store financial data (Trusted Device). Passing
+ * an existing `operationId` replaces that entry.
  */
-export async function beginExpenseSubmission(uid: string): Promise<PreparedExpenseSubmission> {
-  const operationId = crypto.randomUUID();
+export async function beginExpenseSubmission(
+  uid: string,
+  content?: SubmissionContent,
+  operationId: string = crypto.randomUUID(),
+): Promise<PreparedExpenseSubmission> {
   try {
     const db = await openDatabase();
     const transaction = db.transaction(STORE_NAME, 'readwrite');
     const done = transactionDone(transaction);
-    transaction.objectStore(STORE_NAME).put({ operationId, uid, createdAt: Date.now() } satisfies JournalEntry);
+    transaction.objectStore(STORE_NAME).put({
+      operationId, uid, createdAt: Date.now(), ...(content && { content }),
+    } satisfies JournalEntry);
     await done;
     return { operationId, durable: true };
   } catch (error) {
@@ -115,16 +141,117 @@ export async function completeExpenseSubmission(
   await done;
 }
 
+async function readEntries(uid: string): Promise<JournalEntry[]> {
+  const db = await openDatabase();
+  const transaction = db.transaction(STORE_NAME, 'readonly');
+  const done = transactionDone(transaction);
+  const request = transaction.objectStore(STORE_NAME).getAll();
+  await done;
+  return (request.result as JournalEntry[]).filter((entry) => entry.uid === uid);
+}
+
+/** Change one entry in place; does nothing if it is already gone. */
+async function changeEntry(
+  operationId: string,
+  change: (entry: JournalEntry) => JournalEntry | null,
+): Promise<void> {
+  const db = await openDatabase();
+  const transaction = db.transaction(STORE_NAME, 'readwrite');
+  const done = transactionDone(transaction);
+  const store = transaction.objectStore(STORE_NAME);
+  const request = store.get(operationId);
+  request.onsuccess = () => {
+    const entry = request.result as JournalEntry | undefined;
+    if (!entry) return;
+    const next = change(entry);
+    if (next) store.put(next);
+    else store.delete(operationId);
+  };
+  await done;
+}
+
+/** The save itself failed and the user was told, so the entry must not resurface later. */
+export async function dropSubmissionContent(prepared: PreparedExpenseSubmission): Promise<void> {
+  if (!prepared.durable) return;
+  await changeEntry(prepared.operationId, ({ operationId, uid, createdAt }) => ({ operationId, uid, createdAt }));
+}
+
+/** The server refused a queued transaction. Without stored content there is nothing to keep. */
+export async function markSubmissionRefused(prepared: PreparedExpenseSubmission): Promise<void> {
+  if (!prepared.durable) return;
+  await changeEntry(prepared.operationId, (entry) => (entry.content ? { ...entry, refused: true } : null));
+}
+
+/** `uid`'s transactions on this device that the server refused, oldest first. */
+export async function listRefusedSubmissions(uid: string): Promise<RefusedSubmission[]> {
+  if (typeof indexedDB === 'undefined') return [];
+  return (await readEntries(uid))
+    .flatMap(({ operationId, createdAt, content, refused }) => (
+      refused && content ? [{ operationId, createdAt, content }] : []
+    ))
+    .sort((a, b) => a.createdAt - b.createdAt);
+}
+
+const SAVE_LOCK_PREFIX = 'ausgegeben-expense-save:';
+
+/**
+ * Run a save so that other tabs can tell it is still going on. The browser drops the lock
+ * when the tab dies, which is what separates an interrupted save from an active one.
+ */
+export async function whileSavingExpense<T>(operationId: string, save: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+  return locks ? await locks.request(SAVE_LOCK_PREFIX + operationId, save) : save();
+}
+
+async function savesInProgress(): Promise<Set<string>> {
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+  const held = locks ? (await locks.query()).held ?? [] : [];
+  return new Set(held.map(({ name }) => name ?? '').filter((name) => name.startsWith(SAVE_LOCK_PREFIX))
+    .map((name) => name.slice(SAVE_LOCK_PREFIX.length)));
+}
+
+/**
+ * Find transactions saved here that the server does not have, and mark them refused.
+ *
+ * `drained` resolves once every write queued so far has been accepted or refused. The order
+ * matters: a save that is not in progress when the locks are read has either failed, which
+ * removed its content, or is part of what `drained` waits for. `onServer` must report only
+ * what the server holds, and throw when it cannot ask; that entry is then left for later.
+ */
+export async function findRefusedExpenseSubmissions(
+  uid: string,
+  drained: () => Promise<void>,
+  onServer: (operationId: string) => Promise<'stored' | 'absent' | 'pending'>,
+): Promise<void> {
+  if (typeof indexedDB === 'undefined') return;
+  const saved = (await readEntries(uid)).filter((entry) => entry.content);
+  if (saved.length === 0) return;
+  const active = await savesInProgress();
+  await drained();
+  for (const { operationId } of saved) {
+    if (active.has(operationId)) continue;
+    let state = await onServer(operationId);
+    // Just after a page load, `drained` can return before the SDK has loaded this user's queue.
+    for (let attempt = 0; state === 'pending' && attempt < 5; attempt++) {
+      await drained();
+      state = await onServer(operationId);
+    }
+    if (state === 'pending') continue; // Undecided: the next check asks again.
+    const landed = state === 'stored';
+    await changeEntry(operationId, (entry) => (landed ? null : { ...entry, refused: true }));
+  }
+}
+
 /**
  * Resolve journal entries left behind by a process/tab death between a Firestore write
  * acknowledging and `completeExpenseSubmission` running.
  *
  * For each pending entry, `exists` is asked whether that exact operation's document is
  * already present server-side. If so, the write already succeeded — the entry is only
- * bookkeeping now and is removed. This function never attempts a write itself: it cannot
- * resubmit a transaction whose write never reached the server (the original field values
- * were deliberately never persisted here), so such an entry is left alone until it ages
- * past the cleanup grace period, then dropped. Either outcome is safe: a genuinely new,
+ * bookkeeping now and is removed. This function never attempts a write itself. An entry
+ * whose write never reached the server is left alone; without stored content it is dropped
+ * once it ages past the cleanup grace period, and with content it is never dropped here
+ * (see findRefusedExpenseSubmissions). Either outcome is safe: a genuinely new,
  * later submission always mints its own fresh id via `beginExpenseSubmission` and can
  * never be matched against — let alone collapsed into — a leftover entry from here.
  */
@@ -135,27 +262,9 @@ export async function reconcilePendingExpenseSubmissions(
   if (typeof indexedDB === 'undefined') return;
   try {
     const db = await openDatabase();
-    const entries: JournalEntry[] = [];
-    const readTransaction = db.transaction(STORE_NAME, 'readonly');
-    const cursorRequest = readTransaction.objectStore(STORE_NAME).openCursor();
-    await new Promise<void>((resolve, reject) => {
-      cursorRequest.onerror = () => reject(cursorRequest.error);
-      cursorRequest.onsuccess = () => {
-        const cursor = cursorRequest.result;
-        if (!cursor) {
-          resolve();
-          return;
-        }
-        const entry = cursor.value as JournalEntry;
-        if (entry.uid === uid) entries.push(entry);
-        cursor.continue();
-      };
-    });
-    await transactionDone(readTransaction);
-
-    for (const entry of entries) {
+    for (const entry of await readEntries(uid)) {
       const alreadyWritten = await exists(entry.operationId).catch(() => false);
-      const stale = Date.now() - entry.createdAt > ENTRY_TTL_MS;
+      const stale = !entry.content && Date.now() - entry.createdAt > ENTRY_TTL_MS;
       if (!alreadyWritten && !stale) continue; // may still be genuinely in flight; leave it
 
       const writeTransaction = db.transaction(STORE_NAME, 'readwrite');

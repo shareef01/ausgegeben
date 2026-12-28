@@ -509,6 +509,10 @@ export function SettingsView({ onManageCategories, isOnline = true, pendingChang
               useToastStore.getState().show(t('settingsSignOutPendingWarning'));
               return;
             }
+            if (err instanceof Error && err.message === 'unsaved_sign_out_transactions') {
+              useToastStore.getState().show(t('settingsSignOutUnsavedWarning'));
+              return;
+            }
             const retryable = err instanceof LocalCleanupError && err.result.retryable;
             useToastStore.getState().show(
               t(retryable ? 'settingsLocalCleanupRetrying' : 'settingsLocalCleanupFailed'),

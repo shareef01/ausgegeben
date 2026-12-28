@@ -1,10 +1,14 @@
 import 'fake-indexeddb/auto';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   beginExpenseSubmission,
   clearAllExpenseSubmissionJournalForTests,
   clearExpenseSubmissionJournal,
   completeExpenseSubmission,
+  dropSubmissionContent,
+  findRefusedExpenseSubmissions,
+  listRefusedSubmissions,
+  markSubmissionRefused,
   reconcilePendingExpenseSubmissions,
 } from './expenseSubmissionJournal';
 
@@ -127,5 +131,110 @@ describe('expenseSubmissionJournal', () => {
     });
     expect(bobChecked).toBe(true);
     await completeExpenseSubmission(bob);
+  });
+});
+
+// SYNC-001: the server can refuse a queued transaction after a restart, when no listener is
+// left to hear it. The journal is then the only copy.
+describe('transactions the server refused', () => {
+  const content = {
+    amount: 42.5, dateMillis: 1_700_000_000_000, categoryId: 'food', note: 'lunch', transactionType: 'expense' as const,
+  };
+  const drained = async () => {};
+
+  beforeEach(clearAllExpenseSubmissionJournalForTests);
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('lists a stored transaction the server does not have, for its own account only', async () => {
+    const { operationId } = await beginExpenseSubmission('alice', content);
+    expect(await listRefusedSubmissions('alice')).toEqual([]);
+
+    await findRefusedExpenseSubmissions('alice', drained, async () => 'absent');
+
+    expect(await listRefusedSubmissions('alice')).toMatchObject([{ operationId, content }]);
+    expect(await listRefusedSubmissions('bob')).toEqual([]);
+  });
+
+  it('forgets one that landed, including a retry whose confirmation was lost', async () => {
+    const landed = await beginExpenseSubmission('alice', content);
+    await markSubmissionRefused(landed);
+    await findRefusedExpenseSubmissions('alice', drained, async () => 'stored');
+    expect(await listRefusedSubmissions('alice')).toEqual([]);
+  });
+
+  it('asks the server only after the queue has drained', async () => {
+    await beginExpenseSubmission('alice', content);
+    const order: string[] = [];
+    await findRefusedExpenseSubmissions(
+      'alice', async () => { order.push('drained'); }, async () => { order.push('asked'); return 'stored'; },
+    );
+    expect(order).toEqual(['drained', 'asked']);
+  });
+
+  it('decides nothing while the server cannot be asked', async () => {
+    const { operationId } = await beginExpenseSubmission('alice', content);
+    await expect(findRefusedExpenseSubmissions('alice', drained, async () => { throw new Error('offline'); }))
+      .rejects.toThrow('offline');
+    expect(await listRefusedSubmissions('alice')).toEqual([]);
+    await findRefusedExpenseSubmissions('alice', drained, async () => 'absent');
+    expect(await listRefusedSubmissions('alice')).toMatchObject([{ operationId }]);
+  });
+
+  // `waitForPendingWrites` can return before the SDK has loaded the user's stored queue.
+  it('does not call a transaction refused while it is still queued here', async () => {
+    await beginExpenseSubmission('alice', content);
+    let drains = 0;
+    const answers = ['pending', 'pending', 'stored'] as const;
+    let asked = 0;
+    await findRefusedExpenseSubmissions('alice', async () => { drains++; }, async () => answers[asked++]);
+    expect(drains).toBe(3);
+    expect(await listRefusedSubmissions('alice')).toEqual([]);
+
+    const { operationId } = await beginExpenseSubmission('alice', content);
+    await findRefusedExpenseSubmissions('alice', drained, async () => 'pending');
+    expect(await listRefusedSubmissions('alice')).toEqual([]);
+    await findRefusedExpenseSubmissions('alice', drained, async () => 'absent');
+    expect(await listRefusedSubmissions('alice')).toMatchObject([{ operationId }]);
+  });
+
+  it('leaves a save that another tab is still making', async () => {
+    const { operationId } = await beginExpenseSubmission('alice', content);
+    vi.stubGlobal('navigator', { locks: { query: async () => ({ held: [{ name: `ausgegeben-expense-save:${operationId}` }] }) } });
+    await findRefusedExpenseSubmissions('alice', drained, async () => 'absent');
+    expect(await listRefusedSubmissions('alice')).toEqual([]);
+  });
+
+  it('keeps stored content past the cleanup grace period, and still drops an entry without any', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: 1_700_000_000_000 });
+    const kept = await beginExpenseSubmission('alice', content);
+    await beginExpenseSubmission('alice');
+    vi.setSystemTime(1_700_000_000_000 + 48 * 60 * 60 * 1000);
+    await reconcilePendingExpenseSubmissions('alice', async () => false);
+
+    const asked: string[] = [];
+    await reconcilePendingExpenseSubmissions('alice', async (id) => { asked.push(id); return false; });
+    expect(asked).toEqual([kept.operationId]);
+  });
+
+  it('does not resurface a save that failed in front of the user', async () => {
+    await dropSubmissionContent(await beginExpenseSubmission('alice', content));
+    await findRefusedExpenseSubmissions('alice', drained, async () => 'absent');
+    expect(await listRefusedSubmissions('alice')).toEqual([]);
+  });
+
+  it('keeps nothing on disk for a refused transaction whose content was never stored', async () => {
+    await markSubmissionRefused(await beginExpenseSubmission('alice'));
+    let asked = false;
+    await reconcilePendingExpenseSubmissions('alice', async () => { asked = true; return false; });
+    expect(asked).toBe(false);
+  });
+
+  it('is removed with the account', async () => {
+    await markSubmissionRefused(await beginExpenseSubmission('alice', content));
+    await clearExpenseSubmissionJournal('alice');
+    expect(await listRefusedSubmissions('alice')).toEqual([]);
   });
 });

@@ -25,6 +25,7 @@ import { useAuthStore } from '@/services/authStore';
 import { usePreferencesStore } from '@/services/preferencesStore';
 import { LocalCleanupError, runLocalCleanup } from '@/services/localCleanup';
 import { recurringRepository } from '@/services/recurringRepository';
+import { forgetUnsavedExpenses, hasUnsavedExpenses } from '@/services/unsavedExpenses';
 import { queuedWriteCount } from '@/services/queuedWrites';
 import { beginCriticalOperation } from '@/services/staleBuild';
 import { clearStoredDraft } from '@/utils/draftStorage';
@@ -277,6 +278,8 @@ export const authService = {
     // Only this account's writes: those of an account that was signed in here before cannot
     // sync during this session, and signing out leaves them where they are.
     if (uid && queuedWriteCount(uid) > 0) throw new Error('pending_sign_out_writes');
+    // A refused transaction exists only on this device, so signing out would lose it.
+    if (uid && await hasUnsavedExpenses(uid)) throw new Error('unsaved_sign_out_transactions');
     // Until the local wipe below has finished, App shows the loading screen rather than
     // the sign-in form (see AuthStore.endingSession).
     const release = useAuthStore.getState().beginEndingSession();
@@ -394,6 +397,7 @@ async function finishAccountDeletion(user: User): Promise<void> {
 }
 
 function resetEndedSessionView(endingUid: string | undefined): void {
+  if (endingUid) forgetUnsavedExpenses(endingUid);
   const current = useAuthStore.getState().user;
   if (current && current.uid !== endingUid) return;
   useAuthStore.getState().setUser(null);
