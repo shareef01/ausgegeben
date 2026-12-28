@@ -6,7 +6,7 @@
  * raise RECURRING_IDENTITY_CONFLICT. Everything else keeps failing closed.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { collection, doc, getDoc, getDocs, updateDoc } from 'firebase/firestore';
+import { collection, deleteDoc, doc, getDoc, getDocs, setDoc, updateDoc } from 'firebase/firestore';
 import {
   enforcedFirestore,
   resetEnforcedHarness,
@@ -221,6 +221,41 @@ describe('receipt authority (rules enforced)', () => {
     expect(issues).toHaveLength(1);
     expect(issues[0]).toMatchObject({ code: 'INVALID_RECURRING_TEMPLATE', templateId: A });
     expect(await cursorOf(B)).not.toEqual({ nextIndex: 0, nextDate: FIRST });
+  });
+
+  // SYNC-002: this used to end the pass, so no template at all was charged.
+  it.each([
+    ['is missing', null],
+    ['is being changed', { migrationState: 'migrating' }],
+    ['is being deleted', { deletionState: 'deleting' }],
+    ['has another type', { transactionType: 'income' }],
+  ])('a template whose category %s is quarantined and healthy templates keep processing', async (_state, change) => {
+    const other = 'other-category';
+    const otherRef = (admin: unknown) => doc(admin as never, 'users', TEST_UID, 'categories', other);
+    await rulesEnv().withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(otherRef(ctx.firestore()), { name: 'Other', iconName: 'x', colorInt: 1, transactionType: 'expense', sortOrder: 9, updatedAt: 1 });
+    });
+    await recurringRepository.save(TEST_UID, { ...template(A), categoryId: other } as never, null, NOW);
+    await recurringRepository.save(TEST_UID, template(B) as never, null, NOW);
+    await rulesEnv().withSecurityRulesDisabled(async (ctx) => {
+      if (change) await updateDoc(otherRef(ctx.firestore()), change);
+      else await deleteDoc(otherRef(ctx.firestore()));
+    });
+
+    expect(await recurringRepository.reconcile(TEST_UID, NOW)).toBe(3); // B: Jan 31, Feb 29, Mar 31
+    expect(recurringRepository.getRecurringIssues(TEST_UID)).toEqual([
+      expect.objectContaining({ code: 'RECURRING_CATEGORY_UNAVAILABLE', templateId: A, scheduledDate: FIRST }),
+    ]);
+    expect(recurringRepository.catchUpIncomplete(TEST_UID)).toBe(false);
+    expect(await cursorOf(A)).toEqual({ nextIndex: 0, nextDate: FIRST });
+    expect((await getDocs(expCol())).docs.map((row) => row.data().categoryId)).toEqual([categoryId, categoryId, categoryId]);
+
+    // Once the category is usable again, nothing is missing and the warning goes away.
+    await rulesEnv().withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(otherRef(ctx.firestore()), { name: 'Other', iconName: 'x', colorInt: 1, transactionType: 'expense', sortOrder: 9, updatedAt: 1 });
+    });
+    expect(await recurringRepository.reconcile(TEST_UID, NOW)).toBe(3);
+    expect(recurringRepository.getRecurringIssues(TEST_UID)).toEqual([]);
   });
 
   it('repeated reconciliation is idempotent', async () => {

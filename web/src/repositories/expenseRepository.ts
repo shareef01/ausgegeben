@@ -344,7 +344,7 @@ function isOfflineOrNetworkError(error: unknown): boolean {
     msg.includes('client is offline') ||
     msg.includes('network') ||
     msg.includes('backend is unavailable') ||
-    (typeof navigator !== 'undefined' && !navigator.onLine)
+    isKnownOffline()
   );
 }
 
@@ -447,6 +447,8 @@ export function pickDedupeMaster(group: Category[]): Category {
     return a.id.localeCompare(b.id);
   })[0]!;
 }
+
+export type ExpenseServerState = 'stored' | 'absent' | 'pending';
 
 export const expenseRepository = {
 
@@ -827,10 +829,20 @@ export const expenseRepository = {
    * competing implementations of the same lookup — see DATA-1 and the
    * server-success/client-timeout fix.
    */
+  /**
+   * What the *server* holds for this operation. The SDK lays this device's unsent writes
+   * over a server read, so a row that is only queued here also "exists". That is no answer
+   * yet: the server may still accept or refuse it.
+   */
+  async expenseServerState(userId: string, operationId: string): Promise<ExpenseServerState> {
+    const snap = await getDocFromServer(expDoc(userId, await expenseDocumentId(operationId)));
+    if (snap.metadata.hasPendingWrites) return 'pending';
+    return snap.exists() ? 'stored' : 'absent';
+  },
+  /** The operation's document id if the server is known to hold it. */
   async expenseExistsForOperation(userId: string, operationId: string): Promise<string | null> {
-    const id = await expenseDocumentId(operationId);
-    const snap = await getDocFromServer(expDoc(userId, id));
-    return snap.exists() ? id : null;
+    const state = await expenseRepository.expenseServerState(userId, operationId);
+    return state === 'stored' ? expenseDocumentId(operationId) : null;
   },
 
   async getExpenseById(id: string): Promise<Expense | undefined> {
@@ -927,7 +939,15 @@ export const expenseRepository = {
   // A keyed create derives remote identity from the key. The check-and-set on the
   // deterministic id allows offline queuing while ensuring retries or duplicate
   // submissions never overwrite a later edit of the row.
-  async insertExpense(expense: Omit<Expense, 'id'>, idempotencyKey?: string, expectedUid?: string): Promise<string> {
+  //
+  // `onQueued` receives the server's pending answer when this returns before it: the
+  // transaction is then on this device only, and may still be refused.
+  async insertExpense(
+    expense: Omit<Expense, 'id'>,
+    idempotencyKey?: string,
+    expectedUid?: string,
+    onQueued?: (ack: Promise<void>) => void,
+  ): Promise<string> {
     const userId = uid(); if (!userId) throw new Error('Not signed in');
     if (expectedUid != null && userId !== expectedUid) throw new Error('AUTH_ACCOUNT_CHANGED');
     requireVerifiedEmail();
@@ -990,7 +1010,8 @@ export const expenseRepository = {
           // Known offline: the server acknowledgement cannot arrive, so report the
           // entry as queued at once rather than after the grace period.
           if (uid() !== userId) throw new Error('AUTH_ACCOUNT_CHANGED');
-          await settleOrQueue(ref.path, setDoc(ref, payload), 0);
+          const ack = setDoc(ref, payload);
+          if (await settleOrQueue(ref.path, ack, 0) === 'queued') onQueued?.(ack);
           emitDataChanged();
           return id;
         }

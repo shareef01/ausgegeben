@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.aus.ausgegeben.R
 import com.aus.ausgegeben.data.CategoryActions
 import com.aus.ausgegeben.data.ExpenseActions
+import com.aus.ausgegeben.data.PendingExpenseOperation
 import com.aus.ausgegeben.data.TransactionPreferences
 import com.aus.ausgegeben.data.entity.Category
 import com.aus.ausgegeben.data.entity.Expense
@@ -60,6 +61,7 @@ class AddExpenseViewModel @Inject constructor(
         private const val KEY_VERSION = "draft.version"
         private const val KEY_OWNER = "draft.ownerUid"
         private const val KEY_SUBMISSION = "draft.submissionId"
+        private const val KEY_RETRY = "draft.retryOperationId"
         private const val KEY_AMOUNT = "draft.amount"
         private const val KEY_NOTE = "draft.note"
         private const val KEY_CATEGORY_ID = "draft.categoryId"
@@ -115,6 +117,12 @@ class AddExpenseViewModel @Inject constructor(
     private var activeSave: Any? = null
     private data class DraftSubmission(val id: String, val form: TransactionDraftSnapshot)
     private var submission: DraftSubmission? = null
+    /**
+     * Set while the form retries a transaction the server refused. Saving keeps this
+     * identity even after a correction, so it can never be recorded twice, and the journal
+     * entry stays listed until the attempt has an outcome.
+     */
+    private var retryOperationId: String? = null
     /** Resolves a restored category id once the category list arrives; cancelled on reset. */
     private var categoryResolveJob: Job? = null
     /** Preserves a restored category id while waiting for categories flow to emit (prevents persistDraft wipe). */
@@ -234,6 +242,7 @@ class AddExpenseViewModel @Inject constructor(
         // half-populated edit (new id, old amount) if it runs between these assignments.
         _isDraftLoading.value = true
         invalidateDraftSubmission()
+        retryOperationId = null
         pendingRestoredCategoryId = null
         categoryResolveJob?.cancel()
         categoryResolveJob = null
@@ -259,6 +268,24 @@ class AddExpenseViewModel @Inject constructor(
             baseline = currentSnapshot(_loadedTransactionType.value)
             _isDraftLoading.value = false
         }
+    }
+
+    /** Open a transaction the server refused, to be corrected and saved again (SYNC-001). */
+    fun loadRefused(operation: PendingExpenseOperation, categories: List<Category>, ownerUid: String?) {
+        val content = operation.content ?: return
+        resetForm()
+        val type = TransactionType.fromKey(content.transactionType)
+        retryOperationId = operation.operationId
+        _editingOwnerUid.value = ownerUid
+        _note.value = content.note
+        _dateMillis.value = content.dateMillis
+        // Stays empty when the category is gone: the user has to choose, never the app.
+        _selectedCategory.value = categories.find { it.id == content.categoryId }
+        _loadedTransactionType.value = type
+        _draftType.value = type
+        _amount.value = CurrencyUtils.formatAmountForInput(content.amount)
+        baseline = currentSnapshot(type)
+        persistDraft()
     }
 
     fun saveExpense(
@@ -330,22 +357,35 @@ class AddExpenseViewModel @Inject constructor(
                     } else {
                         // Only the unchanged, restored draft may retry this operation. A new
                         // draft still receives a fresh ID even when all of its values are identical.
-                        val operationId = submission?.takeIf { it.form == form }?.id
-                            ?: preferenceManager.beginExpenseSubmission(owner)
-                        if (!stillCurrent()) return@launch
+                        val retryId = retryOperationId
+                        val operationId = retryId ?: preferenceManager.beginExpenseSubmission(
+                            owner, expense, submission?.takeIf { it.form == form }?.id,
+                        )
+                        if (!stillCurrent()) {
+                            // Abandoned before anything was written: it must not come back as unsaved.
+                            if (retryId == null) preferenceManager.dropExpenseContent(operationId)
+                            return@launch
+                        }
                         submission = DraftSubmission(operationId, form)
                         persistDraft()
-                        val result = expenseActions.insertExpenseForAccount(expense, operationId, owner)
+                        var queued = false
+                        val result = expenseActions.insertExpenseForAccount(expense, operationId, owner) {
+                            queued = true
+                            // Waiting again, so no longer refused; keep the corrected values.
+                            if (retryId != null) preferenceManager.beginExpenseSubmission(owner, expense, retryId)
+                        }
                         excludeIdForBudget = result.getOrNull().orEmpty()
                         saveError = result.exceptionOrNull()
-                        if (saveError == null) {
-                            runSuspendCatching {
-                                preferenceManager.completeExpenseSubmission(operationId)
-                            }.onFailure { e ->
-                                // The financial write is already acknowledged. Leaving the
-                                // journal makes a retry dedupe; it must not become a false save error.
-                                Log.w(TAG, "could not clear expense submission journal", e)
+                        runSuspendCatching {
+                            when {
+                                saveError != null -> if (retryId == null) preferenceManager.dropExpenseContent(operationId)
+                                // Queued on this device only: the entry stays until the server answers.
+                                !queued -> preferenceManager.completeExpenseSubmission(operationId)
                             }
+                        }.onFailure { e ->
+                            // The financial write is already done. Leaving the journal makes
+                            // a retry dedupe; it must not become a false save error.
+                            Log.w(TAG, "could not update expense submission journal", e)
                         }
                     }
 
@@ -422,6 +462,7 @@ class AddExpenseViewModel @Inject constructor(
 
     fun resetForm() {
         invalidateDraftSubmission()
+        retryOperationId = null
         pendingRestoredCategoryId = null
         categoryResolveJob?.cancel()
         categoryResolveJob = null
@@ -523,6 +564,8 @@ class AddExpenseViewModel @Inject constructor(
         }
 
         pendingRestoredCategoryId = restoredCategoryId
+        retryOperationId = savedStateHandle.get<String>(KEY_RETRY)
+            ?.takeIf { it.isNotBlank() && it.length <= 64 && draftOwnerUid != null && !isEditing }
         submission = savedStateHandle.get<String>(KEY_SUBMISSION)
             ?.takeIf { it.isNotBlank() && it.length <= 64 && draftOwnerUid != null && !isEditing }
             ?.let { DraftSubmission(it, currentSnapshot(_draftType.value)) }
@@ -535,7 +578,7 @@ class AddExpenseViewModel @Inject constructor(
         val current = currentSnapshot(_draftType.value)
         if (submission?.form != current) submission = null
         val base = baseline
-        if (_editingExpenseId.value == null && base != null &&
+        if (_editingExpenseId.value == null && retryOperationId == null && base != null &&
             !isTransactionDraftDirty(base, current)
         ) {
             clearSavedDraft()
@@ -545,6 +588,7 @@ class AddExpenseViewModel @Inject constructor(
         savedStateHandle[KEY_VERSION] = DRAFT_VERSION
         putString(KEY_OWNER, draftOwnerUid)
         putString(KEY_SUBMISSION, submission?.id)
+        putString(KEY_RETRY, retryOperationId)
         savedStateHandle[KEY_AMOUNT] = _amount.value.takeIf { it.length <= 40 } ?: "0"
         savedStateHandle[KEY_NOTE] = _note.value.take(2000)
         putString(KEY_CATEGORY_ID, _selectedCategory.value?.id ?: pendingRestoredCategoryId)

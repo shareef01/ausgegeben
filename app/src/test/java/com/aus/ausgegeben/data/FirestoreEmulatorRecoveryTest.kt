@@ -655,6 +655,119 @@ class FirestoreEmulatorRecoveryTest {
         }
     }
 
+    // ---- SYNC-001 ----------------------------------------------------------------
+
+    /** Reconnect, and wait for the server's answer to everything that was queued. */
+    private suspend fun drainQueue(proxy: CuttableProxy) {
+        proxy.restore()
+        db.disableNetwork().await()
+        db.enableNetwork().await()
+        db.waitForPendingWrites().await()
+    }
+
+    /**
+     * Saves offline through the ViewModel's own steps, has another device delete the
+     * category, and reconnects. The rules then refuse the queued create.
+     */
+    private suspend fun offlineSaveThenCategoryDeletedElsewhere(proxy: CuttableProxy): String {
+        val row = expense("SYNC-001 offline")
+        val operationId = preferenceManager.beginExpenseSubmission(uid, row)
+        proxy.cut()
+        var queued = false
+        val saved = repository.insertExpenseForAccount(row, operationId, uid) { queued = true }
+        assertTrue("offline save failed: ${saved.exceptionOrNull()}", saved.isSuccess)
+        assertTrue("the caller must learn that the server has not answered", queued)
+        httpOkOrThrow(
+            "DELETE",
+            "http://$FIRESTORE_HOST/v1/projects/$projectId/databases/(default)/documents/users/$uid/categories/$categoryId",
+            headers = mapOf("Authorization" to "Bearer owner"),
+        )
+        return operationId
+    }
+
+    private suspend fun connectThrough(proxy: CuttableProxy) {
+        db.terminate().await()
+        db = FirebaseFirestore.getInstance(firebaseApp)
+        configureFirestore(db, proxy.port)
+        buildProductionGraph()
+    }
+
+    @Test
+    fun sync001_queuedCreateRefusedWhileRunning_isKeptAndRetriesOnce() = runRecoveryTest {
+        CuttableProxy(FIRESTORE_HOST.substringBefore(':'), FIRESTORE_PORT).use { proxy ->
+            connectThrough(proxy)
+            val operationId = offlineSaveThenCategoryDeletedElsewhere(proxy)
+            assertTrue(preferenceManager.refusedExpenses(uid).first().isEmpty())
+            drainQueue(proxy)
+
+            val refused = withTimeout(15000) { preferenceManager.refusedExpenses(uid).first { it.isNotEmpty() } }.single()
+            assertEquals(operationId, refused.operationId)
+            assertEquals(42.5, refused.content!!.amount, 0.0)
+            assertEquals("SYNC-001 offline", refused.content.note)
+
+            categoryId = firstSeededCategoryId()
+            val corrected = refused.content.copy(categoryId = categoryId, note = "INT-SYNC-001 retried")
+            repository.insertExpenseForAccount(corrected, operationId, uid).getOrThrow()
+            repository.insertExpenseForAccount(corrected, operationId, uid).getOrThrow()
+            preferenceManager.completeExpenseSubmission(operationId)
+            assertEquals(setOf(expenseDocumentId(operationId)), remoteExpenses().keys)
+            repository.findRefusedExpenses()
+            assertTrue(preferenceManager.refusedExpenses(uid).first().isEmpty())
+        }
+    }
+
+    /**
+     * The case that lost transactions: nothing is left of the process that saved, so its
+     * listener never hears the refusal. New wrappers find it from the journal alone.
+     */
+    @Test
+    fun sync001_queuedCreateRefusedAfterRestart_isFoundByTheStartupCheck() = runRecoveryTest {
+        CuttableProxy(FIRESTORE_HOST.substringBefore(':'), FIRESTORE_PORT).use { proxy ->
+            connectThrough(proxy)
+            val row = expense("SYNC-001 restart")
+            // Written past the repository, so that no completion listener exists for it.
+            val operationId = preferenceManager.beginExpenseSubmission(uid, row)
+            proxy.cut()
+            expenseRef(expenseDocumentId(operationId)).set(mapOf("note" to "refused by the rules"))
+            buildProductionGraph()
+            drainQueue(proxy)
+
+            repository.findRefusedExpenses()
+
+            val refused = preferenceManager.refusedExpenses(uid).first().single()
+            assertEquals(operationId, refused.operationId)
+            assertEquals("SYNC-001 restart", refused.content!!.note)
+            assertTrue(remoteExpenses().isEmpty())
+        }
+    }
+
+    /** A server read shows this device's own unsent row; that must not count as landed. */
+    @Test
+    fun sync001_startupReconciliationKeepsARowThatIsStillQueued() = runRecoveryTest {
+        val operationId = preferenceManager.beginExpenseSubmission(uid, expense("INT-SYNC-001 queued"))
+        val ref = expenseRef(expenseDocumentId(operationId))
+        // Queue many slow-to-send writes in front of it, so that it is still unsent when read.
+        repeat(400) { ref.set(mapOf("note" to "refused $it")) }
+        val overlaid = ref.get(Source.SERVER).await()
+        org.junit.Assume.assumeTrue(overlaid.exists() && overlaid.metadata.hasPendingWrites())
+        repository.ensureSeeded()
+        assertEquals(listOf(operationId), pendingJournalIds())
+        db.waitForPendingWrites().await()
+    }
+
+    @Test
+    fun sync001_queuedCreateThatLands_clearsItsEntry_andADuplicateIsJournaledToo() = runRecoveryTest {
+        CuttableProxy(FIRESTORE_HOST.substringBefore(':'), FIRESTORE_PORT).use { proxy ->
+            connectThrough(proxy)
+            proxy.cut()
+            repository.duplicateRecordExpense(expense("INT-SYNC-001 copy"), uid).getOrThrow()
+            assertEquals("a queued copy keeps its entry", 1, pendingJournalIds().size)
+            drainQueue(proxy)
+            withTimeout(15000) { while (pendingJournalIds().isNotEmpty()) kotlinx.coroutines.delay(50) }
+            assertTrue(preferenceManager.refusedExpenses(uid).first().isEmpty())
+        }
+    }
+
     // ---- INT-4 -------------------------------------------------------------------
 
     /**
@@ -1778,6 +1891,148 @@ class FirestoreEmulatorRecoveryTest {
         recurringRepo.save(uid, recurringTemplate(id), recTemplateUpdatedAt(id), 1_704_067_200_000L)
 
     private lateinit var recurringRepo: RecurringRepository
+
+    private suspend fun recDates(collection: String, field: String): List<String> =
+        recUser.collection(collection).get(Source.SERVER).await().documents
+            .filter { it.getBoolean("deleted") != true }
+            .map {
+                if (field == "scheduledDate") it.getString(field)!!
+                else java.time.Instant.ofEpochMilli(it.getLong(field)!!).atZone(java.time.ZoneId.of("Europe/Berlin")).toLocalDate().toString()
+            }
+            .sorted()
+
+    /**
+     * FIN-002: a merge also replaced the account's currency and monthly budget, although no
+     * amount is ever converted. Same cases as web/emulator/mergeSettings.test.ts.
+     */
+    @Test
+    fun fin002_mergeKeepsCurrencyAndBudgetOfAnAccountInUse() = runRecoveryTest {
+        val settings = recUser.collection("settings").document("preferences")
+        val stored: suspend () -> Pair<String?, Double?> = {
+            settings.get(Source.SERVER).await().let { it.getString("currency") to it.getDouble("monthlyBudget") }
+        }
+        val setMine: suspend () -> Unit = {
+            val revision = maxOf(System.currentTimeMillis(), (settings.get(Source.SERVER).await().getLong("updatedAt") ?: 0L) + 1)
+            settings.set(mapOf(
+                "currency" to "USD", "monthlyBudget" to 500.0, "locale" to "en", "themeMode" to "system",
+                "onboardingComplete" to true, "dailyReminder" to false, "reminderHour" to 19, "reminderMinute" to 0,
+                "analyticsPeriod" to "this_month", "updatedAt" to revision,
+            )).await()
+        }
+        val file = backupOf(backupExpense("fin002-file", "From file")).let {
+            it.copy(schemaVersion = 2, preferences = it.preferences.copy(currency = "EUR", monthlyBudget = 750.0))
+        }
+
+        // No transactions yet: the file's settings, also when the first attempt was cut off
+        // after it had added rows.
+        setMine()
+        assertFalse(repository.readMergeSettings(file, uid).getOrThrow().inUse)
+        val withBudget = file.copy(categoryBudgets = listOf(com.aus.ausgegeben.data.entity.CategoryBudget(categoryId, 100.0, 80, 1L)))
+        val interrupted = repository.restoreBackup(withBudget, uid, afterMergePostExpenseStep = { error("INTERRUPTED") })
+        assertEquals("INTERRUPTED", interrupted.exceptionOrNull()?.message)
+        assertTrue(expenseRef("fin002-file").get(Source.SERVER).await().exists())
+        assertFalse(repository.readMergeSettings(withBudget, uid).getOrThrow().inUse)
+        repository.restoreBackup(withBudget, uid).getOrThrow()
+        assertEquals("EUR" to 750.0, stored())
+
+        // Transactions exist now: the account's own settings stay.
+        setMine()
+        assertEquals(MergeSettings(true, "USD", 500.0), repository.readMergeSettings(file, uid).getOrThrow())
+        repository.restoreBackup(file, uid).getOrThrow()
+        assertEquals("USD" to 500.0, stored())
+
+        // Unless the user chose the file's.
+        repository.restoreBackup(file, uid, useFileSettings = true).getOrThrow()
+        assertEquals("EUR" to 750.0, stored())
+    }
+
+    /**
+     * SYNC-002: a template whose category can't be used was skipped without telling anyone.
+     * It is now reported, and the other templates are still charged.
+     */
+    @Test
+    fun sync002_anUnusableCategoryIsReportedAndOtherTemplatesAreCharged() = runRecoveryTest {
+        recurringRepo = RecurringRepository(firestoreClient, authRepository)
+        val stuck = "11111111-1111-4111-8111-111111111111"
+        val healthy = "22222222-2222-4222-8222-222222222222"
+        val march = 1_709_294_400_000L // 2024-03-01: January and February are due
+        val other = recUser.collection("categories").document("sync002-category")
+        val category = mapOf(
+            "name" to "Other", "iconName" to "shopping_bag", "colorInt" to -1,
+            "transactionType" to "expense", "sortOrder" to 9, "updatedAt" to 1_700_000_000_000L,
+        )
+        other.set(category).await()
+        recurringRepo.save(uid, recurringTemplate(stuck).copy(categoryId = other.id), null, 1_704_067_200_000L)
+        recurringRepo.save(uid, recurringTemplate(healthy), null, 1_704_067_200_000L)
+        // The rules never let a client remove a category in use, so this goes around them.
+        httpOkOrThrow(
+            "DELETE", expenseUrl("unused").replace("/expenses/unused", "/categories/${other.id}"),
+            headers = mapOf("Authorization" to "Bearer owner"),
+        )
+
+        assertEquals("the healthy template is charged", 2, recurringRepo.reconcile(uid, march))
+        assertEquals(listOf("2024-01-31", "2024-02-29"), recDates("expenses", "dateMillis"))
+        val issue = recurringRepo.getRecurringIssues(uid).single()
+        assertEquals("RECURRING_CATEGORY_UNAVAILABLE", issue.code)
+        assertEquals(stuck, issue.templateId)
+        assertEquals("2024-01-31", issue.scheduledDate)
+        assertFalse(recurringRepo.catchUpIncomplete(uid))
+    }
+
+    /**
+     * FIN-001: Replace moves a template back to the backup's date and deletes the charges
+     * made since. Their receipts have to go too, or catch-up steps over those dates and the
+     * charges are missing for good. Rolling back has to restore the receipts, or it would
+     * charge twice.
+     */
+    @Test
+    fun fin001_replaceWithAnOlderBackupRecordsLaterRecurringChargesAgain() = runRecoveryTest {
+        recurringRepo = RecurringRepository(firestoreClient, authRepository)
+        val id = "11111111-1111-4111-8111-111111111111"
+        val february = 1_709_294_400_000L // 2024-03-01: January and February are due
+        val april = 1_714_564_800_000L // 2024-05-01: March and April as well
+        val all = listOf("2024-01-31", "2024-02-29", "2024-03-31", "2024-04-30")
+        val charges: suspend () -> List<String> = { recDates("expenses", "dateMillis") }
+        val receipts: suspend () -> List<String> = { recDates("recurringOccurrences", "scheduledDate") }
+
+        recurringRepo.save(uid, recurringTemplate(id), null, 1_704_067_200_000L)
+        recurringRepo.reconcile(uid, february)
+        assertEquals(all.take(2), charges())
+        val rows = recUser.collection("expenses").get(Source.SERVER).await().documents.map {
+            BackupFormat.ParsedExpense(
+                id = it.id, amount = it.getDouble("amount")!!, dateMillis = it.getLong("dateMillis")!!,
+                categoryId = it.getString("categoryId")!!, note = it.getString("note")!!,
+                transactionType = "expense", updatedAt = it.getLong("updatedAt"),
+            )
+        }
+        val backup = backupOf(*rows.toTypedArray()).copy(
+            schemaVersion = 3,
+            recurring = com.aus.ausgegeben.util.RecurringBackupSection(
+                recurringRepo.getAll(uid, true), recurringRepo.getReceipts(uid, true),
+            ),
+        )
+        recurringRepo.reconcile(uid, april)
+        assertEquals(all, charges())
+
+        // Interrupted after the receipts are gone, then rolled back.
+        val interrupted = repository.executeReplace(
+            backup, uid, com.aus.ausgegeben.util.ReplacePlanner.ReplaceFaultHooks(failBeforePreferences = true),
+        )
+        assertEquals("FAULT_INJECTED_BEFORE_PREFERENCES", interrupted.exceptionOrNull()?.message)
+        assertEquals(all.take(2), receipts())
+        repository.rollbackReplace(repository.getRestoreOperation(uid)!!, uid).getOrThrow()
+        assertEquals(all, receipts())
+        assertEquals("a rollback charges nothing twice", 0, recurringRepo.reconcile(uid, april))
+        assertEquals(all, charges())
+
+        repository.executeReplace(backup, uid).getOrThrow()
+        assertEquals(all.take(2), charges())
+        assertEquals(all.take(2), receipts())
+        assertEquals(2, recurringRepo.reconcile(uid, april))
+        assertEquals("the later charges are recorded again", all, charges())
+        assertTrue(recurringRepo.getRecurringIssues(uid).isEmpty())
+        assertEquals(0, recurringRepo.reconcile(uid, april))
+    }
 
     /**
      * rel11 - recurring receipt identity and per-template quarantine against the real

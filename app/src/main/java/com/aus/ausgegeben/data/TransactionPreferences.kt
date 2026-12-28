@@ -1,5 +1,6 @@
 package com.aus.ausgegeben.data
 
+import com.aus.ausgegeben.data.entity.Expense
 import kotlinx.coroutines.flow.Flow
 import java.util.UUID
 
@@ -21,10 +22,20 @@ interface TransactionPreferences {
      * appending it to the multi-entry journal of unresolved attempts (DATA-2). Never
      * derived from the expense's field values, so two distinct Save taps always get two
      * distinct ids even given byte-identical fields — see DATA-1 — and beginning a new
-     * submission never overwrites an earlier one that has not resolved yet. Default
-     * keeps narrow test fakes source-compatible.
+     * submission never overwrites an earlier one that has not resolved yet.
+     *
+     * [content] is kept with the entry until the server has the transaction. Passing the
+     * [operationId] of an attempt that is being repeated replaces its entry. Default keeps
+     * narrow test fakes source-compatible.
      */
-    suspend fun beginExpenseSubmission(ownerUid: String? = null): String = UUID.randomUUID().toString()
+    suspend fun beginExpenseSubmission(
+        ownerUid: String? = null,
+        content: Expense? = null,
+        operationId: String? = null,
+    ): String = operationId ?: UUID.randomUUID().toString()
+
+    /** The save failed and the user was told: keep the bookkeeping, forget the content. */
+    suspend fun dropExpenseContent(operationId: String) = Unit
 
     /** Forget a submission's bookkeeping once its outcome is known. */
     suspend fun completeExpenseSubmission(operationId: String) = Unit

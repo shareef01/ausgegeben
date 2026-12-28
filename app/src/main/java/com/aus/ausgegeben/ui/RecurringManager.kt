@@ -375,7 +375,7 @@ fun RecurringManagerSheet(
                                 // is stale; the next pass drops it.
                                 issues.firstOrNull { it.templateId == row.id && (it.code == "INVALID_RECURRING_TEMPLATE" || it.scheduledDate == row.nextDate) }?.let { issue ->
                                     RecurringRowIssue(
-                                        damaged = issue.code == "INVALID_RECURRING_TEMPLATE",
+                                        code = issue.code,
                                         date = issue.scheduledDate,
                                         canSkip = canWrite && !busy,
                                         onSkip = { skipping = row to issue.scheduledDate },
@@ -594,7 +594,7 @@ fun RecurringManagerSheet(
 
 /** What is wrong with one quarantined item, and the skip for a stuck date. */
 @Composable
-private fun RecurringRowIssue(damaged: Boolean, date: String, canSkip: Boolean, onSkip: () -> Unit) {
+private fun RecurringRowIssue(code: String, date: String, canSkip: Boolean, onSkip: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -604,11 +604,15 @@ private fun RecurringRowIssue(damaged: Boolean, date: String, canSkip: Boolean, 
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
-            text = if (damaged) stringResource(R.string.recurring_issue_damaged) else stringResource(R.string.recurring_issue_stuck, date),
+            text = when (code) {
+                "INVALID_RECURRING_TEMPLATE" -> stringResource(R.string.recurring_issue_damaged)
+                "RECURRING_CATEGORY_UNAVAILABLE" -> stringResource(R.string.recurring_issue_category, date)
+                else -> stringResource(R.string.recurring_issue_stuck, date)
+            },
             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
             color = financeExpenseTextColor(),
         )
-        if (!damaged) {
+        if (code != "INVALID_RECURRING_TEMPLATE" && code != "RECURRING_CATEGORY_UNAVAILABLE") {
             OutlinedButton(onClick = onSkip, enabled = canSkip, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text(stringResource(R.string.recurring_skip_date), color = financeExpenseTextColor())
             }

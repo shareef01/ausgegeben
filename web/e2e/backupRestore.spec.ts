@@ -13,6 +13,65 @@ async function downloadBackup(page: Page): Promise<AusgegebenBackup> {
   return JSON.parse(await readFile((await download.path())!, 'utf8')) as AusgegebenBackup;
 }
 
+/** Writes past the rules, for state another device or an older version left behind. */
+async function seed(owner: string, path: string, fields: Record<string, unknown>) {
+  const response = await fetch(
+    `${FIRESTORE_EMULATOR}/v1/projects/${PROJECT_ID}/databases/(default)/documents/users/${owner}/${path}`,
+    { method: 'PATCH', headers: { authorization: 'Bearer owner', 'content-type': 'application/json' }, body: JSON.stringify({ fields }) },
+  );
+  expect(response.ok).toBe(true);
+}
+
+// FIN-002: the file's currency and budget used to replace the account's without a word.
+test('adding data in another currency asks, and keeps the account settings by default', async ({ page }) => {
+  await resetAuthEmulator();
+  await resetFirestoreEmulator();
+  const email = 'merge-currency@example.test';
+  const password = 'Synthetic-profile-42';
+  const owner = await createVerifiedUser(email, password);
+  await seed(owner, 'categories/food', {
+    name: { stringValue: 'Food' }, iconName: { stringValue: 'shopping_bag' }, colorInt: { integerValue: '-1' },
+    sortOrder: { integerValue: '0' }, transactionType: { stringValue: 'expense' }, updatedAt: { integerValue: '1700000000000' },
+  });
+  await seed(owner, 'expenses/mine', {
+    amount: { doubleValue: 100 }, dateMillis: { integerValue: '1700000000000' }, categoryId: { stringValue: 'food' },
+    note: { stringValue: 'mine' }, transactionType: { stringValue: 'expense' }, updatedAt: { integerValue: '1700000000000' },
+  });
+  await signIn(page, email, password);
+  await page.getByRole('button', { name: en.navSettings }).click();
+  const mine = await downloadBackup(page);
+  expect(mine.preferences.currency).toBe('EUR');
+
+  const dialog = page.getByRole('alertdialog');
+  const choose = (preferences: Partial<AusgegebenBackup['preferences']>) =>
+    page.locator('input[accept=".json,application/json"]').nth(0).setInputFiles({
+      name: 'merge.json', mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({ ...mine, preferences: { ...mine.preferences, ...preferences } })),
+    });
+  const confirm = async () => {
+    await dialog.getByRole('button', { name: en.settingsRestoreBackup, exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    return (await downloadBackup(page)).preferences;
+  };
+
+  await choose({ currency: 'USD', monthlyBudget: 750 });
+  await expect(dialog).toContainText('This backup is in USD, but your account is in EUR.');
+  await expect(dialog.getByRole('radio', { name: 'Keep EUR' })).toBeChecked();
+  await expect(dialog).toContainText('Your monthly budget stays: not set.');
+  expect(await confirm()).toMatchObject({ currency: 'EUR', monthlyBudget: null });
+
+  await choose({ currency: 'USD', monthlyBudget: 750 });
+  await dialog.getByRole('radio', { name: 'Switch to USD' }).click();
+  await expect(dialog).toContainText('All your existing amounts will be shown in USD. Your monthly budget changes to: $750.00.');
+  expect(await confirm()).toMatchObject({ currency: 'USD', monthlyBudget: 750 });
+
+  // The same currency needs no question, only the statement that nothing changes.
+  await choose({ currency: 'USD', monthlyBudget: null });
+  await expect(dialog).toContainText('Your currency (USD) and monthly budget ($750.00) stay as they are.');
+  await expect(dialog.getByRole('radio')).toHaveCount(0);
+  expect(await confirm()).toMatchObject({ currency: 'USD', monthlyBudget: 750 });
+});
+
 test('exports a versioned backup and round-trips it through Merge and Replace', async ({ page, request }) => {
   test.setTimeout(60_000);
   await resetAuthEmulator();

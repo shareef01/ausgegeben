@@ -24,6 +24,7 @@ const CategoriesView = lazy(guardChunkImport(() => loadCategories().then((m) => 
 const SHELL_CHUNKS = [loadInsights, loadSettings, loadAddTransaction, loadCategories, loadRecurring];
 import { ToastHost } from '@/components/ToastHost';
 import { RecurringIssuesWarning } from '@/components/RecurringIssuesWarning';
+import { UnsavedExpensesWarning } from '@/components/UnsavedExpensesWarning';
 import { PwaUpdateBanner } from '@/components/PwaUpdateBanner';
 import { IconAdd, IconInsights, IconRecord, IconSettings } from '@/components/Icons';
 import { AppBrandIcon } from '@/components/AppBrandIcon';
@@ -43,9 +44,10 @@ import {
 import { preferencesSync } from '@/services/preferencesSync';
 import { useQueuedWritesStore } from '@/services/queuedWrites';
 import { isFirestoreCachePersistent } from '@/services/firebase';
+import type { UnsavedExpense } from '@/services/unsavedExpenses';
 import type { TransactionType } from '@/models/types';
 
-type TxnOverlay = null | { type: 'add' } | { type: 'edit'; expenseId: string };
+type TxnOverlay = null | { type: 'add' } | { type: 'edit'; expenseId: string } | { type: 'retry'; unsaved: UnsavedExpense };
 
 export function MainShell({ storageNotices }: { storageNotices?: ReactNode }) {
   useRecurringSync();
@@ -378,6 +380,7 @@ export function MainShell({ storageNotices }: { storageNotices?: ReactNode }) {
           </div>
         ) : null}
 
+        <UnsavedExpensesWarning onRetry={(unsaved) => setTxnOverlay({ type: 'retry', unsaved })} />
         <RecurringIssuesWarning />
         <PwaUpdateBanner />
 
@@ -458,6 +461,7 @@ export function MainShell({ storageNotices }: { storageNotices?: ReactNode }) {
         >
           <AddTransactionView
             expenseId={txnOverlay.type === 'edit' ? txnOverlay.expenseId : undefined}
+            unsaved={txnOverlay.type === 'retry' ? txnOverlay.unsaved : undefined}
             suspended={categoriesOpen}
             onClose={() => setTxnOverlay(null)}
             onSaved={() => setTxnOverlay(null)}

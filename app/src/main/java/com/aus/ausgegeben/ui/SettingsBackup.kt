@@ -6,6 +6,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -15,6 +17,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.aus.ausgegeben.R
 import com.aus.ausgegeben.data.AppRepository
+import com.aus.ausgegeben.data.MergeSettings
 import com.aus.ausgegeben.data.PreferenceManager
 import com.aus.ausgegeben.data.auth.AuthUser
 import com.aus.ausgegeben.ui.components.*
@@ -77,6 +80,9 @@ internal class SettingsBackupState {
     var showRestoreConfirm by mutableStateOf(false)
     var pendingRestore by mutableStateOf<Pair<BackupFormat.ParsedBackup, BackupFormat.BackupSummary>?>(null)
     var pendingRestoreUid by mutableStateOf<String?>(null)
+    var pendingRestoreSettings by mutableStateOf<MergeSettings?>(null)
+    /** The user's answer when the file is in another currency than their account. */
+    var restoreUseFileSettings by mutableStateOf(false)
     var isRestoring by mutableStateOf(false)
     var showReplaceConfirm by mutableStateOf(false)
     var pendingReplace by mutableStateOf<Triple<BackupFormat.ParsedBackup, BackupFormat.BackupSummary, ReplacePlanner.ReplacePlan>?>(null)
@@ -155,6 +161,18 @@ internal fun rememberSettingsBackupState(
                 }
                 when (result) {
                     is RestoreUtils.ReadResult.Success -> {
+                        val settings = repository.readMergeSettings(result.backup, uid).getOrElse { error ->
+                            haptics.light()
+                            onShowMessage(
+                                context.getString(
+                                    if (isFirestoreAtCapacity(error)) R.string.settings_firestore_at_capacity
+                                    else R.string.settings_restore_failed,
+                                ),
+                            )
+                            return@launch
+                        }
+                        pendingRestoreSettings = settings
+                        restoreUseFileSettings = false
                         pendingRestore = result.backup to result.summary
                         pendingRestoreUid = uid
                         showRestoreConfirm = true
@@ -338,6 +356,51 @@ internal fun LazyListScope.unfinishedReplacementBannerItem(state: SettingsBackup
     }
 }
 
+/**
+ * What happens to the currency and budget of an account that already has transactions (web
+ * parity). No amount is converted, so with two currencies either side ends up relabelled:
+ * ask (FIN-002).
+ */
+@Composable
+private fun MergeMoneySettings(
+    file: BackupFormat.BackupSummary,
+    mine: MergeSettings,
+    useFile: Boolean,
+    enabled: Boolean,
+    onChange: (Boolean) -> Unit,
+) {
+    @Composable
+    fun budget(amount: Double?, currency: String) =
+        amount?.let { CurrencyUtils.formatAmount(it, currency) } ?: stringResource(R.string.settings_monthly_limit_not_set)
+
+    val style = MaterialTheme.typography.bodyMedium
+    val color = MaterialTheme.colorScheme.onSurface
+    if (file.currency == mine.currency) {
+        Text(
+            stringResource(R.string.settings_restore_keeps_settings, mine.currency, budget(mine.monthlyBudget, mine.currency)),
+            style = style, color = color,
+        )
+        return
+    }
+    Text(stringResource(R.string.settings_restore_currency_differs, file.currency, mine.currency), style = style, color = color)
+    IosSegmentedControl(
+        options = listOf(
+            stringResource(R.string.settings_restore_keep_currency, mine.currency),
+            stringResource(R.string.settings_restore_use_currency, file.currency),
+        ),
+        selectedIndex = if (useFile) 1 else 0,
+        onSelected = { if (enabled) onChange(it == 1) },
+    )
+    Text(
+        if (useFile) {
+            stringResource(R.string.settings_restore_use_currency_effect, file.currency, budget(file.monthlyBudget, file.currency))
+        } else {
+            stringResource(R.string.settings_restore_keep_currency_effect, mine.currency, budget(mine.monthlyBudget, mine.currency))
+        },
+        style = style, color = color,
+    )
+}
+
 /** The restore and Replace confirmation dialogs. */
 @Composable
 internal fun SettingsBackupDialogs(state: SettingsBackupState) {
@@ -359,7 +422,10 @@ internal fun SettingsBackupDialogs(state: SettingsBackupState) {
                     )
                 },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         AppDialogBodyText(stringResource(R.string.settings_restore_backup_explain))
                         Spacer(Modifier.height(4.dp))
                         Text(
@@ -373,7 +439,10 @@ internal fun SettingsBackupDialogs(state: SettingsBackupState) {
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         if (summary.schemaVersion == 1) Text(stringResource(R.string.category_budget_v1))
-                        if (summary.monthlyBudget != null) {
+                        val mine = pendingRestoreSettings
+                        if (mine?.inUse == true) {
+                            MergeMoneySettings(summary, mine, restoreUseFileSettings, enabled = !isRestoring) { restoreUseFileSettings = it }
+                        } else if (summary.monthlyBudget != null) {
                             Text(
                                 stringResource(
                                     R.string.settings_restore_backup_budget,
@@ -401,7 +470,7 @@ internal fun SettingsBackupDialogs(state: SettingsBackupState) {
                             isRestoring = true
                             scope.launch {
                                 try {
-                                    val result = repository.restoreBackup(backup, targetUid)
+                                    val result = repository.restoreBackup(backup, targetUid, useFileSettings = restoreUseFileSettings)
                                     isRestoring = false
                                     showRestoreConfirm = false
                                     pendingRestore = null

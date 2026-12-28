@@ -209,6 +209,51 @@ describe('restore concurrency fencing at the Firestore boundary (AUS-A01, N-02, 
     await assertSucceeds(batch.commit());
   });
 
+  // FIN-001: a Replace goes back to the backup's receipts, so later charges are due again.
+  const deleteReceiptWithJournal = (now: number, journal: Record<string, unknown> = {}) => {
+    const db = owner();
+    const batch = writeBatch(db);
+    batch.delete(doc(db, receiptPath()));
+    batch.update(doc(db, opPath), {
+      updatedAt: now,
+      'progress.leaseHolder': 'holder-A',
+      'progress.fencingToken': 2,
+      'progress.leaseExpiresAt': now + 60_000,
+      ...journal,
+    });
+    return batch.commit();
+  };
+
+  it('allows the live writer of a Replace to delete receipts together with its journal', async () => {
+    await assertSucceeds(setDoc(doc(owner(), receiptPath()), receipt()));
+    const now = await seedActiveOp('APPLYING');
+    await assertFails(deleteDoc(doc(owner(), receiptPath())));
+    await assertSucceeds(deleteReceiptWithJournal(now));
+  });
+
+  it.each([
+    ['before the snapshot is sealed', 'PREPARING', {}],
+    ['before writing starts', 'SNAPSHOT_READY', {}],
+    ['while verifying', 'VERIFYING', {}],
+    ['after a failure', 'FAILED_RECOVERABLE', {}],
+    ['after completion', 'COMPLETED', {}],
+    ['after a rollback', 'ROLLED_BACK', {}],
+    ['with an expired lease', 'APPLYING', { progress: { leaseHolder: 'holder-A', leaseExpiresAt: 1, fencingToken: 2 } }],
+  ])('refuses deleting receipts %s', async (_when, phase, overrides) => {
+    await assertSucceeds(setDoc(doc(owner(), receiptPath()), receipt()));
+    const now = await seedActiveOp(phase, overrides);
+    await assertFails(deleteReceiptWithJournal(now));
+  });
+
+  it('refuses deleting receipts for a writer whose Replace was taken over, or another account', async () => {
+    await assertSucceeds(setDoc(doc(owner(), receiptPath()), receipt()));
+    const now = await seedActiveOp('APPLYING');
+    await assertFails(deleteReceiptWithJournal(now, { 'progress.leaseHolder': 'holder-B' }));
+    await assertFails(deleteReceiptWithJournal(now, { 'progress.fencingToken': 1 }));
+    const mallory = testEnv.authenticatedContext('mallory', { email_verified: true }).firestore();
+    await assertFails(deleteDoc(doc(mallory, receiptPath())));
+  });
+
   it('rejects creating restoreOperation directly in APPLYING or with unbounded progress maps (N-05)', async () => {
     const now = Date.now();
     const db = owner();

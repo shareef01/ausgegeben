@@ -192,8 +192,10 @@ by the rules) and acquires a time-limited lease at `meta/restoreOperation`. Ever
 the journal in the same commit. While the lease is active the rules reject financial writes
 from any client that does not hold it, so a stale writer cannot slip a row into a
 half-restored account. An interrupted restore resumes or rolls back from the snapshot.
-Recurring receipts are only ever added, never deleted, so a restore cannot make history
-generate twice.
+A recurring receipt marks a scheduled charge as already recorded, so history cannot generate
+twice. Merge only adds receipts. Replace and rollback set them to those of the backup or
+snapshot together with the templates' dates, so a charge the Replace removed is recorded again
+when it falls after the backup.
 
 **Verification.** Failure injection at each phase (preparing, applying, rolling back), lease
 expiry, stale writers and concurrent second clients, in both the web emulator suite and the

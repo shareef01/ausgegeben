@@ -184,6 +184,7 @@ export function RecurringPanel({ owner, close }: { owner: string; close: () => v
                 const category = categoryOf(row);
                 const issue = issues.find((i) => i.templateId === row.id);
                 const damaged = issue?.code === 'INVALID_RECURRING_TEMPLATE';
+                const noCategory = issue?.code === 'RECURRING_CATEGORY_UNAVAILABLE';
                 // Already moved on (fixed elsewhere); the next pass drops the stale issue.
                 const showIssue = issue && (damaged || row.nextDate === issue.scheduledDate);
                 const status = !row.enabled
@@ -205,8 +206,8 @@ export function RecurringPanel({ owner, close }: { owner: string; close: () => v
                       </div>
                       {showIssue ? (
                         <div className="recurring-row__issue" data-testid="recurring-row-issue">
-                          <p className="recurring-warning__text">{damaged ? t('recurringIssueDamaged') : t('recurringIssueStuck', { date: formatDueDate(issue.scheduledDate, localeTag(locale)) })}</p>
-                          {!damaged && (
+                          <p className="recurring-warning__text">{damaged ? t('recurringIssueDamaged') : t(noCategory ? 'recurringIssueCategory' : 'recurringIssueStuck', { date: formatDueDate(issue.scheduledDate, localeTag(locale)) })}</p>
+                          {!damaged && !noCategory && (
                             <button type="button" className="btn btn-secondary" disabled={disabled} onClick={() => setSkipping({ row, date: issue.scheduledDate })}>
                               {t('recurringSkipDate')}
                             </button>

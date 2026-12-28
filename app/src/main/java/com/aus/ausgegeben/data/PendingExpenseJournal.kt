@@ -1,5 +1,6 @@
 package com.aus.ausgegeben.data
 
+import com.aus.ausgegeben.data.entity.Expense
 import kotlinx.coroutines.CancellationException
 
 /**
@@ -13,10 +14,16 @@ import kotlinx.coroutines.CancellationException
  * documents would exist remotely while only the second's bookkeeping survived locally.
  * The deterministic Firestore document id only deduplicates retries of the same
  * attempt; it cannot deduplicate attempt A against attempt B.
+ *
+ * [content] is the transaction itself, kept until the *server* has it (SYNC-001). The
+ * server can refuse a queued write after a restart, when nothing is listening any more;
+ * [refused] then marks the only copy left, which stays until the user saves or discards it.
  */
 data class PendingExpenseOperation(
     val operationId: String,
     val createdAt: Long,
+    val content: Expense? = null,
+    val refused: Boolean = false,
 )
 
 /**
@@ -35,11 +42,27 @@ object PendingExpenseJournal {
      */
     const val ENTRY_TTL_MS = 24 * 60 * 60 * 1000L
 
-    /** Append one newly minted operation; all existing entries are preserved untouched. */
+    /** Add one operation, replacing an entry with the same id; all others are untouched. */
     fun append(
         entries: List<PendingExpenseOperation>,
         operation: PendingExpenseOperation,
-    ): List<PendingExpenseOperation> = entries + operation
+    ): List<PendingExpenseOperation> = complete(entries, operation.operationId) + operation
+
+    /** The save failed in front of the user, so its content must not resurface later. */
+    fun dropContent(
+        entries: List<PendingExpenseOperation>,
+        operationId: String,
+    ): List<PendingExpenseOperation> = entries.map {
+        if (it.operationId == operationId) it.copy(content = null, refused = false) else it
+    }
+
+    /** The server refused a queued write. Without content there is nothing left to offer. */
+    fun refuse(
+        entries: List<PendingExpenseOperation>,
+        operationId: String,
+    ): List<PendingExpenseOperation> = entries.mapNotNull {
+        if (it.operationId != operationId) it else it.takeIf { e -> e.content != null }?.copy(refused = true)
+    }
 
     /**
      * Remove exactly one operation by id. A late completion of A (its write landing
@@ -55,9 +78,9 @@ object PendingExpenseJournal {
      *
      * - the operation's document already exists server-side — the write landed; the
      *   entry is bookkeeping only and is removed;
-     * - the entry is older than [ENTRY_TTL_MS] — its write never landed (or its outcome
-     *   stayed ambiguous past any realistic in-flight window) and its field values were
-     *   deliberately never persisted here, so it is abandoned, never resubmitted;
+     * - the entry has no content and is older than [ENTRY_TTL_MS] — its write never landed
+     *   (or its outcome stayed ambiguous past any realistic in-flight window), so it is
+     *   abandoned, never resubmitted;
      * - everything else may still be genuinely in flight and is kept.
      *
      * Server existence is checked independently per operation id. An [exists] failure
@@ -77,6 +100,6 @@ object PendingExpenseJournal {
         } catch (_: Exception) {
             false
         }
-        alreadyWritten || (expireUnconfirmed && nowMs - entry.createdAt > ENTRY_TTL_MS)
+        alreadyWritten || (expireUnconfirmed && entry.content == null && nowMs - entry.createdAt > ENTRY_TTL_MS)
     }
 }

@@ -7,6 +7,7 @@ import { useToastStore } from '@/services/toastStore';
 import { getLocale, useTranslation, type Locale } from '@/i18n';
 import { thisMonthRange, analyticsDateRangeMillis } from '@/utils/periodUtils';
 import { computeDayTotals, rowsCountedToDate, startOfTomorrowMillis, topExpenseCategoryName } from '@/utils/analytics';
+import { writeExpense } from '@/services/expenseSubmission';
 import { duplicateExpensePayload } from '@/utils/duplicateExpense';
 
 import { fromMinorUnits, toMinorUnits } from '@/utils/money';
@@ -505,10 +506,10 @@ export function useRecordViewModel(active = true) {
       // may carry legacy fields that must never be written, and its
       // idempotencyKey belongs to the original insert — see
       // utils/duplicateExpense.ts.
-      await expenseRepository.insertExpense({
-        ...duplicateExpensePayload(expense),
-        dateMillis: Date.now(),
-      }, undefined, userId);
+      await writeExpense({
+        uid: userId,
+        payload: { ...duplicateExpensePayload(expense), dateMillis: Date.now() },
+      });
       if (useAuthStore.getState().user?.uid !== userId) return;
       showToast(t('recordDuplicated'));
     } catch (err) {

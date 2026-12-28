@@ -13,11 +13,15 @@ Insights work inside the clients. Ausgegeben has no advertising or usage analyti
   session storage for reload recovery. It is scoped to the signed-in account and expires on
   next access after 24 hours. Save, discard, sign-out or account deletion clears that
   account's form in affected open tabs. The durable submission journal holds operation IDs,
-  account IDs and timestamps for reconciliation. It has no amounts or notes.
+  account IDs and timestamps for reconciliation. In this mode it has no amounts or notes.
 - With **Trusted Device** on, the browser can keep Firestore documents and pending writes
   in IndexedDB. An account-specific All Time cache also keeps loaded rows and scan checkpoints.
   Both can help offline. A different signed-in account gets its own view and must choose
-  Trusted Device for itself.
+  Trusted Device for itself. The submission journal also keeps the amount, date, category,
+  note and type of a new transaction until the server confirms it. If the server refuses it,
+  the entry stays until you save it again, discard it or delete the account, even if you turn
+  Trusted Device off. Signing out is refused while such a transaction is listed. If the
+  session ends another way, the entry stays in this browser profile for its owner.
 - Turning Trusted Device off starts removal of derived All Time history. A previously
   trusted, open tab may still use the durable Firestore queue until it reconnects, flushes
   writes and finishes open editing or recovery work. It then reloads with the current
@@ -38,8 +42,11 @@ Insights work inside the clients. Ausgegeben has no advertising or usage analyti
 ## Android
 
 Android uses Firebase Auth persistence and a durable Firestore cache for offline work. Local
-storage can retain view and settings state, unfinished forms, identifiers for pending
-submissions, and parts of previously loaded history. Switching accounts scopes the app's
+storage can retain view and settings state, unfinished forms, pending submissions, and parts
+of previously loaded history. A pending submission holds the new transaction's amount, date,
+category, note and type until the server confirms it. If the server refuses it, the entry
+stays until you save it again, discard it or delete the account. It is encrypted like the
+settings below. Switching accounts scopes the app's
 queries and state to the active account. SDK files and unresolved submission metadata can
 remain on the device so the original account can recover them. Some settings use Android
 Keystore through platform APIs when available, with a compatibility fallback. The Firestore

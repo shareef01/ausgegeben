@@ -4431,6 +4431,30 @@
   cursor: pointer;
 }
 
+.unsaved-warning__list {
+  max-height: 220px;
+  margin: 8px 0 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.unsaved-warning__item {
+  padding: 8px 0 0;
+  font-size: 0.8125rem;
+  color: var(--color-expense-text);
+  overflow-wrap: anywhere;
+}
+
+.unsaved-warning__actions {
+  display: flex;
+  gap: 20px;
+}
+
+.unsaved-warning__actions .recurring-warning__review {
+  margin-top: 0;
+}
+
 .recurring-row__issue {
   margin: 8px 0;
   padding: 10px 12px;

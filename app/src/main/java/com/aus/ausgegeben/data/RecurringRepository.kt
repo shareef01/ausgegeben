@@ -31,7 +31,9 @@ data class RecurringIssue(
  * RecurringIssueError). [reconcile] quarantines that template and keeps servicing the rest;
  * the message is the issue code, so callers matching the old require/check messages still
  * work. Codes: RECURRING_RECEIPT_INVALID, RECURRING_IDENTITY_CONFLICT (no receipt, and the
- * occurrence's expense id holds a row with another key), INVALID_RECURRING_TEMPLATE.
+ * occurrence's expense id holds a row with another key), INVALID_RECURRING_TEMPLATE,
+ * RECURRING_CATEGORY_UNAVAILABLE (missing, being deleted or changed, or of another type; the
+ * occurrence can't be skipped then, because the rules check the category too).
  */
 open class RecurringIssueException(val issue: RecurringIssue) : Exception(issue.code)
 
@@ -63,7 +65,8 @@ class RecurringRepository @Inject constructor(private val client: FirestoreClien
     private fun owned(u: String) { check(uid == u) { "AUTH_ACCOUNT_CHANGED" }; check(auth.currentUser?.isEmailVerified == true) { "EMAIL_NOT_VERIFIED" } }
     private fun templates(u: String) = db.collection("users").document(u).collection(FirestorePaths.RECURRING_COLLECTION)
     private fun category(u: String, id: String) = db.collection("users").document(u).collection("categories").document(id)
-    private fun eligible(d: Map<String,Any>?, type: String) { check(d != null && d["transactionType"] == type && d["deletionState"] != "deleting" && d["migrationState"] != "migrating") { "RECURRING_CATEGORY_UNAVAILABLE" } }
+    private fun usable(d: Map<String,Any>?, type: String) = d != null && d["transactionType"] == type && d["deletionState"] != "deleting" && d["migrationState"] != "migrating"
+    private fun eligible(d: Map<String,Any>?, type: String) { check(usable(d,type)) { "RECURRING_CATEGORY_UNAVAILABLE" } }
     data class Snapshot(val owner: String?, val rows: List<RecurringTemplate> = emptyList(), val incomplete: Boolean = true, val error: Boolean = false)
     fun observe(u: String) = callbackFlow {
         val alive=java.util.concurrent.atomic.AtomicBoolean(true)
@@ -129,7 +132,9 @@ class RecurringRepository @Inject constructor(private val client: FirestoreClien
             val key=Recurrence.key(id,date); val expenseId=expenseDocumentId(key)
             val receipt=db.collection("users").document(u).collection(FirestorePaths.OCCURRENCES_COLLECTION).document(Recurrence.receiptId(id,date))
             val expense=db.collection("users").document(u).collection("expenses").document(expenseId)
-            val receiptSnap=tx.get(receipt); val existing=tx.get(expense); val cat=tx.get(category(u,template.categoryId)); eligible(cat.data,template.transactionType); owned(u)
+            val receiptSnap=tx.get(receipt); val existing=tx.get(expense); val cat=tx.get(category(u,template.categoryId)); owned(u)
+            if(!usable(cat.data,template.transactionType))
+                throw RecurringIssueException(RecurringIssue("RECURRING_CATEGORY_UNAVAILABLE", id, date, Recurrence.receiptId(id,date), "", expenseId))
             // Web parity (AUD-001/AUD-008): a receipt is authority only when it proves this
             // occurrence's deterministic expense id. Invalid metadata is quarantined, never
             // skipped silently and never acted upon; a proven receipt overrides a lost key.
@@ -196,11 +201,6 @@ class RecurringRepository @Inject constructor(private val client: FirestoreClien
             } catch (e: RecurringIssueException) {
                 // One unreconcilable template must not stall every other template.
                 issues += e.issue; quarantined += due.id; return@repeat
-            } catch (e: IllegalStateException) {
-                if (e.message == "RECURRING_CATEGORY_UNAVAILABLE") {
-                    quarantined += due.id; return@repeat
-                }
-                throw e
             }
             val index = rows.indexOfFirst { it.id == due.id }
             if (next != null) { rows[index] = next; count++ } else rows.removeAt(index)
