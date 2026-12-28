@@ -6,6 +6,7 @@ import {
   disableNetwork,
   doc,
   enableNetwork,
+  getDoc,
   getDocFromCache,
   getDocFromServer,
   initializeFirestore,
@@ -15,23 +16,26 @@ import {
   type Firestore,
 } from 'firebase/firestore';
 import {
-  emulatorFirestore,
+  enforcedFirestore,
   HOST,
   PORT,
   PROJECT_ID,
-  resetHarness,
-  signInTestUser,
-  startHarness,
-  stopHarness,
+  resetEnforcedHarness,
+  rulesEnv,
+  startEnforcedHarness,
+  stopEnforcedHarness,
   TEST_UID,
-} from './harness';
+} from './enforcedHarness';
 import { startCuttableProxy, type CuttableProxy } from './cuttableProxy';
 
 /**
  * Saving with no connection, through a relay the test really cuts (see cuttableProxy.ts).
  *
+ * The production rules are enforced. They are what decides about a queued write once the
+ * connection is back, so with open rules a refused save looks the same as a saved one.
+ *
  * The client under test reaches the emulator only through the relay and uses the memory
- * cache, the web app's default. `emulatorFirestore()` stays directly connected and is the
+ * cache, the web app's default. `enforcedFirestore()` stays directly connected and is the
  * independent view of what the server holds. Each offline test first asserts that the
  * server does not have the write: that is the proof the offline branch ran, rather than a
  * transaction quietly committing the way it does under `disableNetwork()`.
@@ -42,6 +46,7 @@ setLogLevel('silent');
 let clientApp: FirebaseApp | null = null;
 let client: Firestore | null = null;
 let proxy: CuttableProxy;
+let stopListening: (() => void) | null = null;
 
 vi.mock('@/services/firebase', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/services/firebase')>();
@@ -57,6 +62,7 @@ vi.mock('@/services/firebase', async (importOriginal) => {
 const { expenseRepository } = await import('@/repositories/expenseRepository');
 const { writeExpense } = await import('@/viewmodels/useAddTransactionViewModel');
 const { hasQueuedWrites, resetQueuedWritesForTests } = await import('@/services/queuedWrites');
+const { useUnsavedExpensesStore } = await import('@/services/unsavedExpenses');
 const journal = await import('@/services/expenseSubmissionJournal');
 const { expenseDocumentId } = await import('@/utils/idempotency');
 
@@ -70,16 +76,30 @@ const draft = (note: string) => ({
   transactionType: 'expense' as const,
 });
 
-const serverDoc = (id: string) => getDocFromServer(doc(emulatorFirestore(), 'users', TEST_UID, 'expenses', id));
+const serverDoc = (id: string) => getDocFromServer(doc(enforcedFirestore(), 'users', TEST_UID, 'expenses', id));
 const clientDoc = (id: string) => doc(client!, 'users', TEST_UID, 'expenses', id);
 
 async function startClient(): Promise<void> {
   clientApp = initializeApp({ projectId: PROJECT_ID, apiKey: 'emulator', appId: 'emulator' }, `offline-${Date.now()}`);
   client = initializeFirestore(clientApp, { localCache: memoryLocalCache() });
-  connectFirestoreEmulator(client, '127.0.0.1', proxy.port);
+  connectFirestoreEmulator(client, '127.0.0.1', proxy.port, { mockUserToken: { sub: TEST_UID, email_verified: true } });
+  // Start-up and the open record list, which leave the category and the recovery journal in
+  // the cache. An offline save reads the write fence's generation from there.
+  await expenseRepository.ensureSeeded();
+  await new Promise<void>((resolve) => { stopListening = expenseRepository.onCategoriesChanged(() => resolve()); });
 }
 
+/** The state another device leaves behind when it has finished a Replace. */
+const completedReplace = (operationId: string) => rulesEnv().withSecurityRulesDisabled(async (admin) => {
+  await admin.firestore().doc(`users/${TEST_UID}/meta/restoreOperation`).set({
+    operationId, ownerUid: TEST_UID, mode: 'replace', backupFingerprint: 'f', phase: 'COMPLETED',
+    createdAt: 1, updatedAt: 2, dismissed: true,
+  });
+});
+
 async function stopClient(): Promise<void> {
+  stopListening?.();
+  stopListening = null;
   if (client) await terminate(client);
   if (clientApp) await deleteApp(clientApp);
   client = null;
@@ -100,21 +120,26 @@ async function reconnectAndDrain(): Promise<void> {
 
 describe('saving with no connection (memory cache, the web default)', () => {
   beforeAll(async () => {
-    await startHarness();
+    await startEnforcedHarness();
     proxy = await startCuttableProxy(HOST, PORT);
   });
   afterAll(async () => {
     await stopClient();
     await proxy.close();
-    await stopHarness();
+    await stopEnforcedHarness();
   });
   beforeEach(async () => {
     await stopClient();
     await proxy.restore();
-    await resetHarness();
+    await resetEnforcedHarness();
     await journal.clearAllExpenseSubmissionJournalForTests();
     resetQueuedWritesForTests();
-    signInTestUser();
+    useUnsavedExpensesStore.setState({ items: [] });
+    await rulesEnv().withSecurityRulesDisabled(async (admin) => {
+      await admin.firestore().doc(`users/${TEST_UID}/categories/${CATEGORY_ID}`).set({
+        name: 'Food', iconName: 'x', colorInt: 1, transactionType: 'expense', sortOrder: 0, updatedAt: 1,
+      });
+    });
     await startClient();
   });
 
@@ -179,4 +204,49 @@ describe('saving with no connection (memory cache, the web default)', () => {
     expect((await serverDoc(editedId)).data()?.note).toBe('edited offline');
     expect((await serverDoc(deletedId)).data()?.deleted).toBe(true);
   }, 60_000);
+
+  it('offline after an earlier Replace, the save carries the current fence and is accepted', async () => {
+    await stopClient();
+    await completedReplace('replace_1');
+    await startClient();
+    await proxy.cut();
+
+    const id = await writeExpense({ uid: TEST_UID, payload: draft('after replace') });
+    expect((await serverDoc(id)).exists()).toBe(false);
+    await reconnectAndDrain();
+
+    expect((await serverDoc(id)).data()?.note).toBe('after replace');
+    expect(useUnsavedExpensesStore.getState().items).toEqual([]);
+  }, 60_000);
+
+  // SYNC-001 within one page. e2e/unsavedTransactions.spec.ts covers the restart.
+  it('offline while another device replaces the data, the refused save is kept and can be retried', async () => {
+    await proxy.cut();
+    const id = await writeExpense({ uid: TEST_UID, payload: draft('overtaken') });
+    await completedReplace('replace_elsewhere');
+    await reconnectAndDrain();
+
+    expect((await serverDoc(id)).exists()).toBe(false);
+    await vi.waitFor(() => expect(useUnsavedExpensesStore.getState().items).toHaveLength(1));
+    const [unsaved] = useUnsavedExpensesStore.getState().items;
+    expect(unsaved.content).toEqual(draft('overtaken'));
+    // Until the reconnected client has read the other device's journal, a save is refused
+    // with an error the user sees; it must not be reported as saved.
+    await vi.waitFor(async () => {
+      expect((await getDoc(doc(client!, 'users', TEST_UID, 'meta', 'restoreOperation'))).data()?.operationId).toBe('replace_elsewhere');
+    }, 10_000);
+
+    expect(await writeExpense({ uid: TEST_UID, payload: draft('overtaken'), unsaved })).toBe(id);
+    expect((await serverDoc(id)).data()?.note).toBe('overtaken');
+    expect(useUnsavedExpensesStore.getState().items).toEqual([]);
+  }, 60_000);
+
+  // Node has no `navigator.onLine`; treating that as "offline" turned every refusal into a
+  // queued write here, which hid refusals from all of these suites.
+  it('online, a save the rules refuse is an error, never reported as saved', async () => {
+    await expect(writeExpense({ uid: TEST_UID, payload: { ...draft('refused'), categoryId: 'missing' } }))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+    expect(hasQueuedWrites()).toBe(false);
+    expect(useUnsavedExpensesStore.getState().items).toEqual([]);
+  });
 });

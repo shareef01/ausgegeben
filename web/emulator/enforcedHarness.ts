@@ -22,6 +22,10 @@ import { useAuthStore } from '@/services/authStore';
 export const PROJECT_ID = 'demo-ausgegeben-enforced';
 export const TEST_UID = 'enforced-test-user';
 
+const [host, port] = (process.env.FIRESTORE_EMULATOR_HOST ?? '127.0.0.1:8088').split(':');
+export const HOST = host;
+export const PORT = Number(port);
+
 let testEnv: RulesTestEnvironment | null = null;
 let db: Firestore | null = null;
 let compatDb: ReturnType<ReturnType<RulesTestEnvironment['authenticatedContext']>['firestore']> | null = null;
@@ -41,8 +45,8 @@ export async function startEnforcedHarness(): Promise<void> {
     projectId: PROJECT_ID,
     firestore: {
       rules: readFileSync(resolve(process.cwd(), '../firestore.rules'), 'utf8'),
-      host: process.env.FIRESTORE_EMULATOR_HOST ? process.env.FIRESTORE_EMULATOR_HOST.split(':')[0] : '127.0.0.1',
-      port: process.env.FIRESTORE_EMULATOR_HOST ? Number(process.env.FIRESTORE_EMULATOR_HOST.split(':')[1]) : 8088,
+      host: HOST,
+      port: PORT,
     },
   });
   // @firebase/rules-unit-testing bundles its own copy of the Firestore types, so the

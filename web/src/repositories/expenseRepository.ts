@@ -344,7 +344,7 @@ function isOfflineOrNetworkError(error: unknown): boolean {
     msg.includes('client is offline') ||
     msg.includes('network') ||
     msg.includes('backend is unavailable') ||
-    (typeof navigator !== 'undefined' && !navigator.onLine)
+    isKnownOffline()
   );
 }
 
