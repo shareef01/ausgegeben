@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { en } from '../src/i18n/en';
-import { createVerifiedUser, resetAuthEmulator, resetFirestoreEmulator, signIn } from './helpers';
+import { createVerifiedUser, FIRESTORE_EMULATOR, PROJECT_ID, resetAuthEmulator, resetFirestoreEmulator, signIn } from './helpers';
 
 const password = 'correct horse battery staple';
 test.beforeEach(async () => { await resetAuthEmulator(); await resetFirestoreEmulator(); });
@@ -63,6 +63,49 @@ test('Settings recurring controls create, pause, edit and delete without removin
 
   await page.getByRole('button', { name: en.navRecord, exact: true }).click();
   await expect(page.getByText('Recurring UI test', { exact: true })).toBeVisible();
+});
+
+// SYNC-002: one such item used to stop every other recurring item, with only a general error.
+test('an item whose category cannot be used says so and can be moved to another category', async ({ page }) => {
+  const owner = await createVerifiedUser('recurring-category@example.com', password);
+  await signIn(page, 'recurring-category@example.com', password);
+  await page.getByRole('button', { name: en.navSettings }).click();
+  await launchRow(page).click();
+  const panel = page.getByRole('dialog', { name: en.recurringTitle });
+  await panel.getByRole('button', { name: en.recurringNew }).click();
+  const editor = page.getByRole('dialog', { name: en.recurringNew });
+  await editor.getByLabel(en.addAmountLabel, { exact: true }).fill('12');
+  await editor.getByLabel(en.noteLabel, { exact: true }).fill('Stuck item');
+  await subscriptionsTile(editor).click();
+  await editor.getByRole('button', { name: en.actionSave, exact: true }).click();
+  const row = panel.getByTestId('recurring-item').filter({ hasText: 'Stuck item' });
+  await expect(row).toContainText('next on');
+
+  // Written past the rules, which never let a client do this to a category in use.
+  const root = `${FIRESTORE_EMULATOR}/v1/projects/${PROJECT_ID}/databases/(default)/documents/users/${owner}`;
+  const headers = { authorization: 'Bearer owner', 'content-type': 'application/json' };
+  const [template] = (await (await fetch(`${root}/recurringTransactions`, { headers })).json()).documents;
+  const patch = async (path: string, fields: Record<string, unknown>) => {
+    const mask = Object.keys(fields).map((name) => `updateMask.fieldPaths=${name}`).join('&');
+    expect((await fetch(`${root}/${path}?${mask}`, { method: 'PATCH', headers, body: JSON.stringify({ fields }) })).ok).toBe(true);
+  };
+  await patch(`categories/${template.fields.categoryId.stringValue}`, { deletionState: { stringValue: 'deleting' } });
+  await patch(`recurringTransactions/${template.name.split('/').pop()}`, {
+    startDate: { stringValue: '2026-01-05' }, nextDate: { stringValue: '2026-01-05' }, nextIndex: { integerValue: '0' },
+  });
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+
+  const issue = row.getByTestId('recurring-row-issue');
+  await expect(issue).toContainText("its category can't be used right now", { timeout: 15_000 });
+  await expect(issue.getByRole('button', { name: en.recurringSkipDate })).toHaveCount(0);
+
+  await row.getByRole('button', { name: en.recurringEdit, exact: true }).click();
+  const edit = page.getByRole('dialog', { name: en.recurringEditTitle });
+  await edit.getByRole('button', { name: en.catGroceries, exact: true }).click();
+  await edit.getByRole('button', { name: en.actionSave, exact: true }).click();
+  await expect(edit).toHaveCount(0);
+  await expect(issue).toHaveCount(0);
+  await expect(page.getByTestId('recurring-issues-warning')).toHaveCount(0);
 });
 
 test('escape asks before throwing away an unsaved recurring draft', async ({ page }) => {

@@ -21,8 +21,10 @@ function owned(uid: string) {
  * - `RECURRING_IDENTITY_CONFLICT`: no receipt, and the occurrence's expense id already holds
  *   a row with a different idempotency key.
  * - `INVALID_RECURRING_TEMPLATE`: the stored template fails validation.
+ * - `RECURRING_CATEGORY_UNAVAILABLE`: its category is missing, being deleted or changed, or
+ *   of another type. The occurrence can't be skipped then: the rules check the category too.
  */
-export type RecurringIssueCode = 'RECURRING_RECEIPT_INVALID' | 'RECURRING_IDENTITY_CONFLICT' | 'INVALID_RECURRING_TEMPLATE';
+export type RecurringIssueCode = 'RECURRING_RECEIPT_INVALID' | 'RECURRING_IDENTITY_CONFLICT' | 'INVALID_RECURRING_TEMPLATE' | 'RECURRING_CATEGORY_UNAVAILABLE';
 
 /** A recurring occurrence that cannot be reconciled without the owner's decision. */
 export interface RecurringIssue {
@@ -139,8 +141,11 @@ export function createRecurringRepository(database?: Firestore) {
 function db() { const value = database ?? getFirebaseFirestore(); if (!value) throw new Error('FIRESTORE_UNAVAILABLE'); return value; }
 function ref(uid: string, id: string) { return doc(db(), 'users', uid, RECURRING_COLLECTION, id); }
 function category(uid: string, id: string) { return doc(db(), 'users', uid, 'categories', id); }
+function usable(data: Record<string, unknown> | undefined, type: string) {
+  return !!data && data.deletionState !== 'deleting' && data.migrationState !== 'migrating' && data.transactionType === type;
+}
 function eligible(data: Record<string, unknown> | undefined, type: string) {
-  if (!data || data.deletionState === 'deleting' || data.migrationState === 'migrating' || data.transactionType !== type) throw new Error('RECURRING_CATEGORY_UNAVAILABLE');
+  if (!usable(data, type)) throw new Error('RECURRING_CATEGORY_UNAVAILABLE');
 }
 return {
   observe(uid: string, cb: (rows: RecurringTemplate[], incomplete: boolean, error: boolean) => void) {
@@ -226,7 +231,17 @@ return {
       const occurrence = doc(db(), 'users', uid, OCCURRENCES_COLLECTION, receiptId(id, date));
       const expense = doc(db(), 'users', uid, 'expenses', expenseId);
       const [receipt, existing, cat] = await Promise.all([tx.get(occurrence), tx.get(expense), tx.get(category(uid, template.categoryId))]);
-      eligible(cat.data(), template.transactionType); owned(uid);
+      owned(uid);
+      if (!usable(cat.data(), template.transactionType)) {
+        throw new RecurringIssueError({
+          code: 'RECURRING_CATEGORY_UNAVAILABLE',
+          templateId: id,
+          scheduledDate: date,
+          receiptId: receiptId(id, date),
+          receiptExpenseId: '',
+          expectedExpenseId: expenseId,
+        });
+      }
       // Identity contract (R6): a receipt is authority only when it names this occurrence's
       // deterministic expense id. Anything else is untrusted metadata — fail closed instead
       // of suppressing the occurrence silently, and never act on the id it records.

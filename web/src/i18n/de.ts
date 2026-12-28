@@ -42,6 +42,7 @@ export const de: Record<TranslationKey, string> = {
   unsavedDiscardBody: 'sie wurde nie in deinem konto gespeichert und kann nicht wiederhergestellt werden.',
   unsavedDiscardFailed: 'die buchung konnte nicht verworfen werden. versuche es erneut.',
   recurringIssueStuck: 'hängt am {date}: diese buchung konnte nicht automatisch erfasst werden.',
+  recurringIssueCategory: 'die kategorie ist gerade nicht verwendbar, daher wurde die buchung vom {date} nicht erfasst. wähle eine andere kategorie und trage verpasste buchungen von hand nach.',
   recurringIssueDamaged: 'dieser wiederkehrende eintrag ist beschädigt und kann nicht ausgeführt werden. bearbeite ihn, um ihn zu reparieren, oder lösche ihn.',
   recurringSkipDate: 'dieses datum überspringen',
   recurringSkipTitle: '{date} überspringen?',

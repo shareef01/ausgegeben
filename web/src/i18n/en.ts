@@ -40,6 +40,7 @@ export const en = {
   unsavedDiscardBody: 'it was never saved to your account and cannot be recovered.',
   unsavedDiscardFailed: 'could not discard the transaction. try again.',
   recurringIssueStuck: "stuck on {date}: this payment couldn't be recorded automatically.",
+  recurringIssueCategory: "its category can't be used right now, so the payment due on {date} wasn't recorded. choose another category for it, then add missed payments by hand.",
   recurringIssueDamaged: "this recurring item is damaged and can't run. edit it to fix it, or delete it.",
   recurringSkipDate: 'skip this date',
   recurringSkipTitle: 'skip {date}?',
