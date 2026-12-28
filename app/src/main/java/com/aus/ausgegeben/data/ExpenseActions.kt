@@ -32,8 +32,16 @@ interface ExpenseActions {
 
     fun getExpensesInRange(startMillis: Long, endMillis: Long): Flow<List<Expense>>
     suspend fun insertExpense(expense: Expense, idempotencyKey: String? = null): Result<String>
-    suspend fun insertExpenseForAccount(expense: Expense, idempotencyKey: String, expectedUid: String?): Result<String> =
-        insertExpense(expense, idempotencyKey)
+    /**
+     * [onQueued] runs when this succeeds before the server has answered: the transaction is
+     * then on this device only and may still be refused, so its journal entry has to stay.
+     */
+    suspend fun insertExpenseForAccount(
+        expense: Expense,
+        idempotencyKey: String,
+        expectedUid: String?,
+        onQueued: suspend () -> Unit = {},
+    ): Result<String> = insertExpense(expense, idempotencyKey)
     /**
      * [original] is the transaction as the editor loaded it. With it, only the fields the
      * user changed are written (AUS-104, see expenseUpdatePatch); without it, the whole row.

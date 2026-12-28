@@ -42,8 +42,11 @@ Insights work inside the clients. Ausgegeben has no advertising or usage analyti
 ## Android
 
 Android uses Firebase Auth persistence and a durable Firestore cache for offline work. Local
-storage can retain view and settings state, unfinished forms, identifiers for pending
-submissions, and parts of previously loaded history. Switching accounts scopes the app's
+storage can retain view and settings state, unfinished forms, pending submissions, and parts
+of previously loaded history. A pending submission holds the new transaction's amount, date,
+category, note and type until the server confirms it. If the server refuses it, the entry
+stays until you save it again, discard it or delete the account. It is encrypted like the
+settings below. Switching accounts scopes the app's
 queries and state to the active account. SDK files and unresolved submission metadata can
 remain on the device so the original account can recover them. Some settings use Android
 Keystore through platform APIs when available, with a compatibility fallback. The Firestore

@@ -520,6 +520,13 @@
         <item quantity="other">Some recurring transactions need attention. Scheduled transactions for %1$d affected items may not have been recorded.</item>
     </plurals>
     <string name="record_pending_sync">Pending sync</string>
+    <plurals name="unsaved_expenses_warning">
+        <item quantity="one">Not saved: %1$d transaction entered offline was refused when it synced. Try again or discard it.</item>
+        <item quantity="other">Not saved: %1$d transactions entered offline were refused when they synced. Try again or discard them.</item>
+    </plurals>
+    <string name="unsaved_expense_retry">Try again</string>
+    <string name="unsaved_expense_discard_title">Discard this transaction?</string>
+    <string name="unsaved_expense_discard_body">It was never saved to your account and cannot be recovered.</string>
     <string name="snackbar_queued_write_failed">An offline change could not sync and was reverted.</string>
     <string name="settings_high_contrast">High contrast</string>
     <string name="settings_high_contrast_subtitle">Increase text and border contrast on this device</string>

@@ -31,6 +31,7 @@ import com.aus.ausgegeben.ui.components.*
 import com.aus.ausgegeben.ui.theme.*
 import com.aus.ausgegeben.util.ConnectivityObserver
 import com.google.accompanist.permissions.*
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import androidx.appcompat.app.AppCompatActivity
@@ -254,6 +255,11 @@ fun MainApp(
         }
     }
 
+    // On its own, not in ensureSeeded: it waits for a connection, however long that takes.
+    LaunchedEffect(currentUser?.uid, isOnline) {
+        if (currentUser != null) runSuspendCatching { repository.findRefusedExpenses() }
+    }
+
     LaunchedEffect(openAddFromNotification, onboardingComplete, currentUser?.uid) {
         if (openAddFromNotification && onboardingComplete && currentUser != null) {
             overlay.openAddFlow()
@@ -423,6 +429,23 @@ fun MainApp(
                             modifier = Modifier.padding(horizontal = AppSpacing.md, vertical = AppSpacing.sm),
                         )
                     }
+                    // Saved offline and then refused by the server: totals on every tab miss it.
+                    val refusedExpenses by remember(currentUser?.uid) {
+                        currentUser?.uid?.let(preferenceManager::refusedExpenses) ?: flowOf(emptyList())
+                    }.collectAsStateWithLifecycle(initialValue = emptyList())
+                    UnsavedExpensesBanner(
+                        refusedExpenses,
+                        currencyCode = currency,
+                        privacyMode = privacyMode,
+                        onRetry = { overlay.openRetryFlow(it, currentUser?.uid) },
+                        onDiscard = { operation ->
+                            scope.launch {
+                                runSuspendCatching { preferenceManager.completeExpenseSubmission(operation.operationId) }
+                                    .onFailure { showSnackbar(authErrorGenericMessage) }
+                            }
+                        },
+                        modifier = Modifier.padding(horizontal = AppSpacing.md, vertical = AppSpacing.sm),
+                    )
                     // Quarantined recurring templates mean totals may be missing scheduled
                     // transactions, so the warning belongs on every tab, not only in Settings.
                     val recurringIssues by recurringViewModel.issueState.collectAsStateWithLifecycle()

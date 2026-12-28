@@ -491,4 +491,96 @@ class PreferenceManagerTest {
         // The lenient display path still behaves: budget reads as absent, no crash.
         assertNull(prefs.monthlyBudgetFlow.first())
     }
+
+    // ---- SYNC-001: transactions the server refused after a restart --------------------
+
+    private val lunch = com.aus.ausgegeben.data.entity.Expense(
+        id = "", amount = 42.5, dateMillis = 1_700_000_000_000L, categoryId = "food", note = "a|b \"c\"", transactionType = "expense",
+    )
+
+    /** An entry left behind by a save that is over, as after a restart. */
+    private suspend fun PreferenceManager.savedOffline(owner: String): String =
+        beginExpenseSubmission(owner, lunch).also(::endExpenseSave)
+
+    @Test
+    fun aRefusedTransactionIsListedForItsOwnerWithItsValues() = runTest {
+        val prefs = newManager()
+        prefs.restoreExpenseJournal("owner")
+        val id = prefs.savedOffline("owner")
+        assertTrue(prefs.refusedExpenses("owner").first().isEmpty())
+
+        val order = mutableListOf<String>()
+        prefs.findRefusedExpenses("owner", { order += "drained" }) { order += "asked"; false }
+
+        assertEquals(listOf("drained", "asked"), order)
+        val listed = newManager().refusedExpenses("owner").first().single()
+        assertEquals(id, listed.operationId)
+        assertEquals(lunch, listed.content)
+        assertTrue(prefs.refusedExpenses("someone-else").first().isEmpty())
+    }
+
+    @Test
+    fun aTransactionThatLandedIsForgotten_andOneStillBeingSavedIsLeftAlone() = runTest {
+        val prefs = newManager()
+        prefs.restoreExpenseJournal("owner")
+        prefs.savedOffline("owner")
+        prefs.findRefusedExpenses("owner", {}) { true }
+        val saving = prefs.beginExpenseSubmission("owner", lunch)
+        prefs.findRefusedExpenses("owner", {}) { error("a save in progress must not be judged") }
+
+        val seen = mutableListOf<String>()
+        prefs.reconcileExpenseJournal("owner") { seen += it; false }
+        assertEquals(listOf(saving), seen)
+        assertTrue(prefs.refusedExpenses("owner").first().isEmpty())
+    }
+
+    @Test
+    fun nothingIsDecidedWhileTheServerCannotBeAsked() = runTest {
+        val prefs = newManager()
+        prefs.restoreExpenseJournal("owner")
+        val id = prefs.savedOffline("owner")
+        assertTrue(runCatching { prefs.findRefusedExpenses("owner", {}) { error("offline") } }.isFailure)
+        assertTrue(prefs.refusedExpenses("owner").first().isEmpty())
+        prefs.findRefusedExpenses("owner", {}) { false }
+        assertEquals(id, prefs.refusedExpenses("owner").first().single().operationId)
+    }
+
+    @Test
+    fun aTransactionStillQueuedHereIsNotCalledRefused() = runTest {
+        val prefs = newManager()
+        prefs.restoreExpenseJournal("owner")
+        prefs.savedOffline("owner")
+        var drains = 0
+        val answers = ArrayDeque(listOf(null, null, true))
+        prefs.findRefusedExpenses("owner", { drains++ }) { answers.removeFirst() }
+        assertEquals(3, drains)
+        assertTrue(prefs.refusedExpenses("owner").first().isEmpty())
+
+        val id = prefs.savedOffline("owner")
+        prefs.findRefusedExpenses("owner", {}) { null }
+        assertTrue(prefs.refusedExpenses("owner").first().isEmpty())
+        prefs.findRefusedExpenses("owner", {}) { false }
+        assertEquals(id, prefs.refusedExpenses("owner").first().single().operationId)
+    }
+
+    @Test
+    fun aRefusedTransactionSurvivesSignOutAndIsRemovedWithTheAccount() = runTest {
+        val prefs = newManager()
+        prefs.restoreExpenseJournal("owner")
+        val id = prefs.savedOffline("owner")
+        prefs.markExpenseRefused(id)
+        prefs.archiveExpenseJournal("owner")
+        prefs.clearAccountLocalState(retainJournal = true)
+        prefs.restoreExpenseJournal("next")
+        assertTrue(prefs.refusedExpenses("next").first().isEmpty())
+        assertTrue(prefs.refusedExpenses("owner").first().isEmpty())
+        prefs.archiveExpenseJournal("next")
+        prefs.clearAccountLocalState(retainJournal = true)
+        prefs.restoreExpenseJournal("owner")
+        assertEquals(id, prefs.refusedExpenses("owner").first().single().operationId)
+
+        prefs.clearExpenseJournal("owner")
+        prefs.restoreExpenseJournal("owner")
+        assertTrue(prefs.refusedExpenses("owner").first().isEmpty())
+    }
 }

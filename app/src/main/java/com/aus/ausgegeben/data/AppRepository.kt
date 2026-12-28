@@ -28,9 +28,13 @@ import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.Source
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -143,6 +147,7 @@ class AppRepository @Inject constructor(
          * as queued in the on-disk cache. Online acknowledgements normally arrive well inside it.
          */
         internal const val QUEUED_WRITE_GRACE_MS = 4_000L
+        private const val CONFIRM_ABSENT_MS = 2_000L
         /** Soft cap matching web getAllExpensesCapped — unbounded listeners burn quota. */
         const val ALL_EXPENSES_SOFT_CAP = 5_000L
         private const val CATEGORY_MIGRATION_STATE = "migrating"
@@ -302,6 +307,43 @@ class AppRepository @Inject constructor(
         return Result.failure(firstFailure ?: FirestoreStorageRetainedException())
     }
 
+    /**
+     * Whether the *server* holds this operation's transaction. The SDK lays this device's
+     * unsent writes over a server read, so a row that is only queued here also "exists".
+     * That is null: no answer yet, since the server may still accept or refuse it.
+     */
+    private suspend fun isExpenseOnServer(u: String, operationId: String): Boolean? =
+        expDoc(u, expenseDocumentId(operationId)).get(Source.SERVER).await()
+            .let { if (it.metadata.hasPendingWrites()) null else it.exists() }
+
+    /**
+     * Look for transactions an earlier process saved offline and the server then refused:
+     * the SDK resends its stored queue without telling anyone what the answer was. Suspends
+     * until the queue has drained, so with no connection it waits for one.
+     */
+    suspend fun findRefusedExpenses() {
+        val u = uid() ?: return
+        firestoreClient.withExpenseWriteLock {
+            if (uid() == u) preferenceManager.restoreExpenseJournal(u)
+        }
+        preferenceManager.findRefusedExpenses(
+            u,
+            drained = { firestore.waitForPendingWrites().await() },
+        ) { operationId ->
+            suspend fun ask(): Boolean? {
+                check(uid() == u) { "AUTH_ACCOUNT_CHANGED" }
+                return isExpenseOnServer(u, operationId)
+            }
+            val landed = ask()
+            if (landed != false) return@findRefusedExpenses landed
+            // Telling someone their entry was not saved needs more than one look right after
+            // start, while the SDK is still picking up its stored queue.
+            delay(CONFIRM_ABSENT_MS)
+            firestore.waitForPendingWrites().await()
+            ask()
+        }
+    }
+
     suspend fun ensureSeeded() {
         ensureSeededMutex.withLock {
             requireVerifiedEmail()
@@ -332,7 +374,7 @@ class AppRepository @Inject constructor(
                 }
                 preferenceManager.reconcileExpenseJournal(u) { operationId ->
                     if (uid() != u) throw IllegalStateException("AUTH_ACCOUNT_CHANGED")
-                    expDoc(u, expenseDocumentId(operationId)).get(Source.SERVER).await().exists()
+                    isExpenseOnServer(u, operationId) == true
                 }
             }.onFailure { e -> Log.w(TAG, "pending submission reconciliation failed", e) }
             val marker = dedupeMarkerDoc(u).get().await()
@@ -917,8 +959,12 @@ class AppRepository @Inject constructor(
     override suspend fun insertExpense(expense: Expense, idempotencyKey: String?): Result<String> =
         insertExpenseScoped(expense, idempotencyKey, null)
 
-    override suspend fun insertExpenseForAccount(expense: Expense, idempotencyKey: String, expectedUid: String?): Result<String> =
-        insertExpenseScoped(expense, idempotencyKey, expectedUid)
+    override suspend fun insertExpenseForAccount(
+        expense: Expense,
+        idempotencyKey: String,
+        expectedUid: String?,
+        onQueued: suspend () -> Unit,
+    ): Result<String> = insertExpenseScoped(expense, idempotencyKey, expectedUid, onQueued)
 
     /**
      * Wait for a write's server acknowledgement, but only up to [graceMs].
@@ -929,17 +975,33 @@ class AppRepository @Inject constructor(
      * period the write stays queued (and syncs on reconnect, even after a restart) and this
      * returns. A failure inside the grace period still throws, so online errors stay visible;
      * a later one is logged — the SDK has already rolled the entry back out of the local view.
+     * Returns whether the server has confirmed the write.
      */
     private val _queuedWriteFailed = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 4)
     /** Emits when a queued offline write is later rejected by the server on reconnect. */
     val queuedWriteFailed: kotlinx.coroutines.flow.SharedFlow<String> = _queuedWriteFailed
 
-    private suspend fun Task<Void>.awaitOrQueue(graceMs: Long = QUEUED_WRITE_GRACE_MS) {
+    private suspend fun Task<Void>.awaitOrQueue(graceMs: Long = QUEUED_WRITE_GRACE_MS): Boolean {
         val acknowledged = withTimeoutOrNull(graceMs) { await(); true } ?: false
         if (!acknowledged) {
             addOnFailureListener { e ->
                 Log.w(TAG, "queued write rejected by the server", e)
                 _queuedWriteFailed.tryEmit(e.message ?: "SYNC_WRITE_REJECTED")
+            }
+        }
+        return acknowledged
+    }
+
+    private val journalScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** Resolve a queued transaction's journal entry when the server answers in this process. */
+    private fun Task<Void>.followQueuedExpense(operationId: String) {
+        addOnCompleteListener { answer ->
+            journalScope.launch {
+                runSuspendCatching {
+                    if (answer.isSuccessful) preferenceManager.completeExpenseSubmission(operationId)
+                    else preferenceManager.markExpenseRefused(operationId)
+                }.onFailure { e -> Log.w(TAG, "could not update expense submission journal", e) }
             }
         }
     }
@@ -967,7 +1029,23 @@ class AppRepository @Inject constructor(
         return expiresAt <= 0L || expiresAt >= System.currentTimeMillis()
     }
 
-    private suspend fun insertExpenseScoped(expense: Expense, idempotencyKey: String?, expectedUid: String?): Result<String> = runSuspendCatching {
+    private suspend fun insertExpenseScoped(
+        expense: Expense,
+        idempotencyKey: String?,
+        expectedUid: String?,
+        onQueued: suspend () -> Unit = {},
+    ): Result<String> = try {
+        submitExpense(expense, idempotencyKey, expectedUid, onQueued)
+    } finally {
+        idempotencyKey?.let(preferenceManager::endExpenseSave)
+    }
+
+    private suspend fun submitExpense(
+        expense: Expense,
+        idempotencyKey: String?,
+        expectedUid: String?,
+        onQueued: suspend () -> Unit,
+    ): Result<String> = runSuspendCatching {
         val u = uid() ?: throw IllegalStateException("Not signed in")
         check(expectedUid == null || u == expectedUid) { "AUTH_ACCOUNT_CHANGED" }
         requireVerifiedEmail()
@@ -1005,10 +1083,20 @@ class AppRepository @Inject constructor(
 
             // Cache-first lookup to allow offline idempotent insertion
             val cached = try { ref.get(Source.CACHE).await() } catch (_: Exception) { null }
-            if (cached != null && cached.exists()) return@runSuspendCatching id
+            if (cached != null && cached.exists()) {
+                if (cached.metadata.hasPendingWrites()) onQueued()
+                return@runSuspendCatching id
+            }
+
+            suspend fun queue(graceMs: Long) {
+                val write = submitExpenseWrite(u) { ref.set(payload) }
+                if (write.awaitOrQueue(graceMs)) return
+                onQueued()
+                write.followQueuedExpense(idempotencyKey)
+            }
 
             if (offline) {
-                submitExpenseWrite(u) { ref.set(payload) }.awaitOrQueue(0L)
+                queue(0L)
                 return@runSuspendCatching id
             }
 
@@ -1031,8 +1119,7 @@ class AppRepository @Inject constructor(
                 val existingDoc = try { ref.get().await() } catch (c: CancellationException) { throw c } catch (_: Exception) { null }
                 if (existingDoc == null || !existingDoc.exists()) {
                     val unreachable = fsCode == FirebaseFirestoreException.Code.UNAVAILABLE
-                    submitExpenseWrite(u) { ref.set(payload) }
-                        .awaitOrQueue(if (unreachable) 0L else QUEUED_WRITE_GRACE_MS)
+                    queue(if (unreachable) 0L else QUEUED_WRITE_GRACE_MS)
                 }
             }
             return@runSuspendCatching id
@@ -1108,10 +1195,20 @@ class AppRepository @Inject constructor(
     }
 
     override suspend fun duplicateRecordExpense(expense: Expense, expectedUid: String): Result<Unit> =
-        insertExpenseScoped(expense.copy(id = "", dateMillis = System.currentTimeMillis()), null, expectedUid).map { }
+        insertCopy(expense, expectedUid)
 
-    override suspend fun duplicateExpense(expense: Expense): Result<Unit> {
-        return insertExpense(expense.copy(id = "", dateMillis = System.currentTimeMillis())).map { }
+    override suspend fun duplicateExpense(expense: Expense): Result<Unit> = insertCopy(expense, uid())
+
+    /** A copy goes through the journal like any new transaction, so a refused one is kept. */
+    private suspend fun insertCopy(expense: Expense, owner: String?): Result<Unit> = runSuspendCatching {
+        checkNotNull(owner) { "Not signed in" }
+        check(uid() == owner) { "AUTH_ACCOUNT_CHANGED" }
+        val copy = expense.copy(id = "", dateMillis = System.currentTimeMillis())
+        val operationId = preferenceManager.beginExpenseSubmission(owner, copy)
+        var queued = false
+        val saved = insertExpenseScoped(copy, operationId, owner) { queued = true }
+        if (!queued) preferenceManager.completeExpenseSubmission(operationId)
+        saved.getOrThrow()
     }
 
     // Backup restore and Replace live in BackupRestoreRepository; these keep the public API.

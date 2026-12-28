@@ -93,4 +93,30 @@ class PendingExpenseJournalTest {
 
         assertEquals(emptyList<PendingExpenseOperation>(), resolved)
     }
+
+    private val content = com.aus.ausgegeben.data.entity.Expense(
+        id = "", amount = 1.0, dateMillis = 1L, categoryId = "food", note = "",
+    )
+
+    @Test
+    fun anEntryWithContentNeverExpires_butGoesOnceItLanded() = kotlinx.coroutines.test.runTest {
+        val entries = listOf(PendingExpenseOperation("kept", 0L, content), PendingExpenseOperation("bare", 0L))
+        val later = PendingExpenseJournal.ENTRY_TTL_MS * 10
+        assertEquals(listOf("bare"), PendingExpenseJournal.resolvedForRemoval(entries, later) { false }.map { it.operationId })
+        assertEquals(2, PendingExpenseJournal.resolvedForRemoval(entries, later) { true }.size)
+    }
+
+    @Test
+    fun refusingKeepsOnlyAnEntryThatCanStillBeOffered() {
+        val entries = listOf(PendingExpenseOperation("a", 0L, content), PendingExpenseOperation("b", 0L))
+        assertEquals(listOf(entries[0].copy(refused = true), entries[1]), PendingExpenseJournal.refuse(entries, "a"))
+        assertEquals(listOf(entries[0]), PendingExpenseJournal.refuse(entries, "b"))
+        assertEquals(PendingExpenseOperation("a", 0L), PendingExpenseJournal.dropContent(entries, "a")[0])
+    }
+
+    @Test
+    fun repeatingAnAttemptReplacesItsEntry() {
+        val entries = PendingExpenseJournal.append(listOf(PendingExpenseOperation("a", 0L)), PendingExpenseOperation("a", 5L, content))
+        assertEquals(listOf(PendingExpenseOperation("a", 5L, content)), entries)
+    }
 }

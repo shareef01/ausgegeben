@@ -256,6 +256,106 @@ class AddExpenseViewModelTest {
         assertEquals(0, oldCallbacks)
     }
 
+    // ---- SYNC-001: a queued transaction may still be refused ------------------------
+
+    private suspend fun refusedLunch(): PendingExpenseOperation {
+        val id = fakePreferences.beginExpenseSubmission(
+            "user-a",
+            Expense(id = "", amount = 12.5, dateMillis = 1_700_000_000_000L, categoryId = "gone", note = "lunch"),
+        )
+        fakePreferences.refuse(id)
+        return fakePreferences.journal.single()
+    }
+
+    @Test
+    fun aSaveThatIsOnlyQueuedKeepsItsJournalEntryAndContent() = runTest(dispatcher) {
+        fakeExpenses.queues = true
+        viewModel.onCategorySelect(expenseCategory)
+        viewModel.onAmountChange("12,50")
+        viewModel.onNoteChange("lunch")
+        var saved = false
+        viewModel.saveExpense(TransactionType.EXPENSE, { saved = true }, {})
+        advanceUntilIdle()
+
+        assertTrue(saved)
+        val entry = fakePreferences.journal.single()
+        assertEquals(fakeExpenses.idempotencyKeys.single(), entry.operationId)
+        assertEquals(12.5, entry.content!!.amount, 0.0)
+        assertEquals("lunch", entry.content.note)
+        assertFalse(entry.refused)
+    }
+
+    @Test
+    fun aSaveThatFailsInFrontOfTheUserLeavesNoContentBehind() = runTest(dispatcher) {
+        fakeExpenses.insertResult = Result.failure(IllegalStateException("refused"))
+        viewModel.onCategorySelect(expenseCategory)
+        viewModel.onAmountChange("12,50")
+        viewModel.saveExpense(TransactionType.EXPENSE, {}, {})
+        advanceUntilIdle()
+        assertNull(fakePreferences.journal.single().content)
+    }
+
+    @Test
+    fun retryingARefusedTransactionNeedsACategoryAndKeepsItsIdentityWhenCorrected() = runTest(dispatcher) {
+        fakeExpenses.accountId = "user-a"
+        val refused = refusedLunch()
+        val handle = SavedStateHandle()
+        val first = newViewModel(handle)
+        first.bindOwner("user-a")
+        first.loadRefused(refused, listOf(expenseCategory), "user-a")
+        assertEquals("12,50", first.amount.value.replace('.', ','))
+        assertEquals("lunch", first.note.value)
+        assertEquals(1_700_000_000_000L, first.dateMillis.value)
+        assertNull("a deleted category must not be replaced silently", first.selectedCategory.value)
+
+        // The process dies while the form is open; the restored form is still that retry.
+        val restored = newViewModel(SavedStateHandle(handle.keys().associateWith { handle.get<Any>(it) }))
+        restored.bindOwner("user-a")
+        restored.onCategorySelect(expenseCategory)
+        restored.onAmountChange("13,00")
+
+        fakeExpenses.insertResult = Result.failure(IllegalStateException("refused again"))
+        restored.saveExpense(TransactionType.EXPENSE, {}, {}, currentUid = "user-a")
+        advanceUntilIdle()
+        assertEquals("a failed retry stays listed", listOf(refused), fakePreferences.journal)
+
+        fakeExpenses.insertResult = Result.success("one-row")
+        restored.saveExpense(TransactionType.EXPENSE, {}, {}, currentUid = "user-a")
+        advanceUntilIdle()
+        assertEquals(List(2) { refused.operationId }, fakeExpenses.idempotencyKeys)
+        assertEquals(13.0, fakeExpenses.lastInserted!!.amount, 0.0)
+        assertTrue(fakePreferences.journal.isEmpty())
+    }
+
+    @Test
+    fun aRetryThatIsQueuedAgainWaitsWithTheCorrectedValues() = runTest(dispatcher) {
+        fakeExpenses.accountId = "user-a"
+        fakeExpenses.queues = true
+        val refused = refusedLunch()
+        viewModel.bindOwner("user-a")
+        viewModel.loadRefused(refused, listOf(expenseCategory), "user-a")
+        viewModel.onCategorySelect(expenseCategory)
+        viewModel.saveExpense(TransactionType.EXPENSE, {}, {}, currentUid = "user-a")
+        advanceUntilIdle()
+        val entry = fakePreferences.journal.single()
+        assertEquals(refused.operationId, entry.operationId)
+        assertFalse(entry.refused)
+        assertEquals(expenseCategory.id, entry.content!!.categoryId)
+    }
+
+    @Test
+    fun aNewTransactionAfterARetryGetsItsOwnIdentity() = runTest(dispatcher) {
+        val refused = refusedLunch()
+        viewModel.loadRefused(refused, listOf(expenseCategory), null)
+        viewModel.resetForm()
+        viewModel.onCategorySelect(expenseCategory)
+        viewModel.onAmountChange("12,50")
+        viewModel.saveExpense(TransactionType.EXPENSE, {}, {})
+        advanceUntilIdle()
+        assertFalse(fakeExpenses.idempotencyKeys.single() == refused.operationId)
+        assertEquals(listOf(refused), fakePreferences.journal)
+    }
+
     @Test
     fun restoredUnchangedDraftRetriesTheSameInterruptedSubmission() = runTest(dispatcher) {
         fakeExpenses.accountId = "user-a"
@@ -1026,6 +1126,18 @@ class AddExpenseViewModelTest {
         var sumMonthThrows = false
         var sumMonthCalled = false
         val idempotencyKeys = mutableListOf<String?>()
+        /** Models a save that was only queued on the device. */
+        var queues = false
+
+        override suspend fun insertExpenseForAccount(
+            expense: Expense,
+            idempotencyKey: String,
+            expectedUid: String?,
+            onQueued: suspend () -> Unit,
+        ): Result<String> {
+            if (queues) onQueued()
+            return insertExpense(expense, idempotencyKey)
+        }
 
         override fun getExpensesInRange(startMillis: Long, endMillis: Long): Flow<List<Expense>> =
             MutableStateFlow(emptyList())
@@ -1085,13 +1197,21 @@ class AddExpenseViewModelTest {
             analyticsPeriod.value = storageKey
         }
 
-        override suspend fun beginExpenseSubmission(ownerUid: String?): String {
-            val operationId = UUID.randomUUID().toString()
+        override suspend fun beginExpenseSubmission(ownerUid: String?, content: Expense?, operationId: String?): String {
+            val id = operationId ?: UUID.randomUUID().toString()
             journal = PendingExpenseJournal.append(
                 journal,
-                PendingExpenseOperation(operationId, System.currentTimeMillis()),
+                PendingExpenseOperation(id, System.currentTimeMillis(), content),
             )
-            return operationId
+            return id
+        }
+
+        override suspend fun dropExpenseContent(operationId: String) {
+            journal = PendingExpenseJournal.dropContent(journal, operationId)
+        }
+
+        fun refuse(operationId: String) {
+            journal = PendingExpenseJournal.refuse(journal, operationId)
         }
 
         override suspend fun completeExpenseSubmission(operationId: String) {

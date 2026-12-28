@@ -655,6 +655,119 @@ class FirestoreEmulatorRecoveryTest {
         }
     }
 
+    // ---- SYNC-001 ----------------------------------------------------------------
+
+    /** Reconnect, and wait for the server's answer to everything that was queued. */
+    private suspend fun drainQueue(proxy: CuttableProxy) {
+        proxy.restore()
+        db.disableNetwork().await()
+        db.enableNetwork().await()
+        db.waitForPendingWrites().await()
+    }
+
+    /**
+     * Saves offline through the ViewModel's own steps, has another device delete the
+     * category, and reconnects. The rules then refuse the queued create.
+     */
+    private suspend fun offlineSaveThenCategoryDeletedElsewhere(proxy: CuttableProxy): String {
+        val row = expense("SYNC-001 offline")
+        val operationId = preferenceManager.beginExpenseSubmission(uid, row)
+        proxy.cut()
+        var queued = false
+        val saved = repository.insertExpenseForAccount(row, operationId, uid) { queued = true }
+        assertTrue("offline save failed: ${saved.exceptionOrNull()}", saved.isSuccess)
+        assertTrue("the caller must learn that the server has not answered", queued)
+        httpOkOrThrow(
+            "DELETE",
+            "http://$FIRESTORE_HOST/v1/projects/$projectId/databases/(default)/documents/users/$uid/categories/$categoryId",
+            headers = mapOf("Authorization" to "Bearer owner"),
+        )
+        return operationId
+    }
+
+    private suspend fun connectThrough(proxy: CuttableProxy) {
+        db.terminate().await()
+        db = FirebaseFirestore.getInstance(firebaseApp)
+        configureFirestore(db, proxy.port)
+        buildProductionGraph()
+    }
+
+    @Test
+    fun sync001_queuedCreateRefusedWhileRunning_isKeptAndRetriesOnce() = runRecoveryTest {
+        CuttableProxy(FIRESTORE_HOST.substringBefore(':'), FIRESTORE_PORT).use { proxy ->
+            connectThrough(proxy)
+            val operationId = offlineSaveThenCategoryDeletedElsewhere(proxy)
+            assertTrue(preferenceManager.refusedExpenses(uid).first().isEmpty())
+            drainQueue(proxy)
+
+            val refused = withTimeout(15000) { preferenceManager.refusedExpenses(uid).first { it.isNotEmpty() } }.single()
+            assertEquals(operationId, refused.operationId)
+            assertEquals(42.5, refused.content!!.amount, 0.0)
+            assertEquals("SYNC-001 offline", refused.content.note)
+
+            categoryId = firstSeededCategoryId()
+            val corrected = refused.content.copy(categoryId = categoryId, note = "INT-SYNC-001 retried")
+            repository.insertExpenseForAccount(corrected, operationId, uid).getOrThrow()
+            repository.insertExpenseForAccount(corrected, operationId, uid).getOrThrow()
+            preferenceManager.completeExpenseSubmission(operationId)
+            assertEquals(setOf(expenseDocumentId(operationId)), remoteExpenses().keys)
+            repository.findRefusedExpenses()
+            assertTrue(preferenceManager.refusedExpenses(uid).first().isEmpty())
+        }
+    }
+
+    /**
+     * The case that lost transactions: nothing is left of the process that saved, so its
+     * listener never hears the refusal. New wrappers find it from the journal alone.
+     */
+    @Test
+    fun sync001_queuedCreateRefusedAfterRestart_isFoundByTheStartupCheck() = runRecoveryTest {
+        CuttableProxy(FIRESTORE_HOST.substringBefore(':'), FIRESTORE_PORT).use { proxy ->
+            connectThrough(proxy)
+            val row = expense("SYNC-001 restart")
+            // Written past the repository, so that no completion listener exists for it.
+            val operationId = preferenceManager.beginExpenseSubmission(uid, row)
+            proxy.cut()
+            expenseRef(expenseDocumentId(operationId)).set(mapOf("note" to "refused by the rules"))
+            buildProductionGraph()
+            drainQueue(proxy)
+
+            repository.findRefusedExpenses()
+
+            val refused = preferenceManager.refusedExpenses(uid).first().single()
+            assertEquals(operationId, refused.operationId)
+            assertEquals("SYNC-001 restart", refused.content!!.note)
+            assertTrue(remoteExpenses().isEmpty())
+        }
+    }
+
+    /** A server read shows this device's own unsent row; that must not count as landed. */
+    @Test
+    fun sync001_startupReconciliationKeepsARowThatIsStillQueued() = runRecoveryTest {
+        val operationId = preferenceManager.beginExpenseSubmission(uid, expense("INT-SYNC-001 queued"))
+        val ref = expenseRef(expenseDocumentId(operationId))
+        // Queue many slow-to-send writes in front of it, so that it is still unsent when read.
+        repeat(400) { ref.set(mapOf("note" to "refused $it")) }
+        val overlaid = ref.get(Source.SERVER).await()
+        org.junit.Assume.assumeTrue(overlaid.exists() && overlaid.metadata.hasPendingWrites())
+        repository.ensureSeeded()
+        assertEquals(listOf(operationId), pendingJournalIds())
+        db.waitForPendingWrites().await()
+    }
+
+    @Test
+    fun sync001_queuedCreateThatLands_clearsItsEntry_andADuplicateIsJournaledToo() = runRecoveryTest {
+        CuttableProxy(FIRESTORE_HOST.substringBefore(':'), FIRESTORE_PORT).use { proxy ->
+            connectThrough(proxy)
+            proxy.cut()
+            repository.duplicateRecordExpense(expense("INT-SYNC-001 copy"), uid).getOrThrow()
+            assertEquals("a queued copy keeps its entry", 1, pendingJournalIds().size)
+            drainQueue(proxy)
+            withTimeout(15000) { while (pendingJournalIds().isNotEmpty()) kotlinx.coroutines.delay(50) }
+            assertTrue(preferenceManager.refusedExpenses(uid).first().isEmpty())
+        }
+    }
+
     // ---- INT-4 -------------------------------------------------------------------
 
     /**

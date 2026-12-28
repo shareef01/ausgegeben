@@ -18,13 +18,17 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.io.IOException
+import com.aus.ausgegeben.data.entity.Expense
 import com.aus.ausgegeben.ui.theme.ThemeMode
 import com.aus.ausgegeben.util.AnalyticsPeriod
 import com.aus.ausgegeben.util.ExportUtils
 import dagger.hilt.android.qualifiers.ApplicationContext
+import org.json.JSONException
+import org.json.JSONObject
 import javax.inject.Inject
 import javax.inject.Singleton
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.security.MessageDigest
 
 // internal for tests (seeding pre-migration legacy state); production code must go
@@ -57,7 +61,7 @@ class PreferenceManager @Inject constructor(
         val PREFERENCES_BOUND_UID = stringPreferencesKey("preferences_bound_uid_enc")
         /**
          * Durable journal of EVERY unresolved submission attempt (DATA-2). Members are
-         * sealed `operationId|createdAt` blobs — the set key itself carries no user
+         * sealed `operationId|createdAt[|content]` blobs — the set key itself carries no user
          * data, only opaque ciphertexts.
          */
         val PENDING_EXPENSE_OPERATIONS = stringSetPreferencesKey("pending_expense_operations_enc")
@@ -361,7 +365,8 @@ class PreferenceManager @Inject constructor(
     // ---- Pending expense submission journal (DATA-2) -------------------------------
     //
     // A durable multi-entry journal of unresolved submission attempts, backed by a
-    // DataStore string-set of sealed "operationId|createdAt" members. The behavioral
+    // DataStore string-set of sealed "operationId|createdAt[|content]" members. An app version
+    // from before the content field cannot read a member that has one, and keeps it. The behavioral
     // policy (append/complete/reconcile decisions) lives in [PendingExpenseJournal],
     // shared verbatim with test fakes so the two cannot drift.
 
@@ -369,17 +374,43 @@ class PreferenceManager @Inject constructor(
         (this[PreferencesKeys.PENDING_EXPENSE_OPERATIONS] ?: emptySet()).mapNotNull { it.openJournalEntry() }
 
     private fun String.openJournalEntry(): PendingExpenseOperation? {
-        val plain = crypto.open(this) ?: return null
-        val separator = plain.indexOf(ENTRY_FIELD_SEPARATOR)
-        if (separator <= 0) return null
-        val operationId = plain.take(separator)
-        val createdAt = plain.substring(separator + 1).toLongOrNull() ?: return null
+        val fields = (crypto.open(this) ?: return null).split(ENTRY_FIELD_SEPARATOR, limit = 3)
+        val operationId = fields.first()
+        val createdAt = fields.getOrNull(1)?.toLongOrNull() ?: return null
         if (operationId.isBlank()) return null
-        return PendingExpenseOperation(operationId, createdAt)
+        val stored = fields.getOrNull(2) ?: return PendingExpenseOperation(operationId, createdAt)
+        return try {
+            val json = JSONObject(stored)
+            PendingExpenseOperation(
+                operationId,
+                createdAt,
+                content = Expense(
+                    id = "",
+                    amount = json.getDouble("amount"),
+                    dateMillis = json.getLong("dateMillis"),
+                    categoryId = json.getString("categoryId"),
+                    note = json.getString("note"),
+                    transactionType = json.getString("transactionType"),
+                ),
+                refused = json.optBoolean("refused"),
+            )
+        } catch (_: JSONException) {
+            null
+        }
     }
 
-    private fun PendingExpenseOperation.sealJournalEntry(): String =
-        crypto.seal("$operationId$ENTRY_FIELD_SEPARATOR$createdAt")
+    private fun PendingExpenseOperation.sealJournalEntry(): String {
+        val stored = content?.let {
+            JSONObject()
+                .put("amount", it.amount)
+                .put("dateMillis", it.dateMillis)
+                .put("categoryId", it.categoryId)
+                .put("note", it.note)
+                .put("transactionType", it.transactionType)
+                .put("refused", refused)
+        }
+        return crypto.seal(listOfNotNull(operationId, createdAt, stored).joinToString(ENTRY_FIELD_SEPARATOR.toString()))
+    }
 
     private fun MutablePreferences.putPendingExpenseEntries(entries: List<PendingExpenseOperation>) {
         val unreadable = (this[PreferencesKeys.PENDING_EXPENSE_OPERATIONS] ?: emptySet())
@@ -531,17 +562,98 @@ class PreferenceManager @Inject constructor(
      * A. A single-slot journal would make A unreconcilable the moment B began, even
      * though A's write may have already landed (or may land later).
      */
-    override suspend fun beginExpenseSubmission(ownerUid: String?): String {
-        val operationId = UUID.randomUUID().toString()
+    override suspend fun beginExpenseSubmission(ownerUid: String?, content: Expense?, operationId: String?): String {
+        val id = operationId ?: UUID.randomUUID().toString()
+        savesInProgress += id
         val now = System.currentTimeMillis()
         context.dataStore.edit { preferences ->
             ownerUid?.let { preferences.selectJournalOwner(archivedJournalKey(it)) }
             val entries = preferences.normalizePendingExpenseJournal()
             preferences.putPendingExpenseEntries(
-                PendingExpenseJournal.append(entries, PendingExpenseOperation(operationId, now)),
+                PendingExpenseJournal.append(entries, PendingExpenseOperation(id, now, content)),
             )
         }
-        return operationId
+        return id
+    }
+
+    /**
+     * Saves this process has begun and not finished. In memory on purpose: it separates a
+     * save that is still being made from one a killed process left behind.
+     */
+    private val savesInProgress: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** The save is over, whatever its result; from here on the server's answer decides. */
+    fun endExpenseSave(operationId: String) {
+        savesInProgress -= operationId
+    }
+
+    private suspend fun changePendingExpenses(
+        change: (List<PendingExpenseOperation>) -> List<PendingExpenseOperation>,
+    ) {
+        context.dataStore.edit { preferences ->
+            val entries = preferences.normalizePendingExpenseJournal()
+            val updated = change(entries)
+            if (updated != entries) preferences.putPendingExpenseEntries(updated)
+        }
+    }
+
+    override suspend fun dropExpenseContent(operationId: String) =
+        changePendingExpenses { PendingExpenseJournal.dropContent(it, operationId) }
+
+    suspend fun markExpenseRefused(operationId: String) =
+        changePendingExpenses { PendingExpenseJournal.refuse(it, operationId) }
+
+    /** [uid]'s transactions on this device that the server refused, oldest first. */
+    fun refusedExpenses(uid: String): Flow<List<PendingExpenseOperation>> {
+        val owner = archivedJournalKey(uid).name
+        return dataFlow().map { preferences ->
+            if (preferences.activeJournalOwner() != owner) emptyList()
+            else preferences.pendingExpenseEntries()
+                .filter { it.refused && it.content != null }
+                .sortedBy { it.createdAt }
+        }.distinctUntilChanged()
+    }
+
+    /**
+     * Find [uid]'s transactions saved here that the server does not have, and mark them
+     * refused (SYNC-001).
+     *
+     * [drained] returns once every write queued so far has been accepted or refused. The
+     * order matters: a save not in progress when the set is read has either failed, which
+     * dropped its content, or is part of what [drained] waits for. [onServer] must report
+     * only what the server holds: null while the write is still queued here, and throw when
+     * it cannot ask. Either way the entry stays as it is.
+     */
+    suspend fun findRefusedExpenses(
+        uid: String,
+        drained: suspend () -> Unit,
+        onServer: suspend (String) -> Boolean?,
+    ) {
+        val owner = archivedJournalKey(uid).name
+        val snapshot = dataFlow().first()
+        if (snapshot.activeJournalOwner() != owner) return
+        val saved = snapshot.pendingExpenseEntries().filter { it.content != null }
+        if (saved.isEmpty()) return
+        val active = savesInProgress.toSet()
+        drained()
+        saved.map { it.operationId }.filterNot { it in active }.forEach { operationId ->
+            var landed = onServer(operationId)
+            // Just after start, [drained] can return before the SDK has loaded this user's queue.
+            var attempts = 0
+            while (landed == null && attempts++ < 5) {
+                drained()
+                landed = onServer(operationId)
+            }
+            if (landed == null) return@forEach
+            context.dataStore.edit { preferences ->
+                if (preferences.activeJournalOwner() != owner) return@edit
+                val entries = preferences.normalizePendingExpenseJournal()
+                preferences.putPendingExpenseEntries(
+                    if (landed) PendingExpenseJournal.complete(entries, operationId)
+                    else PendingExpenseJournal.refuse(entries, operationId),
+                )
+            }
+        }
     }
 
     /**
@@ -566,10 +678,10 @@ class PreferenceManager @Inject constructor(
      * Every unresolved entry is enumerated (DATA-2) and asked independently — via
      * [exists] — whether that exact operation's document is already present
      * server-side. If so, the write already succeeded and the entry is only bookkeeping
-     * now; it is removed. This never attempts a write itself: it cannot resubmit a
-     * transaction whose write never reached the server (the field values were
-     * deliberately never persisted here), so such an entry is left alone until it ages
-     * past the cleanup grace period, then dropped. Either outcome is safe: a genuinely
+     * now; it is removed. This never attempts a write itself. An entry whose write never
+     * reached the server is left alone; without content it is dropped once it ages past
+     * the cleanup grace period, and with content only [findRefusedExpenses] or the user
+     * decides about it. Either outcome is safe: a genuinely
      * new, later submission always mints its own fresh id via [beginExpenseSubmission]
      * and can never be matched against — let alone collapsed into — a leftover entry
      * from here.

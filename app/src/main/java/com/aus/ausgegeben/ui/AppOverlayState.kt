@@ -10,6 +10,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import com.aus.ausgegeben.data.PendingExpenseOperation
 import com.aus.ausgegeben.data.entity.Expense
 
 /**
@@ -50,6 +51,12 @@ class AppOverlayState(
 
     fun openEditFlow(expense: Expense, ownerUid: String? = null) {
         addViewModel.loadForEdit(expense, expenseViewModel.uiState.value.data.categories, ownerUid)
+        overlayStack.clear()
+        overlayStack.add(Route.AddTransaction)
+    }
+
+    fun openRetryFlow(operation: PendingExpenseOperation, ownerUid: String?) {
+        addViewModel.loadRefused(operation, expenseViewModel.uiState.value.data.categories, ownerUid)
         overlayStack.clear()
         overlayStack.add(Route.AddTransaction)
     }

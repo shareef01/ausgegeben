@@ -47,6 +47,10 @@ TESTS = (
     "budgetAggregateRefusesToConfirmAnOfflineSubtotal",
     "financialAggregateExcludesFutureDeletedAndNonExpenseRows",
     "financialAllTimeSnapshotsDiscloseCacheUntilServerConfirmation",
+    "sync001_queuedCreateRefusedWhileRunning_isKeptAndRetriesOnce",
+    "sync001_queuedCreateRefusedAfterRestart_isFoundByTheStartupCheck",
+    "sync001_startupReconciliationKeepsARowThatIsStillQueued",
+    "sync001_queuedCreateThatLands_clearsItsEntry_andADuplicateIsJournaledToo",
 )
 REPORT = f"TEST-{TEST_CLASS}.xml"
 
