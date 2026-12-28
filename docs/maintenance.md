@@ -195,7 +195,7 @@ Do not deploy Firestore rules without their indexes. The local emulator serves u
 - Backups do not replace `restoreSnapshot`: the safety snapshot written by a replace restore
   is an internal recovery journal, is deleted when an operation completes, and is never part
   of an export.
-- A forward replace restore cannot delete a recurring occurrence receipt (receipts are immutable replay guards). However, during a fenced `ROLLING_BACK` restore (`N-02`), Firestore rules permit deleting extra `recurringOccurrences` that were written after the safety snapshot so rollback restores the exact pre-restore receipt set. Templates removed by a forward replace still leave their pre-existing receipts behind; they are inert (the expense document ID is derived from template id + date) and are re-exported by later backups.
+- A replace restore from a v3 file sets the recurring occurrence receipts to those in the file, and a rollback sets them to the safety snapshot's. The rules allow deleting `recurringOccurrences` only to the live lease holder in `APPLYING` or `ROLLING_BACK`, in a batch that renews the journal (or during account deletion). This has to happen together with moving the templates' dates back: a receipt newer than the file would make catch-up skip a charge the replace has removed. A merge never deletes receipts. Deploy these rules before the clients: against the older rules a newer client's replace is refused at this step whenever there are receipts to delete, and has to be rolled back.
 - A recurring occurrence receipt can be created on its own (AUS-203). The rules check a
   receipt's owner, shape and canonical identity, but not that the same write creates its
   expense and advances the template. A client that bypasses the app can therefore write a

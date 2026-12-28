@@ -634,9 +634,15 @@ service cloud.firestore {
     }
 
     function restoreRollingBackFenced(userId) {
+      return restoreFencedInPhase(userId, ['ROLLING_BACK']);
+    }
+
+    // The live lease holder of a restore in one of these phases, renewing its journal in
+    // the same commit.
+    function restoreFencedInPhase(userId, phases) {
       let opPath = /databases/$(database)/documents/users/$(userId)/meta/restoreOperation;
       return exists(opPath)
-        && get(opPath).data.phase == 'ROLLING_BACK'
+        && get(opPath).data.phase in phases
         && liveRestoreWriter(get(opPath).data)
         && mutatedWithActiveRestoreFence(opPath, get(opPath).data);
     }
@@ -838,8 +844,12 @@ service cloud.firestore {
           && request.resource.data.expenseId is string && request.resource.data.expenseId.matches('^[0-9a-f]{64}$')
           && request.resource.data.createdAt is int && request.resource.data.createdAt > 0 && request.resource.data.createdAt <= request.time.toMillis() + 300000;
         allow update: if false;
+        // A receipt says "this charge was already recorded". Replace and its rollback set
+        // the receipts to those of the backup or snapshot, together with the templates'
+        // dates; a receipt left behind would make catch-up skip a charge the Replace removed.
         allow delete: if isOwner(userId)
-          && (accountDeletionPending(userId) || (isEmailVerified() && restoreRollingBackFenced(userId)));
+          && (accountDeletionPending(userId)
+            || (isEmailVerified() && restoreFencedInPhase(userId, ['APPLYING', 'ROLLING_BACK'])));
       }
 
       match /categories/{categoryId} {
