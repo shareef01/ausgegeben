@@ -517,6 +517,7 @@
     <string name="recurring_skip_message">Nothing will be recorded for this date, and later dates will record as usual. If you did make this payment, add it by hand.</string>
     <plurals name="recurring_issues_warning">
         <item quantity="one">Some recurring transactions need attention. Scheduled transactions for %1$d affected item may not have been recorded.</item>
+    <string name="recurring_issue_category">Its category can\'t be used right now, so the payment due on %1$s wasn\'t recorded. Choose another category for it, then add missed payments by hand.</string>
         <item quantity="other">Some recurring transactions need attention. Scheduled transactions for %1$d affected items may not have been recorded.</item>
     </plurals>
     <string name="record_pending_sync">Pending sync</string>

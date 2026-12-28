@@ -517,6 +517,7 @@
     <string name="recurring_skip_message">Für dieses Datum wird nichts erfasst, spätere Termine werden wie gewohnt gebucht. Falls du diese Zahlung getätigt hast, trage sie von Hand ein.</string>
     <plurals name="recurring_issues_warning">
         <item quantity="one">Einige wiederkehrende Buchungen brauchen Aufmerksamkeit. Geplante Buchungen für %1$d betroffenen Eintrag wurden möglicherweise nicht erfasst.</item>
+    <string name="recurring_issue_category">Die Kategorie ist gerade nicht verwendbar, daher wurde die Buchung vom %1$s nicht erfasst. Wähle eine andere Kategorie und trage verpasste Buchungen von Hand nach.</string>
         <item quantity="other">Einige wiederkehrende Buchungen brauchen Aufmerksamkeit. Geplante Buchungen für %1$d betroffene Einträge wurden möglicherweise nicht erfasst.</item>
     </plurals>
     <string name="record_pending_sync">Synchronisierung ausstehend</string>

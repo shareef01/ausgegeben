@@ -1902,6 +1902,39 @@ class FirestoreEmulatorRecoveryTest {
             .sorted()
 
     /**
+     * SYNC-002: a template whose category can't be used was skipped without telling anyone.
+     * It is now reported, and the other templates are still charged.
+     */
+    @Test
+    fun sync002_anUnusableCategoryIsReportedAndOtherTemplatesAreCharged() = runRecoveryTest {
+        recurringRepo = RecurringRepository(firestoreClient, authRepository)
+        val stuck = "11111111-1111-4111-8111-111111111111"
+        val healthy = "22222222-2222-4222-8222-222222222222"
+        val march = 1_709_294_400_000L // 2024-03-01: January and February are due
+        val other = recUser.collection("categories").document("sync002-category")
+        val category = mapOf(
+            "name" to "Other", "iconName" to "shopping_bag", "colorInt" to -1,
+            "transactionType" to "expense", "sortOrder" to 9, "updatedAt" to 1_700_000_000_000L,
+        )
+        other.set(category).await()
+        recurringRepo.save(uid, recurringTemplate(stuck).copy(categoryId = other.id), null, 1_704_067_200_000L)
+        recurringRepo.save(uid, recurringTemplate(healthy), null, 1_704_067_200_000L)
+        // The rules never let a client remove a category in use, so this goes around them.
+        httpOkOrThrow(
+            "DELETE", expenseUrl("unused").replace("/expenses/unused", "/categories/${other.id}"),
+            headers = mapOf("Authorization" to "Bearer owner"),
+        )
+
+        assertEquals("the healthy template is charged", 2, recurringRepo.reconcile(uid, march))
+        assertEquals(listOf("2024-01-31", "2024-02-29"), recDates("expenses", "dateMillis"))
+        val issue = recurringRepo.getRecurringIssues(uid).single()
+        assertEquals("RECURRING_CATEGORY_UNAVAILABLE", issue.code)
+        assertEquals(stuck, issue.templateId)
+        assertEquals("2024-01-31", issue.scheduledDate)
+        assertFalse(recurringRepo.catchUpIncomplete(uid))
+    }
+
+    /**
      * FIN-001: Replace moves a template back to the backup's date and deletes the charges
      * made since. Their receipts have to go too, or catch-up steps over those dates and the
      * charges are missing for good. Rolling back has to restore the receipts, or it would
