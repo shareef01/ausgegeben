@@ -59,6 +59,7 @@ TESTS = (
     "sync004_theDeviceClockIsComparedWithTheServer",
     "priv001_deletedContentIsClearedAtTheNextStart",
     "sync005_settingsChangedOnTwoDevicesBothStay",
+    "ops002_openingTheShareSheetIsNotABackup",
 )
 REPORT = f"TEST-{TEST_CLASS}.xml"
 

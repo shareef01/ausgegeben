@@ -65,6 +65,8 @@ import com.aus.ausgegeben.util.RestoreUtils
 import com.aus.ausgegeben.util.ReplacePlanner
 import com.aus.ausgegeben.util.formatRelativeTimestamp
 import com.aus.ausgegeben.util.rememberAppHaptics
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -101,6 +103,9 @@ fun SettingsScreen(
     // Reactive Auth State
     val currentUserState = authRepository.authState.collectAsStateWithLifecycle()
     val currentUser by currentUserState
+    val lastBackupAt by remember(currentUser?.uid) {
+        currentUser?.uid?.let { uid -> preferenceManager.backupReminder(uid).map { it.exportedAt } } ?: flowOf(null)
+    }.collectAsStateWithLifecycle(initialValue = null)
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -271,6 +276,7 @@ fun SettingsScreen(
                         onExportBackup = backupState.exportBackup,
                         onRestoreBackup = backupState.onRestoreBackup,
                         onReplaceBackup = backupState.onReplaceBackup,
+                        lastBackupAt = lastBackupAt,
                     )
                 }
                 val aboutSection: @Composable () -> Unit = {

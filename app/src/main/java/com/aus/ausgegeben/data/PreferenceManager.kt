@@ -64,6 +64,8 @@ class PreferenceManager @Inject constructor(
         val PREFERENCES_BASE = stringPreferencesKey("preferences_base_enc")
         /** Settings sent from here whose outcome is not known; see [settleBase]. */
         val PREFERENCES_SENT = stringPreferencesKey("preferences_sent_enc")
+        /** [BackupReminder] by account; outlives sign-out, so that a sign-in does not ask again. */
+        val BACKUP_REMINDERS = stringPreferencesKey("backup_reminders_enc")
         /**
          * Durable journal of EVERY unresolved submission attempt (DATA-2). Members are
          * sealed `operationId|createdAt[|content]` blobs — the set key itself carries no user
@@ -406,6 +408,44 @@ class PreferenceManager @Inject constructor(
         }
         return unsent
     }
+
+    fun backupReminder(uid: String): Flow<BackupReminder> =
+        dataFlow().map { it.backupReminders().reminderOf(uid) }.distinctUntilChanged()
+
+    suspend fun recordBackupExported(uid: String, now: Long = System.currentTimeMillis()) =
+        updateBackupReminder(uid) { BackupReminder(exportedAt = now) }
+
+    suspend fun snoozeBackupReminder(uid: String, now: Long = System.currentTimeMillis()) =
+        updateBackupReminder(uid) { it.copy(snoozedUntil = now + BACKUP_SNOOZE_MS) }
+
+    /** Only for account deletion. */
+    suspend fun clearBackupReminder(uid: String) = updateBackupReminder(uid) { null }
+
+    private suspend fun updateBackupReminder(uid: String, change: (BackupReminder) -> BackupReminder?) {
+        context.dataStore.edit { preferences ->
+            val all = preferences.backupReminders()
+            val changed = change(all.reminderOf(uid))
+            if (changed == null) {
+                all.remove(uid)
+            } else {
+                all.put(uid, JSONObject().putOpt("exportedAt", changed.exportedAt).put("snoozedUntil", changed.snoozedUntil))
+            }
+            preferences.putSealed(PreferencesKeys.BACKUP_REMINDERS, all.toString())
+        }
+    }
+
+    /** Unreadable means unknown, and then the reminder comes once too often, not never. */
+    private fun Preferences.backupReminders(): JSONObject = try {
+        JSONObject(crypto.open(this[PreferencesKeys.BACKUP_REMINDERS]) ?: "{}")
+    } catch (_: JSONException) {
+        JSONObject()
+    } catch (_: PrefsCrypto.SealedValueUnreadableException) {
+        JSONObject()
+    }
+
+    private fun JSONObject.reminderOf(uid: String): BackupReminder = optJSONObject(uid)?.let {
+        BackupReminder(it.optLong("exportedAt").takeIf { at -> at > 0 }, it.optLong("snoozedUntil"))
+    } ?: BackupReminder()
 
     /** Apply cloud prefs without bumping updatedAt (uses remote clock). */
     suspend fun applySyncedPreferences(remote: SyncedPreferences, base: SyncedPreferences = remote) {

@@ -2006,6 +2006,26 @@ class FirestoreEmulatorRecoveryTest {
         assertEquals(com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED, lateEdit?.code)
     }
 
+    /** OPS-002: closing the share sheet again must not count as a backup; choosing a target does. */
+    @Test
+    fun ops002_openingTheShareSheetIsNotABackup() = runRecoveryTest {
+        val activity = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+            org.robolectric.Robolectric.buildActivity(android.app.Activity::class.java).setup().get()
+        }
+        assertTrue(com.aus.ausgegeben.util.ExportUtils.exportBackupJson(activity, repository, preferenceManager).success)
+        val sheet = org.robolectric.Shadows.shadowOf(activity).nextStartedActivity
+        assertEquals(android.content.Intent.ACTION_CHOOSER, sheet.action)
+        assertNull(preferenceManager.backupReminder(uid).first().exportedAt)
+
+        @Suppress("DEPRECATION")
+        val chosen = sheet.getParcelableExtra<android.content.IntentSender>(android.content.Intent.EXTRA_CHOSEN_COMPONENT_INTENT_SENDER)!!
+        chosen.sendIntent(activity, 0, null, null, null)
+        withTimeout(15_000) { preferenceManager.backupReminder(uid).first { it.exportedAt != null } }
+        // Deleting the account on this device forgets the date.
+        repository.clearAccountLocalState(uid)
+        assertNull(preferenceManager.backupReminder(uid).first().exportedAt)
+    }
+
     /** SYNC-005: an offline change used to send every setting, old ones included. */
     @Test
     fun sync005_settingsChangedOnTwoDevicesBothStay() = runRecoveryTest {

@@ -94,3 +94,13 @@ fun formatRelativeTimestamp(context: Context, millis: Long, now: Long = System.c
 
     return "${SimpleDateFormat("dd MMM", Locale.getDefault()).format(date)}, $timeStr"
 }
+
+/** With the year, for dates that can be long ago. */
+fun formatFullDate(context: Context, millis: Long): String =
+    android.text.format.DateUtils.formatDateTime(
+        context,
+        millis,
+        android.text.format.DateUtils.FORMAT_SHOW_DATE or
+            android.text.format.DateUtils.FORMAT_SHOW_YEAR or
+            android.text.format.DateUtils.FORMAT_ABBREV_MONTH,
+    )

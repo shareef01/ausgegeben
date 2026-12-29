@@ -169,11 +169,12 @@ updates check the pending-write queue first and warn instead of discarding it. A
 submission journal makes a retried save idempotent: the same operation id always lands as
 the same document.
 
-**Conflict model, stated honestly.** Concurrent edits of the same transaction are
-last-writer-wins at document level. The rules refuse a revision older than the stored one,
-so a stale offline edit cannot overwrite a newer one. Equal revisions both land and the later
-commit wins. There is no field-level merge. Preferences are merged setting by setting; if two
-devices changed the same one, the newer change wins.
+**Conflict model, stated honestly.** An edit sends only the fields that changed, so two
+devices can change the amount and the note of the same transaction and keep both. If both
+change the same field, the later commit wins. The rules refuse a revision older than the
+stored one, so an offline edit made before the newest change is refused as a whole, even if it
+touches another field. Preferences are merged setting by setting; if two devices changed the
+same one, the newer change wins.
 
 **Verification.** Emulator tests cut the network with a TCP proxy mid-write and check that
 exactly one remote document results. Playwright covers multiple tabs, account switching and
@@ -223,8 +224,8 @@ are marked "upcoming" and left out of "spent so far". The
 
 - **Offline sync done properly.** Writing my own sync engine would have become the whole
   project.
-- **Security rules as the backend.** All authorisation is declarative and tested: 155 rule
-  tests run against the emulator, covering cross-account isolation, schema, revisions and the
+- **Security rules as the backend.** All authorisation is declarative and tested: the
+  rule tests run against the emulator, covering cross-account isolation, schema, revisions and the
   restore fence.
 - **Free to run.** The Spark plan means no billing, so the design keeps reads, writes and
   index fan-out inside the free quota (bounded snapshots, index exemptions on large fields).
@@ -285,7 +286,7 @@ Actively used and maintained. Releases are tagged on GitHub; the web app is depl
 Firebase Hosting.
 
 - Recurring transactions materialise when a client opens, not on a server schedule.
-- Concurrent edits are last-writer-wins per transaction; there is no merge UI.
+- When two devices change the same field of a transaction, the later commit wins; there is no merge UI.
 - Spending pace projects variable spending and adds fixed and scheduled commitments. When a
   manual payment and a recurring obligation could cover the same bill, the projection flags
   that uncertainty.

@@ -307,6 +307,9 @@ class AppRepository @Inject constructor(
         runSuspendCatching {
             recurringRepository.clearIssuesForOwner(deletedUid)
         }.onFailure { if (firstFailure == null) firstFailure = it }
+        runSuspendCatching {
+            preferenceManager.clearBackupReminder(deletedUid)
+        }.onFailure { if (firstFailure == null) firstFailure = it }
         if (uid() == null) {
             runSuspendCatching {
                 com.aus.ausgegeben.notification.ReminderScheduler.cancel(appContext)

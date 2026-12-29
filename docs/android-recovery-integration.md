@@ -11,7 +11,7 @@ the repository's locked Firebase CLI (`firebase-tools` `^15.32.1`, locked in `we
 No AVD or real Firebase credentials are needed. The runner starts Auth (9099) and
 Firestore (8080) for `demo-ausgegeben`, using the production `firestore.rules`.
 It forces Gradle to execute the test task and rejects missing/skipped scenarios.
-Ordinary Android unit runs skip these 15 tests when the emulator is absent.
+Ordinary Android unit runs skip these tests when the emulator is absent.
 
 ## Runner acceptance gate
 

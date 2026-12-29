@@ -2,6 +2,7 @@ package com.aus.ausgegeben.util
 
 import android.content.Context
 import android.content.Intent
+import android.content.IntentSender
 import androidx.core.content.FileProvider
 import com.aus.ausgegeben.R
 import com.aus.ausgegeben.data.AppRepository
@@ -22,7 +23,15 @@ object ExportUtils {
         /** True when the export hit the soft cap and [allowTruncated] was false. */
         val needsConfirm: Boolean = false,
         val exceedsAutomaticRestoreLimit: Boolean = false,
-    )
+    ) {
+        /** What to tell the user after [exportBackupJson]. */
+        val backupMessage: Int
+            get() = when {
+                !success -> R.string.settings_export_failed
+                exceedsAutomaticRestoreLimit -> R.string.settings_export_backup_oversize
+                else -> R.string.settings_export_backup_ok
+            }
+    }
 
     /**
      * Build and share a CSV of expenses. When the soft cap truncates history and
@@ -134,6 +143,7 @@ object ExportUtils {
                         if (size > RestoreUtils.MAX_BACKUP_FILE_BYTES) R.string.settings_export_backup_oversize_title
                         else R.string.settings_export_backup
                     },
+                    onTargetChosen = BackupSharedReceiver.sender(context, backupUid),
                 ) { repository.currentRecordAccountId == backupUid }
                 Result(success = true, exceedsAutomaticRestoreLimit = bytes > RestoreUtils.MAX_BACKUP_FILE_BYTES)
             } catch (cancelled: CancellationException) {
@@ -150,6 +160,7 @@ object ExportUtils {
         mimeType: String,
         content: String,
         titleForSize: (Long) -> Int,
+        onTargetChosen: IntentSender? = null,
         isOwner: () -> Boolean,
     ): Long {
         val file = createExportFile(context, displayName)
@@ -165,7 +176,7 @@ object ExportUtils {
             }
             withContext(Dispatchers.Main) {
                 check(isOwner()) { "AUTH_ACCOUNT_CHANGED" }
-                context.startActivity(Intent.createChooser(intent, context.getString(titleForSize(bytes))))
+                context.startActivity(Intent.createChooser(intent, context.getString(titleForSize(bytes)), onTargetChosen))
                 shared = true
             }
             return bytes

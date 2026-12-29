@@ -24,6 +24,7 @@ const CategoriesView = lazy(guardChunkImport(() => loadCategories().then((m) => 
 const SHELL_CHUNKS = [loadInsights, loadSettings, loadAddTransaction, loadCategories, loadRecurring];
 import { ToastHost } from '@/components/ToastHost';
 import { RecurringIssuesWarning } from '@/components/RecurringIssuesWarning';
+import { BackupReminderNotice } from '@/components/BackupReminderNotice';
 import { UnsavedExpensesWarning } from '@/components/UnsavedExpensesWarning';
 import { PwaUpdateBanner } from '@/components/PwaUpdateBanner';
 import { IconAdd, IconInsights, IconRecord, IconSettings } from '@/components/Icons';
@@ -382,6 +383,7 @@ export function MainShell({ storageNotices }: { storageNotices?: ReactNode }) {
 
         <UnsavedExpensesWarning onRetry={(unsaved) => setTxnOverlay({ type: 'retry', unsaved })} />
         <RecurringIssuesWarning />
+        <BackupReminderNotice />
         <PwaUpdateBanner />
 
         {/* Main content */}

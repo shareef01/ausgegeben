@@ -8,6 +8,7 @@ import {
   resetPersistentStorageEnabled,
   setPersistentAuthEnabled,
 } from '@/services/firebase';
+import { clearBackupReminder } from '@/services/backupReminder';
 import { clearStoredOnboarding } from '@/services/preferencesStore';
 import { clearStoredDraft } from '@/utils/draftStorage';
 import { useAuthStore } from '@/services/authStore';
@@ -33,6 +34,7 @@ export type LocalCleanupStepId =
   | 'all-time-history'
   | 'submission-journal'
   | 'onboarding-flag'
+  | 'backup-reminder'
   | 'auth-storage'
   | 'auth-persistence'
   | 'storage-preference';
@@ -79,6 +81,7 @@ export interface LocalCleanupDeps {
   clearAllTimeHistory: (uid: string) => Promise<boolean>;
   clearSubmissionJournal: (uid: string) => Promise<boolean>;
   clearOnboardingFlag: (uid: string) => boolean;
+  clearBackupReminder: (uid: string) => boolean;
   clearResidualAuthStorage: (uid?: string) => boolean;
   disableAuthPersistence: () => boolean;
   disableStoragePreference: (uid: string, grantId?: string | null) => boolean;
@@ -178,6 +181,7 @@ const defaultDeps: LocalCleanupDeps = {
   clearAllTimeHistory: (uid) => clearAllTimeHistory(uid),
   clearSubmissionJournal: (uid) => clearExpenseSubmissionJournal(uid),
   clearOnboardingFlag: (uid) => clearStoredOnboarding(uid),
+  clearBackupReminder: (uid) => clearBackupReminder(uid),
   clearResidualAuthStorage: (uid) => clearResidualAuthStorage(uid || null),
   // Returning false here means storage itself refused the write; that is not proof the
   // flag is gone, so cleanup reports it as a failed step instead of assuming success.
@@ -205,6 +209,7 @@ const STEPS_BY_MODE: Record<LocalCleanupMode, readonly LocalCleanupStepId[]> = {
     'all-time-history',
     'submission-journal',
     'onboarding-flag',
+    'backup-reminder',
     'auth-storage',
     'auth-persistence',
     'storage-preference',
@@ -272,6 +277,9 @@ async function runStep(
     }
     case 'onboarding-flag':
       if (!deps.clearOnboardingFlag(options.uid)) throw new Error('onboarding_flag_not_cleared');
+      return;
+    case 'backup-reminder':
+      if (!deps.clearBackupReminder(options.uid)) throw new Error('backup_reminder_not_cleared');
       return;
     case 'auth-storage':
       if (!deps.clearResidualAuthStorage(options.uid)) throw new Error('auth_storage_not_cleared');

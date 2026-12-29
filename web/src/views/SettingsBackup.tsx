@@ -1,4 +1,3 @@
-import { downloadBlob } from '@/utils/downloadBlob';
 import { useEffect, useRef, useState } from 'react';
 import { pluralKey, useTranslation } from '@/i18n';
 import { usePreferencesStore } from '@/services/preferencesStore';
@@ -6,10 +5,10 @@ import { useAuthStore } from '@/services/authStore';
 import { useToastStore } from '@/services/toastStore';
 import { toSyncedPreferences } from '@/services/preferencesSync';
 import { expenseRepository } from '@/repositories/expenseRepository';
-import { categoryBudgetRepository } from '@/services/categoryBudgets';
-import { recurringRepository } from '@/services/recurringRepository';
-import { createBackup, createBackupBlob, validateBackup, type AusgegebenBackup, type BackupSummary } from '@/services/backupFormat';
-import { MAX_BACKUP_FILE_BYTES, readAndValidateBackupFile, readMergeSettings, restoreBackup, type MergeSettings } from '@/services/backupRestore';
+import { exportAccountBackup, saveBackupFile } from '@/services/backupExport';
+import { useBackupReminder } from '@/services/backupReminder';
+import { type AusgegebenBackup, type BackupSummary } from '@/services/backupFormat';
+import { readAndValidateBackupFile, readMergeSettings, restoreBackup, type MergeSettings } from '@/services/backupRestore';
 import {
   executeReplace,
   getRestoreOperation,
@@ -23,11 +22,11 @@ import {
   type ReplacePlan,
 } from '@/services/backupReplace';
 import { formatAmount } from '@/utils/currency';
+import { formatFullDate } from '@/utils/periodUtils';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { IosSegmentedControl } from '@/components/IosSegmentedControl';
 import { SettingsRow } from '@/components/SettingsRow';
 import { IconAlertTriangle, IconShield, IconUpload } from '@/components/Icons';
-import packageJson from '../../package.json';
 import { canCancelSnapshotCapture, isRestoreQuotaError, RECOVERY_QUOTA_ERROR } from '@/services/restoreOperation';
 
 /**
@@ -38,10 +37,6 @@ import { canCancelSnapshotCapture, isRestoreQuotaError, RECOVERY_QUOTA_ERROR } f
  */
 export function useSettingsBackup() {
   const { t } = useTranslation();
-  const currency = usePreferencesStore((s) => s.currency);
-  const locale = usePreferencesStore((s) => s.locale);
-  const themeMode = usePreferencesStore((s) => s.themeMode);
-  const monthlyBudget = usePreferencesStore((s) => s.monthlyBudget);
   const user = useAuthStore((s) => s.user);
   const [showExportBackupTruncatedConfirm, setShowExportBackupTruncatedConfirm] = useState(false);
   const [pendingExportBackup, setPendingExportBackup] = useState<AusgegebenBackup | null>(null);
@@ -85,45 +80,12 @@ export function useSettingsBackup() {
   }, [user]);
 
   const downloadBackup = (backup: AusgegebenBackup, truncated: boolean) => {
-    const blob = createBackupBlob(backup);
-    downloadBlob(blob, `ausgegeben-backup-${new Date().toISOString().slice(0, 10)}.json`);
-    const message = blob.size > MAX_BACKUP_FILE_BYTES ? 'settingsExportBackupOversize' :
-      truncated ? 'settingsExportBackupTruncated' : 'settingsExportBackupOk';
-    useToastStore.getState().show(t(message));
+    if (user) useToastStore.getState().show(t(saveBackupFile(user.uid, backup, truncated)));
   };
 
   const exportBackup = async () => {
-    const exportUid = useAuthStore.getState().user?.uid;
-    if (!exportUid) return;
-    try {
-      const expenses = await expenseRepository.getAllExpensesForBackup();
-      const categories = await expenseRepository.getAllCategoriesFromServer();
-      const categoryBudgets = await categoryBudgetRepository.getAll(exportUid, true);
-      const recurringTemplates = await recurringRepository.getAll(exportUid, true);
-      const recurringReceipts = await recurringRepository.getAllReceipts(exportUid, true);
-      if (useAuthStore.getState().user?.uid !== exportUid) throw new Error('AUTH_ACCOUNT_CHANGED');
-      const backup = createBackup({
-        categoryBudgets,
-        recurring: {
-          templates: recurringTemplates,
-          receipts: recurringReceipts,
-        },
-        preferences: {
-          currency,
-          monthlyBudget,
-          locale,
-          themeMode,
-          preferencesUpdatedAt: usePreferencesStore.getState().preferencesUpdatedAt,
-        },
-        categories,
-        expenses,
-        appVersion: packageJson.version,
-      });
-      if (!validateBackup(backup).valid) throw new Error('BACKUP_EXPORT_UNSUPPORTED_DATA');
-      downloadBackup(backup, false);
-    } catch {
-      useToastStore.getState().show(t('settingsExportFailed'));
-    }
+    const message = await exportAccountBackup();
+    if (message) useToastStore.getState().show(t(message));
   };
 
   const handleRestoreFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -410,9 +372,13 @@ export function ReplaceUnresolvedBanner({ backup }: { backup: SettingsBackupStat
 export function SettingsBackupRows({ backup }: { backup: SettingsBackupState }) {
   const { t } = useTranslation();
   const { exportBackup, unresolvedOp, restoreFileInputRef, handleRestoreFileSelected, replaceFileInputRef, handleReplaceFileSelected } = backup;
+  const exportedAt = useBackupReminder(useAuthStore((s) => s.user?.uid))?.exportedAt;
+  const exportSubtitle = exportedAt
+    ? `${t('backupLastExported', { date: formatFullDate(exportedAt) })} ${t('settingsExportBackupSub')}`
+    : t('settingsExportBackupSub');
   return (
     <>
-      <SettingsRow icon={IconShield} iconTint="accent" title={t('settingsExportBackup')} subtitle={t('settingsExportBackupSub')} onClick={() => void exportBackup()} />
+      <SettingsRow icon={IconShield} iconTint="accent" title={t('settingsExportBackup')} subtitle={exportSubtitle} onClick={() => void exportBackup()} />
       <SettingsRow
         icon={IconUpload}
         iconTint="neutral"

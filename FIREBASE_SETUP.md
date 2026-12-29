@@ -21,6 +21,9 @@ Rules and indexes go together — several rule-gated aggregate queries depend on
 composite indexes including the aggregated field; deploying rules alone can
 leave those queries failing with FAILED_PRECONDITION.
 
+Afterwards run `npm run check:rules` in `web/`. It compares the live rules with the
+repository and changes nothing.
+
 Build variants: `assembleProdDebug` (default CI) and `assembleProdRelease` (signed, used by the release workflow). To test against local emulators instead of production, see the emulator section below.
 
 Release builds **fail** if `google-services.json` still contains placeholder `YOUR_*` values. Debug may auto-copy from `app/google-services.json.example` so the project compiles.

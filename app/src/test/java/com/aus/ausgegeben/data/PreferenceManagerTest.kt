@@ -98,6 +98,24 @@ class PreferenceManagerTest {
         assertTrue(manager.sentPreferences().isEmpty())
     }
 
+    /** OPS-002: signing out must not make the app ask again; deleting the account clears it. */
+    @Test
+    fun backupReminder_isPerAccount_andOnlyAccountDeletionClearsIt() = runTest {
+        val manager = newManager()
+        manager.snoozeBackupReminder("a", now = 1_000)
+        manager.recordBackupExported("b", now = 2_000)
+        manager.clearAccountLocalState()
+
+        val later = newManager()
+        assertEquals(BackupReminder(null, 1_000 + BACKUP_SNOOZE_MS), later.backupReminder("a").first())
+        assertEquals(BackupReminder(2_000), later.backupReminder("b").first())
+        later.recordBackupExported("a", now = 3_000)
+        assertEquals(BackupReminder(3_000), later.backupReminder("a").first())
+        later.clearBackupReminder("a")
+        assertEquals(BackupReminder(), later.backupReminder("a").first())
+        assertEquals(BackupReminder(2_000), later.backupReminder("b").first())
+    }
+
     /** SYNC-005: the app can end after the account took a change and before it hears so. */
     @Test
     fun aSettingSwitchedBackAfterAnUnansweredWrite_isStillAChange() = runTest {
