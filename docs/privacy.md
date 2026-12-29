@@ -75,6 +75,15 @@ can require signing back in and retrying. The Web app separately reports incompl
 cleanup. Account deletion does not guarantee erasure of device caches, browser data that
 the app cannot inspect, or copies you previously saved or shared.
 
+## Deleted transactions
+
+Deleting a transaction hides it everywhere at once. The next time the web app or the Android
+app starts online with that account, its amount, note and date are overwritten on the server.
+What stays is an empty row with its ID, category, type and revision, so that your other
+devices learn of the deletion. Another device can hold the old content in its local cache
+until it next synchronizes. Backup files and exports you saved earlier are not changed.
+Transactions that Ausgegeben's former backend marked as deleted are kept as they are.
+
 ## Optional diagnostics
 
 Web crash reporting is off by default. Where an endpoint is configured and reporting is
