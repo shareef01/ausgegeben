@@ -10,6 +10,7 @@ import {
   mergePreferences,
   mergeUnreadEdits,
   prefsSnapshotAction,
+  settleBase,
   type SyncedPreferenceField,
 } from '@/services/prefsSnapshotPolicy';
 import {
@@ -25,6 +26,8 @@ export const PREFS_SYNC_ERROR_NETWORK = 'network';
 export const PREFS_SYNC_ERROR_GENERIC = 'generic';
 
 const PREFS_READY_TIMEOUT_MS = 8_000;
+/** More writes than this without a single answer are not worth remembering. */
+const MAX_SENT = 5;
 
 const VALID_LOCALES = new Set(['en', 'de']);
 const VALID_CURRENCIES = new Set(['EUR', 'USD', 'GBP', 'CHF']);
@@ -61,6 +64,8 @@ let heldSnapshot: SyncedPreferences | null = null;
 let authoritativeRead = false;
 /** The account's document as last read or written here: what local changes are measured against. */
 let base: SyncedPreferences | null = null;
+/** Settings sent from here whose outcome is not known; see settleBase. */
+let sent: SyncedPreferences[] = [];
 /** Settings the user changed before `authoritativeRead`; merged on the first read. */
 let unreadEdits = new Set<SyncedPreferenceField>();
 /**
@@ -188,7 +193,7 @@ function writeRemote(uid: string): Promise<void> {
     pushInFlight = null;
     if (!current()) return;
     const held = heldSnapshot;
-    const unsent = held && base ? adoptRemote(held, base) : false;
+    const unsent = held && base ? adoptRemote(held) : false;
     const again = pushAgain || unsent;
     heldSnapshot = null;
     pushAgain = false;
@@ -220,8 +225,11 @@ async function pushOnce(uid: string, current: () => boolean): Promise<void> {
       // Firestore retries this callback if another device commits between the read and the
       // write, so the merge always starts from the document it replaces.
       if (remote && sentBase) {
-        const merged = mergePreferences(sentBase, payload, remote);
-        if (merged !== remote) transaction.set(ref, merged, { merge: true });
+        const merged = mergePreferences(settleBase(sentBase, sent, remote), payload, remote);
+        if (merged !== remote) {
+          if (current()) sent = [...sent.filter((write) => write !== payload), payload].slice(-MAX_SENT);
+          transaction.set(ref, merged, { merge: true });
+        }
         return merged;
       }
       // Never synced here: strict first-writer-wins, so stale payloads cannot win.
@@ -255,14 +263,18 @@ function applyRemote(remote: SyncedPreferences): void {
 }
 
 /**
- * Take over the account's document without losing changes made here after `since`.
- * Returns whether some of those still have to be written.
+ * Take over the account's document without losing changes made here after `written`, the
+ * settings a finished write sent, or else since the document was last seen here. Returns
+ * whether some of those changes still have to be written.
  */
-function adoptRemote(remote: SyncedPreferences, since: SyncedPreferences): boolean {
+function adoptRemote(remote: SyncedPreferences, written?: SyncedPreferences): boolean {
   // Snapshots held during a write can be older than its result; every revision is higher.
   if (base && remote.updatedAt < base.updatedAt) return false;
+  const since = written ?? settleBase(base ?? remote, sent, remote);
   const merged = mergePreferences(since, toSyncedPreferences(usePreferencesStore.getState()), remote);
   base = remote;
+  // A snapshot older than a write says nothing about it; the result of a later write does.
+  sent = written ? [] : sent.filter((write) => write.updatedAt > remote.updatedAt);
   applyRemote(merged);
   lastWrittenAt = remote.updatedAt;
   return merged !== remote;
@@ -370,7 +382,7 @@ export const preferencesSync = {
         if (remote && pushInFlight) {
           heldSnapshot = remote;
         } else if (remote && base) {
-          if (adoptRemote(remote, base)) void writeRemote(uid);
+          if (adoptRemote(remote)) void writeRemote(uid);
         } else if (firstRead && remote && unreadEdits.size > 0) {
           // Settings were changed before the cloud document was read (recovery
           // "continue with this device", or a change during a slow first load). Plain
@@ -432,11 +444,14 @@ export const preferencesSync = {
     useAuthStore.getState().setSyncError(null);
     // Same account, same unread edits: a retry must not forget what the user changed.
     const pendingEdits = unreadEdits;
-    const synced = activeUid === uid ? base : null;
+    const sameAccount = activeUid === uid;
+    const synced = sameAccount ? base : null;
+    const unanswered = sameAccount ? sent : [];
     this.stop();
     this.start(uid);
     unreadEdits = pendingEdits;
     base = synced;
+    sent = unanswered;
   },
 
   /**
@@ -478,6 +493,7 @@ export const preferencesSync = {
     authoritativeRead = false;
     unreadEdits = new Set();
     base = null;
+    sent = [];
     usePreferencesStore.getState().endPreferences();
   },
 };

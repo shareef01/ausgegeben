@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
@@ -149,9 +150,8 @@ class PreferencesCloudSync @Inject constructor(
                         readyAfterSnapshot = false
                         return@launch
                     }
-                    val base = if (bound) preferenceManager.preferencesBase() else null
-                    if (base != null) {
-                        if (adoptRemote(remote, base) && current()) push(uid, session)
+                    if (bound && preferenceManager.preferencesBase() != null) {
+                        if (adoptRemote(remote) && current()) push(uid, session)
                         return@launch
                     }
                     when (prefsSyncAction(remote.updatedAt, localAt, bound)) {
@@ -236,11 +236,12 @@ class PreferencesCloudSync @Inject constructor(
     }
 
     /** See [PreferenceManager.adoptSyncedPreferences]. */
-    private suspend fun adoptRemote(remote: SyncedPreferences, since: SyncedPreferences): Boolean {
+    private suspend fun adoptRemote(remote: SyncedPreferences, written: SyncedPreferences? = null): Boolean {
+        val language = preferenceManager.languageFlow.first()
         val previousWrite = lastWrittenAt
         lastWrittenAt = maxOf(previousWrite, remote.updatedAt)
         val unsent = try {
-            preferenceManager.adoptSyncedPreferences(remote, since)
+            preferenceManager.adoptSyncedPreferences(remote, written)
         } catch (e: PrefsCrypto.SealedValueUnreadableException) {
             Log.w(TAG, "local preferences unreadable; keeping them", e)
             lastWrittenAt = previousWrite
@@ -249,7 +250,7 @@ class PreferencesCloudSync @Inject constructor(
         }
         preferenceManager.setLastCloudSyncAt(System.currentTimeMillis())
         _syncError.value = null
-        if (remote.locale != since.locale) applyLocale(preferenceManager.languageFlow.first())
+        preferenceManager.languageFlow.first().let { if (it != language) applyLocale(it) }
         return unsent
     }
 
@@ -270,6 +271,7 @@ class PreferencesCloudSync @Inject constructor(
         }
         if (payload.updatedAt == lastWrittenAt) return
         val base = if (preferenceManager.preferencesBoundUid() == uid) preferenceManager.preferencesBase() else null
+        val sent = preferenceManager.sentPreferences()
         _syncing.value = true
         try {
             val ref = firestore
@@ -284,8 +286,13 @@ class PreferencesCloudSync @Inject constructor(
                 // Firestore retries this callback when another device commits first, so the
                 // merge always starts from the document it replaces.
                 if (remote != null && base != null) {
-                    mergePreferences(base, payload, remote).also { merged ->
-                        if (merged !== remote) transaction.set(ref, merged.toFirestoreMap(), SetOptions.merge())
+                    mergePreferences(settleBase(base, sent, remote), payload, remote).also { merged ->
+                        if (merged !== remote) {
+                            // Stored first: the app can end before the answer arrives. This runs
+                            // on Firestore's own background thread.
+                            runBlocking { preferenceManager.recordSentPreferences(payload) }
+                            transaction.set(ref, merged.toFirestoreMap(), SetOptions.merge())
+                        }
                     }
                 } else if (remote != null && remote.updatedAt >= payload.updatedAt) {
                     // Never synced here. Equal clocks are first-writer-wins, so the result is
@@ -305,7 +312,7 @@ class PreferencesCloudSync @Inject constructor(
             // Measured against what was sent: a change made since then stays, and its own
             // timestamp brings the collector above back here.
             if (winner != null) {
-                adoptRemote(winner, since = payload)
+                adoptRemote(winner, written = payload)
             } else {
                 preferenceManager.setLastCloudSyncAt(System.currentTimeMillis())
                 _syncError.value = null

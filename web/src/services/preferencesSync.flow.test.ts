@@ -323,6 +323,29 @@ describe('settings changed on two devices', () => {
     expect(store()).toMatchObject({ dailyReminder: false, monthlyBudget: 900 });
     expect(fake.remoteDoc).toMatchObject({ dailyReminder: false, monthlyBudget: 900 });
   });
+
+  it.each(['the connection is lost', 'the user retries'])(
+    'a setting switched back is kept when %s before the first change is confirmed', async (cause) => {
+      await synced();
+      let fail = () => {};
+      fake.txGate = new Promise<void>((_resolve, reject) => { fail = () => reject(new Error('connection lost')); });
+      store().setDailyReminder(true);
+      await flush();
+      expect(fake.remoteDoc).toMatchObject({ dailyReminder: true });
+      fake.txGate = null;
+      if (cause === 'the user retries') preferencesSync.retry();
+      fail();
+      await flush();
+      offline();
+      store().setDailyReminder(false);
+      await flush();
+      // An answer from before the write must not settle it.
+      if (cause === 'the connection is lost') fake.next!(snapshot({ ...cloud }));
+      await reconnect({ ...fake.remoteDoc!, monthlyBudget: 900, updatedAt: Date.now() + 60_000 });
+
+      expect(store()).toMatchObject({ dailyReminder: false, monthlyBudget: 900 });
+      expect(fake.remoteDoc).toMatchObject({ dailyReminder: false, monthlyBudget: 900 });
+    });
 });
 
 describe('continue with this device', () => {

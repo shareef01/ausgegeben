@@ -2043,6 +2043,15 @@ class FirestoreEmulatorRecoveryTest {
                 bothHold("round $round", 900.0 + round, reminder)
                 sync.stop()
             }
+            // The account took "on", but the session ended before the answer; then switched off.
+            preferenceManager.updateDailyReminder(true)
+            val arrived = preferenceManager.snapshotSyncedPreferences()
+            preferenceManager.recordSentPreferences(arrived)
+            ref.update(mapOf("dailyReminder" to true, "updatedAt" to arrived.updatedAt)).await()
+            preferenceManager.updateDailyReminder(false)
+            sync.start(uid, scope)
+            bothHold("unanswered write", 901.0, false)
+            sync.stop()
             // Switched on and straight back off while connected.
             sync.start(uid, scope)
             until("connected") { sync.preferencesReady.value }

@@ -58,3 +58,25 @@ fun mergePreferences(base: SyncedPreferences, local: SyncedPreferences, remote: 
     )
     return if (merged == remote) remote else merged.copy(updatedAt = maxOf(local.updatedAt, remote.updatedAt + 1))
 }
+
+/**
+ * [base] after writes whose outcome this device never learned, because the connection, the
+ * session or the app ended first. Where the account holds a value sent from here, that write
+ * arrived: later changes are measured against it. Otherwise switching the setting back would
+ * look like no change and be lost. Same as settleBase on web.
+ */
+fun settleBase(base: SyncedPreferences, sent: List<SyncedPreferences>, remote: SyncedPreferences): SyncedPreferences {
+    fun <T> settled(field: (SyncedPreferences) -> T): T =
+        if (sent.any { field(it) == field(remote) }) field(remote) else field(base)
+    val reminder = settled { it.reminderHour to it.reminderMinute }
+    return base.copy(
+        currency = settled { it.currency },
+        locale = settled { it.locale },
+        themeMode = settled { it.themeMode },
+        dailyReminder = settled { it.dailyReminder },
+        reminderHour = reminder.first,
+        reminderMinute = reminder.second,
+        analyticsPeriod = settled { it.analyticsPeriod },
+        monthlyBudget = settled { it.monthlyBudget },
+    )
+}

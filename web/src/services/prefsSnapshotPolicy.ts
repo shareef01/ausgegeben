@@ -139,3 +139,22 @@ export function mergePreferences(
   merged.updatedAt = Math.max(local.updatedAt, remote.updatedAt + 1);
   return merged;
 }
+
+/**
+ * `base` after writes whose outcome this device never learned, because the connection or the
+ * session ended first. Where the account holds a value sent from here, that write arrived:
+ * later changes are measured against it. Otherwise switching the setting back would look like
+ * no change and be lost. Same as settleBase in PrefsLww.kt.
+ */
+export function settleBase(
+  base: SyncedPreferences,
+  sent: readonly SyncedPreferences[],
+  remote: SyncedPreferences,
+): SyncedPreferences {
+  const settled: SyncedPreferences = { ...base };
+  for (const group of PREFERENCE_GROUPS) {
+    if (!sent.some((write) => group.every((field) => write[field] === remote[field]))) continue;
+    for (const field of group) (settled as Record<SyncedPreferenceField, unknown>)[field] = remote[field];
+  }
+  return settled;
+}
