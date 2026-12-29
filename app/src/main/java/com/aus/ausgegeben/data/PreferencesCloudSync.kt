@@ -15,16 +15,18 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Last-write-wins sync for settings prefs — same doc as web:
+ * Field-by-field sync for settings prefs (see [mergePreferences]) — same doc as web:
  * `users/{uid}/settings/preferences`
  */
 @Singleton
@@ -38,7 +40,12 @@ class PreferencesCloudSync @Inject constructor(
     private var pushJob: Job? = null
     private var activeUid: String? = null
     private var activeScope: CoroutineScope? = null
-    @Volatile private var suppressPush = false
+    /**
+     * One write or snapshot at a time: a change made during a write is measured against its
+     * outcome. Otherwise switching a setting and straight back would look like no change.
+     * One per session, so a write stuck in the previous account cannot hold up the next.
+     */
+    private var lock = Mutex()
     @Volatile private var lastWrittenAt = 0L
     @Volatile private var authoritativeRead = false
     /**
@@ -51,11 +58,6 @@ class PreferencesCloudSync @Inject constructor(
      * as web preferencesSync.ts `sessionGeneration`.
      */
     @Volatile private var generation = 0L
-
-    private data class CommitResult(
-        val wrote: Boolean,
-        val winner: SyncedPreferences,
-    )
 
     private val _syncError = MutableStateFlow<String?>(null)
     /** Non-null when the last push/pull to `users/{uid}/settings/preferences` failed. */
@@ -93,6 +95,8 @@ class PreferencesCloudSync @Inject constructor(
         stop()
         activeUid = uid
         activeScope = scope
+        val sessionLock = Mutex()
+        lock = sessionLock
         _preferencesReady.value = false
         val session = generation
         fun current() = session == generation && activeUid == uid
@@ -112,6 +116,7 @@ class PreferencesCloudSync @Inject constructor(
             }
             scope.launch(Dispatchers.IO) {
                 var readyAfterSnapshot = true
+                sessionLock.lock()
                 try {
                     if (!current()) return@launch
                     val localAt = preferenceManager.preferencesUpdatedAt()
@@ -126,7 +131,7 @@ class PreferencesCloudSync @Inject constructor(
                             authoritativeRead = true
                             // No cloud document: this device's values become the account's.
                             preferenceManager.bindPreferencesTo(uid)
-                            snapshotForPush()?.let { writeRemote(uid, it, session) }
+                            push(uid, session)
                         } else {
                             readyAfterSnapshot = false
                         }
@@ -144,8 +149,13 @@ class PreferencesCloudSync @Inject constructor(
                         readyAfterSnapshot = false
                         return@launch
                     }
+                    val base = if (bound) preferenceManager.preferencesBase() else null
+                    if (base != null) {
+                        if (adoptRemote(remote, base) && current()) push(uid, session)
+                        return@launch
+                    }
                     when (prefsSyncAction(remote.updatedAt, localAt, bound)) {
-                        PrefsLwwAction.APPLY_REMOTE -> applyRemote(
+                        PrefsLwwAction.APPLY_REMOTE, PrefsLwwAction.HOLD -> applyRemote(
                             if (bound) {
                                 remote
                             } else {
@@ -155,23 +165,23 @@ class PreferencesCloudSync @Inject constructor(
                                         preferenceManager.onboardingCompleteFlow.first(),
                                 )
                             },
+                            base = remote,
                         )
-                        PrefsLwwAction.PUSH_LOCAL -> snapshotForPush()?.let { writeRemote(uid, it, session) }
-                        PrefsLwwAction.HOLD -> _syncError.value = null
+                        PrefsLwwAction.PUSH_LOCAL -> push(uid, session)
                     }
                     if (!bound && current()) preferenceManager.bindPreferencesTo(uid)
                 } finally {
+                    sessionLock.unlock()
                     if (readyAfterSnapshot && current()) _preferencesReady.value = true
                 }
             }
         }
 
         pushJob = scope.launch(Dispatchers.IO) {
-            preferenceManager.preferencesUpdatedAtFlow.collectLatest { at ->
-                if (suppressPush || activeUid != uid) return@collectLatest
-                if (!authoritativeRead) return@collectLatest
-                if (at <= lastWrittenAt) return@collectLatest
-                snapshotForPush()?.let { writeRemote(uid, it, session) }
+            preferenceManager.preferencesUpdatedAtFlow.conflate().collect { at ->
+                if (activeUid != uid || !authoritativeRead) return@collect
+                // Values taken over from the account carry its revision and need no write.
+                sessionLock.withLock { if (at > lastWrittenAt) push(uid, session) }
             }
         }
     }
@@ -184,7 +194,6 @@ class PreferencesCloudSync @Inject constructor(
         pushJob = null
         activeUid = null
         activeScope = null
-        suppressPush = false
         lastWrittenAt = 0L
         authoritativeRead = false
         _syncError.value = null
@@ -196,9 +205,12 @@ class PreferencesCloudSync @Inject constructor(
         val uid = activeUid ?: return
         val scope = activeScope ?: return
         val session = generation
+        val sessionLock = lock
         scope.launch(Dispatchers.IO) {
-            lastWrittenAt = 0L
-            snapshotForPush()?.let { writeRemote(uid, it, session) }
+            sessionLock.withLock {
+                lastWrittenAt = 0L
+                push(uid, session)
+            }
         }
     }
 
@@ -215,34 +227,49 @@ class PreferencesCloudSync @Inject constructor(
         }
     }
 
-    private suspend fun applyRemote(remote: SyncedPreferences) {
-        suppressPush = true
+    private suspend fun applyRemote(remote: SyncedPreferences, base: SyncedPreferences) {
         lastWrittenAt = remote.updatedAt
-        try {
-            preferenceManager.applySyncedPreferences(remote)
-            preferenceManager.setLastCloudSyncAt(System.currentTimeMillis())
-            _syncError.value = null
-            withContext(Dispatchers.Main) {
-                AppCompatDelegate.setApplicationLocales(
-                    LocaleListCompat.forLanguageTags(remote.locale),
-                )
-            }
-        } finally {
-            suppressPush = false
-        }
+        preferenceManager.applySyncedPreferences(remote, base)
+        preferenceManager.setLastCloudSyncAt(System.currentTimeMillis())
+        _syncError.value = null
+        applyLocale(remote.locale)
     }
 
-    private suspend fun writeRemote(uid: String, prefs: SyncedPreferences, session: Long) {
+    /** See [PreferenceManager.adoptSyncedPreferences]. */
+    private suspend fun adoptRemote(remote: SyncedPreferences, since: SyncedPreferences): Boolean {
+        val previousWrite = lastWrittenAt
+        lastWrittenAt = maxOf(previousWrite, remote.updatedAt)
+        val unsent = try {
+            preferenceManager.adoptSyncedPreferences(remote, since)
+        } catch (e: PrefsCrypto.SealedValueUnreadableException) {
+            Log.w(TAG, "local preferences unreadable; keeping them", e)
+            lastWrittenAt = previousWrite
+            _syncError.value = SYNC_ERROR_GENERIC
+            return false
+        }
+        preferenceManager.setLastCloudSyncAt(System.currentTimeMillis())
+        _syncError.value = null
+        if (remote.locale != since.locale) applyLocale(preferenceManager.languageFlow.first())
+        return unsent
+    }
+
+    private suspend fun applyLocale(tag: String) = withContext(Dispatchers.Main) {
+        AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(tag))
+    }
+
+    /** Write this device's settings to the account. Only called while holding [lock]. */
+    private suspend fun push(uid: String, session: Long) {
         fun current() = session == generation && activeUid == uid
         if (!current()) return
         // Rules require email_verified — keep local-only until the user confirms.
         if (firebaseAuth.currentUser?.isEmailVerified != true) return
-        var payload = prefs
+        var payload = snapshotForPush() ?: return
         if (payload.updatedAt <= 0L) {
             val stamped = preferenceManager.ensurePreferencesTimestamp()
             payload = snapshotForPush()?.copy(updatedAt = stamped) ?: return
         }
         if (payload.updatedAt == lastWrittenAt) return
+        val base = if (preferenceManager.preferencesBoundUid() == uid) preferenceManager.preferencesBase() else null
         _syncing.value = true
         try {
             val ref = firestore
@@ -250,33 +277,39 @@ class PreferencesCloudSync @Inject constructor(
                 .document(uid)
                 .collection(FirestorePaths.SETTINGS_COLLECTION)
                 .document(FirestorePaths.PREFERENCES_DOC)
-            val result = firestore.runTransaction { transaction ->
+            val winner = firestore.runTransaction { transaction ->
                 val rawDoc = transaction.get(ref).data
                 val remote = parseRemote(rawDoc)
                 val rawUpdatedAt = (rawDoc?.get("updatedAt") as? Number)?.toLong() ?: 0L
-                // Firestore retries this callback when another device commits first.
-                // Equal clocks are first-writer-wins, so the result is deterministic
-                // and a delayed stale write can never overwrite a newer document.
-                if (remote != null && remote.updatedAt >= payload.updatedAt) {
-                    CommitResult(wrote = false, winner = remote)
+                // Firestore retries this callback when another device commits first, so the
+                // merge always starts from the document it replaces.
+                if (remote != null && base != null) {
+                    mergePreferences(base, payload, remote).also { merged ->
+                        if (merged !== remote) transaction.set(ref, merged.toFirestoreMap(), SetOptions.merge())
+                    }
+                } else if (remote != null && remote.updatedAt >= payload.updatedAt) {
+                    // Never synced here. Equal clocks are first-writer-wins, so the result is
+                    // deterministic and a delayed stale write cannot overwrite a newer document.
+                    remote
                 } else if (remote == null && rawDoc != null && rawUpdatedAt >= payload.updatedAt) {
                     // Forward-compat guard: newer client wrote an unrecognized enum value.
-                    CommitResult(wrote = false, winner = payload)
+                    null
                 } else {
                     transaction.set(ref, payload.toFirestoreMap(), SetOptions.merge())
-                    CommitResult(wrote = true, winner = payload)
+                    payload
                 }
             }.await()
             // Signed out or switched account while the transaction ran: its result
             // belongs to the previous session.
             if (!current()) return
-            if (result.wrote) {
-                lastWrittenAt = result.winner.updatedAt
-            } else if (result.winner != payload && result.winner.updatedAt >= preferenceManager.preferencesUpdatedAt()) {
-                applyRemote(result.winner)
+            // Measured against what was sent: a change made since then stays, and its own
+            // timestamp brings the collector above back here.
+            if (winner != null) {
+                adoptRemote(winner, since = payload)
+            } else {
+                preferenceManager.setLastCloudSyncAt(System.currentTimeMillis())
+                _syncError.value = null
             }
-            preferenceManager.setLastCloudSyncAt(System.currentTimeMillis())
-            _syncError.value = null
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (e: Exception) {

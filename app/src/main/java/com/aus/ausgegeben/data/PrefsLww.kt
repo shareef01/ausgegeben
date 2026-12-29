@@ -25,3 +25,36 @@ fun prefsLwwAction(remoteUpdatedAt: Long, localUpdatedAt: Long): PrefsLwwAction 
  */
 fun prefsSyncAction(remoteUpdatedAt: Long, localUpdatedAt: Long, localBoundToAccount: Boolean): PrefsLwwAction =
     if (!localBoundToAccount) PrefsLwwAction.APPLY_REMOTE else prefsLwwAction(remoteUpdatedAt, localUpdatedAt)
+
+/**
+ * Settings after this device's changes meet the account's document (SYNC-005).
+ *
+ * [base] is the document as this device last saw it. A setting only one side has changed since
+ * then keeps that change; if both changed it, the newer side wins. Sending the whole document
+ * instead let an offline theme change put an old budget or currency back.
+ *
+ * Returns [remote] itself when this device has nothing to add. Same as mergePreferences in
+ * web/src/services/prefsSnapshotPolicy.ts.
+ */
+fun mergePreferences(base: SyncedPreferences, local: SyncedPreferences, remote: SyncedPreferences): SyncedPreferences {
+    fun <T> pick(field: (SyncedPreferences) -> T): T {
+        val changedHere = field(local) != field(base)
+        val changedThere = field(remote) != field(base)
+        return if (changedHere && (!changedThere || local.updatedAt > remote.updatedAt)) field(local) else field(remote)
+    }
+    // Hour and minute are set in one step; half of each device's time would make a third.
+    val reminder = pick { it.reminderHour to it.reminderMinute }
+    val merged = remote.copy(
+        currency = pick { it.currency },
+        locale = pick { it.locale },
+        themeMode = pick { it.themeMode },
+        // One-way, matching applySyncedPreferences.
+        onboardingComplete = remote.onboardingComplete || local.onboardingComplete,
+        dailyReminder = pick { it.dailyReminder },
+        reminderHour = reminder.first,
+        reminderMinute = reminder.second,
+        analyticsPeriod = pick { it.analyticsPeriod },
+        monthlyBudget = pick { it.monthlyBudget },
+    )
+    return if (merged == remote) remote else merged.copy(updatedAt = maxOf(local.updatedAt, remote.updatedAt + 1))
+}

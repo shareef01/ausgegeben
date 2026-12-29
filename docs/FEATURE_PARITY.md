@@ -17,6 +17,6 @@
 | **Export & Backup / Replace** | Hardened CSV export, JSON backup export (server categories), Merge restore, Replace with rollback | Hardened CSV export, JSON backup export, Merge restore, Replace with rollback | Full parity |
 | **Daily Reminders** | Explicitly documented as Android-only (browser push not used) | WorkManager daily reminder with customizable time | Intentional platform difference |
 | **Offline Persistence & Sync** | Opt-in Trusted Device IndexedDB cache, instant offline queue (`graceMs = 0`), pending writes banner, PWA update prompt | Persistent Firestore disk cache, `"Pending sync"` badge, failed-queued-write snackbar, `MetadataChanges.INCLUDE` prefs sync | Full parity |
-| **Settings on a new device** | Pre-read local edits merge field by field into the account document | Account document wins the first sync on a device (account-bound sealed key, v2.2.2); last-write-wins afterwards | Same outcome: a fresh install never overwrites the account's settings |
+| **Settings on a new device** | Pre-read local edits merge field by field into the account document | Account document wins the first sync on a device (account-bound sealed key, v2.2.2); merged setting by setting afterwards, as on Web | Same outcome: a fresh install never overwrites the account's settings |
 
 _Verified in the [2026-12 release audit](audits/2026-12-release-audit.md): identical totals, budgets and recurring templates on both clients for the same account, and Android ↔ web sync in both directions._

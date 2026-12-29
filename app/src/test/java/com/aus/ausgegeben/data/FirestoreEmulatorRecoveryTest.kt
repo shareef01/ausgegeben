@@ -2006,6 +2006,59 @@ class FirestoreEmulatorRecoveryTest {
         assertEquals(com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED, lateEdit?.code)
     }
 
+    /** SYNC-005: an offline change used to send every setting, old ones included. */
+    @Test
+    fun sync005_settingsChangedOnTwoDevicesBothStay() = runRecoveryTest {
+        val ref = recUser.collection("settings").document("preferences")
+        val account = mapOf(
+            "currency" to "CHF", "locale" to "en", "themeMode" to "light", "onboardingComplete" to true,
+            "dailyReminder" to false, "reminderHour" to 7, "reminderMinute" to 30, "analyticsPeriod" to "all_time",
+            "monthlyBudget" to 500.0, "updatedAt" to 1_000L,
+        )
+        ref.set(account).await()
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+        val sync = PreferencesCloudSync(preferenceManager, firestoreClient, firebaseAuth)
+        suspend fun until(what: String, reached: suspend () -> Boolean) = try {
+            withTimeout(15_000) { while (!reached()) kotlinx.coroutines.delay(20) }
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+            throw AssertionError("$what: server ${ref.get(Source.SERVER).await().data}, here ${preferenceManager.snapshotSyncedPreferences()}", e)
+        }
+        suspend fun bothHold(what: String, budget: Double, reminder: Boolean) = until(what) {
+            val server = ref.get(Source.SERVER).await()
+            val here = preferenceManager.snapshotSyncedPreferences()
+            server.getDouble("monthlyBudget") == budget && server.getBoolean("dailyReminder") == reminder &&
+                here.monthlyBudget == budget && here.dailyReminder == reminder
+        }
+        try {
+            sync.start(uid, scope)
+            until("first sync") { preferenceManager.preferencesBase() != null && preferenceManager.preferencesBoundUid() == uid }
+            sync.stop()
+            // Changed here while offline, then on another device: once later, once earlier than here.
+            for ((round, lead) in listOf(60_000L, -60_000L).withIndex()) {
+                val reminder = round == 0
+                preferenceManager.updateDailyReminder(reminder)
+                val at = maxOf(preferenceManager.preferencesUpdatedAt() + lead, ref.get(Source.SERVER).await().getLong("updatedAt")!! + 1)
+                ref.update(mapOf("monthlyBudget" to 900.0 + round, "updatedAt" to at)).await()
+                sync.start(uid, scope)
+                bothHold("round $round", 900.0 + round, reminder)
+                sync.stop()
+            }
+            // Switched on and straight back off while connected.
+            sync.start(uid, scope)
+            until("connected") { sync.preferencesReady.value }
+            preferenceManager.updateDailyReminder(true)
+            kotlinx.coroutines.delay(5)
+            preferenceManager.updateDailyReminder(false)
+            kotlinx.coroutines.delay(1_500)
+            bothHold("switched back", 901.0, false)
+            assertEquals("CHF", ref.get(Source.SERVER).await().getString("currency"))
+            assertNull(sync.syncError.value)
+        } finally {
+            sync.stop()
+            scope.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+        }
+    }
+
     /**
      * FIN-002: a merge also replaced the account's currency and monthly budget, although no
      * amount is ever converted. Same cases as web/emulator/mergeSettings.test.ts.

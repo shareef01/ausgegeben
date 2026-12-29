@@ -71,6 +71,31 @@ class PreferenceManagerTest {
         return seen
     }
 
+    /** SYNC-005: what the account last held survives a restart, so an offline change is known as one. */
+    @Test
+    fun adoptSyncedPreferences_keepsLocalChanges_ignoresOldSnapshots_andForgetsOnSignOut() = runTest {
+        val first = newManager()
+        val account = SyncedPreferences("CHF", "de", "light", true, false, 7, 30, "all_time", 500.0, 1_000)
+        first.applySyncedPreferences(account)
+        assertEquals(account, newManager().preferencesBase())
+        first.updateDailyReminder(true)
+
+        val manager = newManager()
+        val elsewhere = account.copy(monthlyBudget = null, updatedAt = 2_000)
+        assertTrue(manager.adoptSyncedPreferences(elsewhere, manager.preferencesBase()!!))
+        assertEquals(elsewhere, manager.preferencesBase())
+        val merged = manager.snapshotSyncedPreferences()
+        assertEquals(elsewhere.copy(dailyReminder = true, updatedAt = merged.updatedAt), merged)
+        assertTrue(merged.updatedAt > 2_000)
+
+        assertFalse(manager.adoptSyncedPreferences(account, account))
+        assertEquals(merged, manager.snapshotSyncedPreferences())
+        assertFalse(manager.adoptSyncedPreferences(merged, elsewhere))
+
+        manager.clearAccountLocalState()
+        assertNull(manager.preferencesBase())
+    }
+
     @Test
     fun preferencesBinding_isSetPerAccount_andClearedOnSignOut() = runTest {
         val prefs = newManager()
