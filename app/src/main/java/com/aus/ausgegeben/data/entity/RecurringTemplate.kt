@@ -43,6 +43,13 @@ object Recurrence {
     }
     fun localDate(millis: Long, zone: String) = Instant.ofEpochMilli(millis).atZone(ZoneId.of(zone)).toLocalDate().toString()
     fun millis(date: String, zone: String) = LocalDate.parse(date).atStartOfDay(ZoneId.of(zone)).toInstant().toEpochMilli()
+    /**
+     * The time a generated transaction is stored with: 12 hours into its day. Rows are grouped by
+     * the day of the device that shows them, so one stored at midnight belongs to the previous
+     * day, and at the start of a month to the previous month, one time zone further west (FIN-003).
+     * Same as occurrenceEntryMillis on Web.
+     */
+    fun entryMillis(date: String, zone: String) = millis(date, zone) + 12 * 3_600_000L
     fun indexAfter(t: RecurringTemplate, day: String): Int {
         val a=LocalDate.parse(t.startDate); val b=LocalDate.parse(day)
         val units=when(t.frequency) { "yearly" -> b.year-a.year; "monthly" -> (b.year-a.year)*12+b.monthValue-a.monthValue; "weekly" -> ChronoUnit.DAYS.between(a,b).toInt()/7; else -> ChronoUnit.DAYS.between(a,b).toInt() }

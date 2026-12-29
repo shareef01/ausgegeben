@@ -1,7 +1,8 @@
 import fixtures from '../../../fixtures/recurrence.json';
 import {expenseDocumentId} from '@/utils/idempotency';
 import { describe, expect, it } from 'vitest';
-import { dueDates, indexAfter, occurrenceDate, occurrenceKey, occurrenceMillis, validTemplate, type RecurringTemplate } from './recurrence';
+import entryTimes from '../../../testdata/recurring-entry-time.json';
+import { dueDates, indexAfter, localDateAt, occurrenceDate, occurrenceEntryMillis, occurrenceKey, occurrenceMillis, validTemplate, type RecurringTemplate } from './recurrence';
 const template: RecurringTemplate = { id: '550e8400-e29b-41d4-a716-446655440000', amount: 15, categoryId: 'subscriptions', note: '', transactionType: 'expense', frequency: 'monthly', interval: 1, startDate: '2024-01-31', endDate: null, timeZone: 'Europe/Berlin', enabled: true, nextIndex: 0, nextDate: '2024-01-31', createdAt: 1, updatedAt: 1 };
 describe('recurrence calendar contract', () => {
   it.each([['daily',1,'2024-02-01'],['daily',3,'2024-02-03'],['weekly',1,'2024-02-07'],['weekly',2,'2024-02-14'],['monthly',1,'2024-02-29'],['yearly',1,'2025-01-31']] as const)('anchors %s every %i', (frequency,interval,expected) => expect(occurrenceDate({...template,frequency,interval},1)).toBe(expected));
@@ -23,3 +24,12 @@ describe('recurrence calendar contract', () => {
 describe('shared Android/Web occurrence fixtures',()=>{it.each(fixtures)('$frequency every $interval',async f=>{const t={...template,frequency:f.frequency as RecurringTemplate['frequency'],interval:f.interval,startDate:f.startDate};expect(f.dates.map((_,i)=>occurrenceDate(t,i))).toEqual(f.dates);expect(occurrenceKey(f.templateId,f.dates[1])).toBe(f.key);expect(await expenseDocumentId(f.key)).toBe(f.expenseId);});});
 
 it('preserves existing UTC transaction date boundaries',()=>{expect(validTemplate({...template,startDate:'2000-01-01',nextDate:'2000-01-01'})).toBe(false);expect(occurrenceDate({...template,startDate:'2099-12-31',timeZone:'America/Los_Angeles'},0)).toBe('2099-12-31');});
+
+// FIN-003, shared with RecurrenceTest.kt.
+describe('the day of a generated transaction', () => {
+  it.each(entryTimes.cases)('$date from $zone stays $date in other time zones', ({ date, zone, entry, viewers }) => {
+    const millis = occurrenceEntryMillis(date, zone);
+    expect(new Date(millis).toISOString()).toBe(entry.replace('Z', '.000Z'));
+    for (const viewer of [zone, ...viewers]) expect(localDateAt(millis, viewer), viewer).toBe(date);
+  });
+});

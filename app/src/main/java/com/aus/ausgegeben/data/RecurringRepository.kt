@@ -148,7 +148,7 @@ class RecurringRepository @Inject constructor(private val client: FirestoreClien
                     tx.set(expense, mapOf(
                         "amount" to template.amount, "categoryId" to template.categoryId,
                         "note" to template.note.trim().take(2000), "transactionType" to template.transactionType,
-                        "dateMillis" to Recurrence.millis(date, template.timeZone), "updatedAt" to now,
+                        "dateMillis" to Recurrence.entryMillis(date, template.timeZone), "updatedAt" to now,
                         "idempotencyKey" to key,
                         "writeFence" to expenseWriteFence(expenseRecoveryGeneration(recovery)),
                     ))

@@ -271,7 +271,7 @@ fun recurringMonthSpending(
         var steps = 0
         while (index >= 0 && steps < MAX_PENDING_PER_TEMPLATE) {
             val date = Recurrence.date(t, index) ?: break
-            val millis = Recurrence.millis(date, t.timeZone)
+            val millis = Recurrence.entryMillis(date, t.timeZone)
             if (millis < rangeStartMillis) break
             if (millis < rangeEndMillis) bills.processed++
             index--
@@ -282,7 +282,7 @@ fun recurringMonthSpending(
         val first = maxOf(t.nextIndex, Recurrence.indexAfter(t, seekDay))
         for (next in first until first + MAX_PENDING_PER_TEMPLATE) {
             val date = Recurrence.date(t, next) ?: break
-            val millis = Recurrence.millis(date, t.timeZone)
+            val millis = Recurrence.entryMillis(date, t.timeZone)
             if (millis >= rangeEndMillis) break
             if (millis < rangeStartMillis) continue
             if (date < today) bills.overdue++ else bills.due++

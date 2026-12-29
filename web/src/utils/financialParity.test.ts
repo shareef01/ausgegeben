@@ -223,6 +223,18 @@ describe('financial parity fixture (shared with Android FinancialParityTest)', (
     expect(amounts.fixedMinor / 100).toBe(section.recordedFixed);
   });
 
+  // FIN-003: a bill due on the 1st in Berlin is not a bill of the previous month in New York.
+  it('counts a bill due on the 1st in that month in another time zone', () => {
+    const rent: RecurringTemplate = {
+      ...expected.overdueBills.template, startDate: '2026-10-01', timeZone: 'Europe/Berlin', nextIndex: 0, nextDate: '2026-10-01',
+    };
+    const newYork = (date: string) => Date.parse(`${date}T04:00:00Z`);
+    const pending = (from: string, to: string) =>
+      recurringMonthSpending([rent], [], newYork('2026-09-20'), newYork(from), newYork(to)).pendingMinor;
+    expect(pending('2026-09-01', '2026-10-01')).toBe(0);
+    expect(pending('2026-10-01', '2026-11-01')).toBe(Math.round(rent.amount * 100));
+  });
+
   it('carries unrecorded recurring obligations through the due date and reconnect', () => {
     const section = expected.overdueBills;
     const when = (day: number) => new Date(2026, 11, day, 12).getTime();

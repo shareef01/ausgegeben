@@ -1,6 +1,6 @@
 # Category budgets
 
-Category budgets are recurring limits for expense categories. They apply to the current calendar month in the device time zone. Categories without a budget have no limit. Income, transfer, and categories undergoing type migration are excluded. Historical Insights periods do not apply today's limits retrospectively. There are no notifications or historical budget versions.
+Category budgets are recurring limits for expense categories. They apply to the current calendar month in the device time zone, so a transaction near midnight at the turn of the month can count toward another month on a device in a different zone (FIN-003). Categories without a budget have no limit. Income, transfer, and categories undergoing type migration are excluded. Historical Insights periods do not apply today's limits retrospectively. There are no notifications or historical budget versions.
 
 ## Actual, upcoming and anticipated spending (F-05)
 
