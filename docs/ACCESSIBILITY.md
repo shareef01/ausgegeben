@@ -4,7 +4,7 @@
 
 Every color palette across both platforms is enforced by automated contrast tests:
 
-- **Web (`web/src/theme/tokens.test.ts` — 13 tests):**
+- **Web (`web/src/theme/tokens.test.ts`):**
   - Verifies exact parity with root `design-tokens.json`.
   - Asserts `>= 4.5:1` (WCAG 2.2 AA normal text) for `onBackground`, `onSurface`, `onSurfaceVariant`, `primary`, `incomeText`, `expenseText`, `transferText`, and `warningText` on all standard palettes.
   - Asserts `>= 3.0:1` (WCAG 2.2 SC 1.4.11 Non-Text Contrast) for `outline`, `income`, `expense`, and `transfer` strokes/fills across all palettes.
