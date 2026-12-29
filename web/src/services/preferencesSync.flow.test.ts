@@ -10,6 +10,8 @@ const fake = vi.hoisted(() => ({
   error: null as null | ((err: unknown) => void),
   /** When set, every transaction waits for it: a write still in flight. */
   txGate: null as null | Promise<void>,
+  /** When set, every transaction fails with it. */
+  txError: null as null | Error,
   includeMetadataChanges: false,
   remoteDoc: null as Record<string, unknown> | null,
   writes: [] as Record<string, unknown>[],
@@ -39,14 +41,18 @@ vi.mock('firebase/firestore', async (original) => ({
     return () => { fake.next = null; fake.error = null; };
   },
   runTransaction: async (_fs: unknown, update: (tx: unknown) => Promise<unknown>) => {
-    if (fake.txGate) await fake.txGate;
-    return update({
+    if (fake.txError) throw fake.txError;
+    const gate = fake.txGate;
+    const result = await update({
       get: async () => snapshot(fake.remoteDoc),
       set: (_ref: unknown, payload: Record<string, unknown>) => {
         fake.writes.push(payload);
         fake.remoteDoc = payload;
       },
     });
+    // Committed, but the answer is still on its way.
+    if (gate) await gate;
+    return result;
   },
 }));
 
@@ -108,6 +114,7 @@ beforeEach(() => {
   fake.writes = [];
   fake.remoteDoc = null;
   fake.txGate = null;
+  fake.txError = null;
   fake.currentUser.metadata = { creationTime: undefined, lastSignInTime: undefined };
   usePreferencesStore.getState().resetPreferences();
 });
@@ -242,6 +249,79 @@ describe('cached snapshots', () => {
     expect(s.themeMode).toBe('dark');
     expect(s.monthlyBudget).toBe(900);
     expect(fake.writes[0]).toMatchObject({ themeMode: 'dark', monthlyBudget: 900 });
+  });
+});
+
+/** SYNC-005: the whole document was sent, so an unrelated change put old values back. */
+describe('settings changed on two devices', () => {
+  const store = () => usePreferencesStore.getState();
+  const synced = async () => {
+    preferencesSync.start('u1');
+    serverSends({ ...cloud });
+    await flush();
+  };
+  const offline = () => { fake.txError = Object.assign(new Error('offline'), { code: 'unavailable' }); };
+  const reconnect = async (data: Record<string, unknown>) => {
+    fake.txError = null;
+    serverSends(data);
+    await flush();
+  };
+
+  it.each([['before', 2_000], ['after', Date.now() + 60_000]])(
+    'keeps an offline theme change and a budget set elsewhere %s it', async (_when, updatedAt) => {
+      await synced();
+      offline();
+      store().setThemeMode('dark');
+      await flush();
+      await reconnect({ ...cloud, monthlyBudget: 900, currency: 'USD', updatedAt });
+
+      const both = { themeMode: 'dark', monthlyBudget: 900, currency: 'USD' };
+      expect(store()).toMatchObject(both);
+      expect(fake.remoteDoc).toMatchObject(both);
+      expect(fake.remoteDoc!.updatedAt as number).toBeGreaterThan(updatedAt);
+      expect(fake.writes).toHaveLength(1);
+    });
+
+  it('the newer change wins when both changed the same setting', async () => {
+    await synced();
+    offline();
+    store().setMonthlyBudget(100);
+    await flush();
+    await reconnect({ ...cloud, monthlyBudget: 900, updatedAt: 2_000 });
+    expect(fake.remoteDoc).toMatchObject({ monthlyBudget: 100 });
+
+    await reconnect({ ...cloud, monthlyBudget: 300, updatedAt: Date.now() + 60_000 });
+    expect(store().monthlyBudget).toBe(300);
+    expect(fake.writes).toHaveLength(1);
+  });
+
+  it('keeps an offline change across a retry', async () => {
+    await synced();
+    offline();
+    store().setThemeMode('dark');
+    await flush();
+    preferencesSync.retry();
+    await reconnect({ ...cloud, monthlyBudget: 900, updatedAt: 2_000 });
+    expect(fake.remoteDoc).toMatchObject({ themeMode: 'dark', monthlyBudget: 900 });
+  });
+
+  it('a setting switched back while the first change is being sent ends as it was', async () => {
+    await synced();
+    let release = () => {};
+    fake.txGate = new Promise<void>((resolve) => { release = resolve; });
+    store().setDailyReminder(true);
+    await flush();
+    expect(fake.remoteDoc).toMatchObject({ dailyReminder: true });
+    store().setDailyReminder(false);
+    // Another device adds a budget before the answer to the first write is here.
+    serverSends({ ...fake.remoteDoc!, monthlyBudget: 900, updatedAt: (fake.remoteDoc!.updatedAt as number) + 1 });
+    fake.txGate = null;
+    release();
+    await flush();
+    await flush();
+
+    expect(store()).toMatchObject({ dailyReminder: false, monthlyBudget: 900 });
+    expect(fake.remoteDoc).toMatchObject({ dailyReminder: false, monthlyBudget: 900 });
   });
 });
 

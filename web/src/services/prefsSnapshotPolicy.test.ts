@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   changedPreferenceFields,
+  mergePreferences,
   mergeUnreadEdits,
   prefsSnapshotAction,
 } from '@/services/prefsSnapshotPolicy';
@@ -116,5 +117,45 @@ describe('changedPreferenceFields', () => {
   it('lists only fields that differ', () => {
     expect(changedPreferenceFields({ ...remote, currency: 'USD' }, remote)).toEqual(['currency']);
     expect(changedPreferenceFields(remote, remote)).toEqual([]);
+  });
+});
+
+/** SYNC-005. The same cases run on Android (PrefsLwwTest.kt). */
+describe('mergePreferences', () => {
+  const base: SyncedPreferences = {
+    currency: 'EUR', locale: 'en', themeMode: 'light', onboardingComplete: true, dailyReminder: true,
+    reminderHour: 19, reminderMinute: 0, analyticsPeriod: 'this_month', monthlyBudget: 500, updatedAt: 1_000,
+  };
+  const local = (changes: Partial<SyncedPreferences>) => ({ ...base, updatedAt: 3_000, ...changes });
+
+  it('keeps changes to different settings, whichever is newer', () => {
+    for (const updatedAt of [2_000, 4_000]) {
+      expect(mergePreferences(base, local({ themeMode: 'dark' }), { ...base, monthlyBudget: 900, updatedAt }))
+        .toEqual({ ...base, themeMode: 'dark', monthlyBudget: 900, updatedAt: Math.max(3_000, updatedAt + 1) });
+    }
+  });
+
+  it('gives a setting changed on both sides to the newer one, and a tie to the account', () => {
+    const remote = (updatedAt: number) => ({ ...base, monthlyBudget: 900, updatedAt });
+    expect(mergePreferences(base, local({ monthlyBudget: null }), remote(2_000)).monthlyBudget).toBeNull();
+    expect(mergePreferences(base, local({ monthlyBudget: null }), remote(3_000)).monthlyBudget).toBe(900);
+    expect(mergePreferences(base, local({ monthlyBudget: null }), remote(4_000)).monthlyBudget).toBe(900);
+  });
+
+  it('takes a reminder time from one side only', () => {
+    const merged = mergePreferences(base, local({ reminderMinute: 30 }), { ...base, reminderHour: 8, updatedAt: 2_000 });
+    expect(merged).toMatchObject({ reminderHour: 19, reminderMinute: 30 });
+  });
+
+  it('returns the account document itself when there is nothing to add', () => {
+    const remote = { ...base, currency: 'USD', updatedAt: 2_000 };
+    expect(mergePreferences(base, local({}), remote)).toBe(remote);
+    expect(mergePreferences(base, local({ currency: 'USD' }), remote)).toBe(remote);
+  });
+
+  it('never takes back a finished onboarding', () => {
+    const open = { ...base, onboardingComplete: false };
+    expect(mergePreferences(open, { ...open, onboardingComplete: true }, { ...open, updatedAt: 9_000 }))
+      .toMatchObject({ onboardingComplete: true, updatedAt: 9_001 });
   });
 });

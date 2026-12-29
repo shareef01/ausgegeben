@@ -7,6 +7,7 @@ import { normalizeAnalyticsPeriodKey } from '@/utils/periodUtils';
 import { fromMinorUnits, toMinorUnits } from '@/utils/money';
 import {
   changedPreferenceFields,
+  mergePreferences,
   mergeUnreadEdits,
   prefsSnapshotAction,
   type SyncedPreferenceField,
@@ -49,11 +50,17 @@ let activeUid: string | null = null;
 let suppressPush = false;
 let lastWrittenAt = 0;
 let pushInFlight: Promise<void> | null = null;
+/** A setting changed while a write was under way. */
+let pushAgain = false;
+/** The latest document that arrived while a write was under way. */
+let heldSnapshot: SyncedPreferences | null = null;
 /**
  * Whether the cloud document has been read for this session. Until then, local values
  * must never be pushed (they may just be defaults): see writeRemote.
  */
 let authoritativeRead = false;
+/** The account's document as last read or written here: what local changes are measured against. */
+let base: SyncedPreferences | null = null;
 /** Settings the user changed before `authoritativeRead`; merged on the first read. */
 let unreadEdits = new Set<SyncedPreferenceField>();
 /**
@@ -166,7 +173,32 @@ function settlePreferences(event: PreferencesStatusEvent): void {
   store.setPreferencesStatus(nextPreferencesStatus(store.preferencesStatus, event));
 }
 
-async function writeRemote(uid: string, prefs: SyncedPreferences): Promise<void> {
+/** Write this device's settings to the account, or join the write that is under way. */
+function writeRemote(uid: string): Promise<void> {
+  if (pushInFlight) {
+    // One at a time: a change made now is measured against the outcome of this write.
+    // Otherwise switching a setting and straight back would look like no change at all.
+    pushAgain = true;
+    return pushInFlight;
+  }
+  const generation = sessionGeneration;
+  const current = () => generation === sessionGeneration && activeUid === uid;
+  const inFlight = pushOnce(uid, current).finally(() => {
+    if (pushInFlight !== inFlight) return;
+    pushInFlight = null;
+    if (!current()) return;
+    const held = heldSnapshot;
+    const unsent = held && base ? adoptRemote(held, base) : false;
+    const again = pushAgain || unsent;
+    heldSnapshot = null;
+    pushAgain = false;
+    if (again) void writeRemote(uid);
+  });
+  pushInFlight = inFlight;
+  return inFlight;
+}
+
+async function pushOnce(uid: string, current: () => boolean): Promise<void> {
   const fs = getFirebaseFirestore();
   if (!fs) return;
   // Rules require email_verified — keep local-only until the user confirms.
@@ -177,59 +209,42 @@ async function writeRemote(uid: string, prefs: SyncedPreferences): Promise<void>
   // fresh timestamp wins the last-write-wins comparison.
   if (!authoritativeRead) return;
 
-  let payload = sanitizeSyncedPreferences(prefs);
-  if (!payload.updatedAt) {
-    const updatedAt = Date.now();
-    payload = { ...payload, updatedAt };
-    suppressPush = true;
-    usePreferencesStore.setState({ preferencesUpdatedAt: updatedAt });
-    suppressPush = false;
-  }
-
-  if (payload.updatedAt === lastWrittenAt && pushInFlight) {
-    await pushInFlight;
-    return;
-  }
-
-  const generation = sessionGeneration;
-  const current = () => generation === sessionGeneration && activeUid === uid;
-  const inFlight: Promise<void> = runTransaction(fs, async (transaction) => {
-    const ref = prefsRef(uid);
-    const snapshot = await transaction.get(ref);
-    const rawData = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
-    const remote = rawData ? parseRemote(rawData) : null;
-    // Strict first-writer-wins for equal clocks. Firestore retries this callback if
-    // another device commits between the read and write, so stale payloads cannot win.
-    if (remote && remote.updatedAt >= payload.updatedAt) {
-      return remote;
-    }
-    // Forward-compatibility guard: if a newer client wrote an unrecognized enum value
-    // (causing parseRemote() to return null) with a newer/equal timestamp, do not clobber it.
-    if (!remote && rawData && typeof rawData.updatedAt === 'number' && rawData.updatedAt >= payload.updatedAt) {
-      return null;
-    }
-    transaction.set(ref, payload, { merge: true });
-    return null;
-  })
-    .then((remoteWinner) => {
-      if (!current()) return;
-      if (remoteWinner &&
-          remoteWinner.updatedAt >= usePreferencesStore.getState().preferencesUpdatedAt) {
-        applyRemote(remoteWinner);
-      } else if (!remoteWinner) {
-        lastWrittenAt = payload.updatedAt;
+  const payload = toSyncedPreferences(usePreferencesStore.getState());
+  const sentBase = base;
+  try {
+    const winner = await runTransaction(fs, async (transaction) => {
+      const ref = prefsRef(uid);
+      const snapshot = await transaction.get(ref);
+      const rawData = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
+      const remote = rawData ? parseRemote(rawData) : null;
+      // Firestore retries this callback if another device commits between the read and the
+      // write, so the merge always starts from the document it replaces.
+      if (remote && sentBase) {
+        const merged = mergePreferences(sentBase, payload, remote);
+        if (merged !== remote) transaction.set(ref, merged, { merge: true });
+        return merged;
       }
-      useAuthStore.getState().setSyncError(null);
-    })
-    .catch((err: unknown) => {
-      console.warn('[prefs] failed to write preferences', err);
-      if (current()) useAuthStore.getState().setSyncError(classifyPrefsError(err));
-    })
-    .finally(() => {
-      if (pushInFlight === inFlight) pushInFlight = null;
+      // Never synced here: strict first-writer-wins, so stale payloads cannot win.
+      if (remote && remote.updatedAt >= payload.updatedAt) {
+        return remote;
+      }
+      // Forward-compatibility guard: if a newer client wrote an unrecognized enum value
+      // (causing parseRemote() to return null) with a newer/equal timestamp, do not clobber it.
+      if (!remote && rawData && typeof rawData.updatedAt === 'number' && rawData.updatedAt >= payload.updatedAt) {
+        return null;
+      }
+      transaction.set(ref, payload, { merge: true });
+      return payload;
     });
-  pushInFlight = inFlight;
-  await inFlight;
+    if (!current()) return;
+    if (!winner) lastWrittenAt = payload.updatedAt;
+    // Measured against what was sent: only a later change is still to be written.
+    else if (adoptRemote(winner, payload)) pushAgain = true;
+    useAuthStore.getState().setSyncError(null);
+  } catch (err: unknown) {
+    console.warn('[prefs] failed to write preferences', err);
+    if (current()) useAuthStore.getState().setSyncError(classifyPrefsError(err));
+  }
 }
 
 function applyRemote(remote: SyncedPreferences): void {
@@ -237,6 +252,20 @@ function applyRemote(remote: SyncedPreferences): void {
   usePreferencesStore.getState().applySyncedPreferences(remote);
   lastWrittenAt = remote.updatedAt;
   suppressPush = false;
+}
+
+/**
+ * Take over the account's document without losing changes made here after `since`.
+ * Returns whether some of those still have to be written.
+ */
+function adoptRemote(remote: SyncedPreferences, since: SyncedPreferences): boolean {
+  // Snapshots held during a write can be older than its result; every revision is higher.
+  if (base && remote.updatedAt < base.updatedAt) return false;
+  const merged = mergePreferences(since, toSyncedPreferences(usePreferencesStore.getState()), remote);
+  base = remote;
+  applyRemote(merged);
+  lastWrittenAt = remote.updatedAt;
+  return merged !== remote;
 }
 
 function classifyPrefsError(err: unknown): string {
@@ -298,6 +327,7 @@ export const preferencesSync = {
           return;
         }
         if (action === 'preview_cached' && remote) {
+          if (base) return; // Newer than the cache, and may hold changes still to be sent.
           // Show cached preferences (theme, locale) right away, but keep waiting: the
           // gate, unread-edit merge and any push all wait for the server copy. Its
           // onboarding answer still counts as known, which is better than nothing if
@@ -310,7 +340,7 @@ export const preferencesSync = {
           // The local values, edits included, become the document.
           unreadEdits = new Set();
           const generation = sessionGeneration;
-          void writeRemote(uid, toSyncedPreferences(local)).finally(() => {
+          void writeRemote(uid).finally(() => {
             // Signed out (or switched account) while the document was being created:
             // this answer belongs to the previous session, not to whoever is active now.
             if (generation !== sessionGeneration) return;
@@ -331,12 +361,17 @@ export const preferencesSync = {
           usePreferencesStore.setState({ onboardingKnown: true, onboardingComplete: true });
           authoritativeRead = true;
           unreadEdits = new Set();
+          base = null;
           settlePreferences('loaded');
           return;
         }
         const firstRead = !authoritativeRead;
         authoritativeRead = true;
-        if (firstRead && remote && unreadEdits.size > 0) {
+        if (remote && pushInFlight) {
+          heldSnapshot = remote;
+        } else if (remote && base) {
+          if (adoptRemote(remote, base)) void writeRemote(uid);
+        } else if (firstRead && remote && unreadEdits.size > 0) {
           // Settings were changed before the cloud document was read (recovery
           // "continue with this device", or a change during a slow first load). Plain
           // last-write-wins would push this device's defaults over everything else;
@@ -348,12 +383,14 @@ export const preferencesSync = {
             now: Date.now(),
           });
           unreadEdits = new Set();
+          base = remote;
           applyRemote(merged);
-          void writeRemote(uid, merged);
-        } else if (action === 'apply_remote' && remote) {
-          applyRemote(remote);
+          void writeRemote(uid);
         } else if (action === 'push_local') {
-          void writeRemote(uid, toSyncedPreferences(local));
+          void writeRemote(uid);
+        } else if (remote) {
+          base = remote;
+          applyRemote(remote);
         }
         unreadEdits = new Set();
         if (remote && action !== 'apply_remote') {
@@ -385,7 +422,7 @@ export const preferencesSync = {
         return;
       }
       if (state.preferencesUpdatedAt <= lastWrittenAt) return;
-      void writeRemote(activeUid, toSyncedPreferences(state));
+      void writeRemote(activeUid);
     });
   },
 
@@ -395,9 +432,11 @@ export const preferencesSync = {
     useAuthStore.getState().setSyncError(null);
     // Same account, same unread edits: a retry must not forget what the user changed.
     const pendingEdits = unreadEdits;
+    const synced = activeUid === uid ? base : null;
     this.stop();
     this.start(uid);
     unreadEdits = pendingEdits;
+    base = synced;
   },
 
   /**
@@ -434,8 +473,11 @@ export const preferencesSync = {
     suppressPush = false;
     lastWrittenAt = 0;
     pushInFlight = null;
+    pushAgain = false;
+    heldSnapshot = null;
     authoritativeRead = false;
     unreadEdits = new Set();
+    base = null;
     usePreferencesStore.getState().endPreferences();
   },
 };
