@@ -1978,6 +1978,35 @@ class FirestoreEmulatorRecoveryTest {
     }
 
     /**
+     * PRIV-001: a deleted transaction kept its amount, note and date on the server for good.
+     * Same case as web/emulator/clearDeleted.test.ts; rows flagged by the legacy backend stay.
+     */
+    @Test
+    fun priv001_deletedContentIsClearedAtTheNextStart() = runRecoveryTest {
+        val row = mapOf(
+            "amount" to 12.5, "note" to "private note", "dateMillis" to 1_750_000_000_000L,
+            "categoryId" to categoryId, "transactionType" to "expense", "updatedAt" to 1_750_000_000_000L,
+        )
+        val stored = suspend { id: String -> expenseRef(id).get(Source.SERVER).await().data }
+        expenseRef("priv001-deleted").set(row).await()
+        expenseRef("priv001-live").set(row).await()
+        repository.deleteExpense(Expense("priv001-deleted", 12.5, 1_750_000_000_000L, categoryId, "private note", "expense")).getOrThrow()
+        assertEquals("private note", stored("priv001-deleted")?.get("note"))
+
+        repository.ensureSeeded()
+
+        assertEquals(
+            row + mapOf("amount" to 0.01, "note" to "", "dateMillis" to 946_684_800_000L, "deleted" to true),
+            stored("priv001-deleted"),
+        )
+        assertEquals(row, stored("priv001-live"))
+        val lateEdit = runCatching {
+            expenseRef("priv001-deleted").update("note", "edited offline", "updatedAt", System.currentTimeMillis()).await()
+        }.exceptionOrNull() as? com.google.firebase.firestore.FirebaseFirestoreException
+        assertEquals(com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED, lateEdit?.code)
+    }
+
+    /**
      * FIN-002: a merge also replaced the account's currency and monthly budget, although no
      * amount is ever converted. Same cases as web/emulator/mergeSettings.test.ts.
      */
