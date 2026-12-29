@@ -313,3 +313,37 @@ describe('snapshot bounds and account deletion skew (AUS-A02, AUS-A04)', () => {
     }));
   });
 });
+
+describe('clearing a deleted transaction (PRIV-001)', () => {
+  const path = `users/${UID}/expenses/lunch`;
+  const row = { amount: 12.5, dateMillis: 1_700_000_000_000, categoryId: 'food', note: 'private', transactionType: 'expense', updatedAt: 1000 };
+  const fence = { generation: '', revision: 1000 };
+  const clear = { amount: 0.01, note: '', dateMillis: 946684800000 };
+  const stored = (data: object) => testEnv.withSecurityRulesDisabled(async (ctx) => setDoc(doc(ctx.firestore(), path), data));
+
+  it('removes the content of a deleted row, once or twice', async () => {
+    await stored({ ...row, deleted: true, deleteFence: fence, idempotencyKey: 'k', cloudId: 'c' });
+    const patch = { ...clear, deleteFence: deleteField(), idempotencyKey: deleteField(), cloudId: deleteField() };
+    await assertSucceeds(updateDoc(doc(owner(), path), patch));
+    await assertSucceeds(updateDoc(doc(owner(), path), patch));
+  });
+
+  it('refuses clearing a live row, a partial clearing, and changes hidden in one', async () => {
+    await stored(row);
+    await assertFails(updateDoc(doc(owner(), path), { ...clear, deleted: true }));
+    await stored({ ...row, deleted: true, deleteFence: fence });
+    await assertFails(updateDoc(doc(owner(), path), clear));
+    for (const extra of [{ note: 'other' }, { updatedAt: 1 }, { sneaky: 1 }]) {
+      await assertFails(updateDoc(doc(owner(), path), { ...clear, deleteFence: deleteField(), ...extra }));
+    }
+    const mallory = testEnv.authenticatedContext('mallory', { email_verified: true }).firestore();
+    await assertFails(updateDoc(doc(mallory, path), { ...clear, deleteFence: deleteField() }));
+  });
+
+  it('refuses writing content into a row that stays deleted', async () => {
+    await stored({ ...row, ...clear, deleted: true });
+    for (const content of [{ note: 'back' }, { amount: 5 }, { dateMillis: 1_700_000_000_000 }]) {
+      await assertFails(updateDoc(doc(owner(), path), { ...content, updatedAt: Date.now() }));
+    }
+  });
+});

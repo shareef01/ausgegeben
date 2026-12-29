@@ -602,6 +602,28 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deleted', 'deleteFence']);
     }
 
+    // Clears what a deleted transaction said (PRIV-001). The row itself stays, so other
+    // devices still learn of the deletion, and keeps a valid shape, so clients that do not
+    // know about this can read, back up and roll back it. Keep the three values in step with
+    // CLEARED_EXPENSE_CONTENT (web) and clearedExpenseContent (Android).
+    function clearsDeletedExpense() {
+      let d = request.resource.data;
+      return resource.data.get('deleted', false) == true
+        && d.amount == 0.01 && d.note == '' && d.dateMillis == 946684800000
+        && !d.keys().hasAny(['idempotencyKey', 'cloudId', 'categoryCloudId', 'receiptImagePath', 'deleteFence'])
+        && d.diff(resource.data).affectedKeys().hasOnly([
+          'amount', 'note', 'dateMillis',
+          'idempotencyKey', 'cloudId', 'categoryCloudId', 'receiptImagePath', 'deleteFence'
+        ]);
+    }
+
+    // A row that stays deleted keeps its content: an edit queued on another device must not
+    // write a note or amount back into it. Category maintenance may still move it.
+    function keepsDeletedExpenseContent() {
+      return resource.data.get('deleted', false) == true
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['amount', 'note', 'dateMillis']);
+    }
+
     function mayHardDeleteExpense(userId) {
       // Old clients may have removed the terminal journal before rollout. Absence
       // cannot distinguish their queued hard deletes from current user actions.
@@ -625,7 +647,7 @@ service cloud.firestore {
         && (!('deleteFence' in request.resource.data)
           || request.resource.data.deleteFence == resource.data.get('deleteFence', null))
         && (request.resource.data.get('deleted', false) != true
-          || resource.data.get('deleted', false) == true || restoreExpenseWriter(userId))
+          || keepsDeletedExpenseContent() || restoreExpenseWriter(userId))
         && (validExpenseMutation() || restoresOriginalExpenseKey(userId))
         && monotonicallyIncreasingUpdatedAt()
         && exists(/databases/$(database)/documents/users/$(userId)/categories/$(request.resource.data.categoryId))
@@ -895,7 +917,7 @@ service cloud.firestore {
           && accountAcceptsWrites(userId)
           && allowWriteDuringRestore(userId)
           && isEmailVerified()
-          && (validExpenseDeleteIntent(userId) || validExpenseEdit(userId));
+          && (validExpenseDeleteIntent(userId) || clearsDeletedExpense() || validExpenseEdit(userId));
         allow delete: if canDeleteOwned(userId)
           && (accountDeletionPending(userId) || mayHardDeleteExpense(userId));
       }
