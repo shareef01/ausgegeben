@@ -1882,9 +1882,10 @@ class FirestoreEmulatorRecoveryTest {
     private suspend fun recCountByKey(key: String): Int =
         recUser.collection("expenses").whereEqualTo("idempotencyKey", key).get(Source.SERVER).await().size()
 
-    /** Expenses dated at the 2024-01-31 Europe/Berlin occurrence instant. */
+    /** Expenses dated 2024-01-31 in Europe/Berlin. */
     private suspend fun recJanuaryCount(): Int =
-        recUser.collection("expenses").whereEqualTo("dateMillis", 1_706_655_600_000L)
+        recUser.collection("expenses").whereGreaterThanOrEqualTo("dateMillis", 1_706_655_600_000L)
+            .whereLessThan("dateMillis", 1_706_742_000_000L)
             .get(Source.SERVER).await().size()
 
     private suspend fun recRewind(id: String) =
@@ -2185,6 +2186,12 @@ class FirestoreEmulatorRecoveryTest {
         recurringRepo.save(uid, recurringTemplate(id), null, 1_704_067_200_000L)
         recurringRepo.reconcile(uid, february)
         assertEquals(all.take(2), charges())
+        // FIN-003: 12:00 in Berlin, so the day is the same on devices in other time zones.
+        assertEquals(
+            listOf("2024-01-31T11:00:00Z", "2024-02-29T11:00:00Z"),
+            recUser.collection("expenses").get(Source.SERVER).await().documents
+                .map { java.time.Instant.ofEpochMilli(it.getLong("dateMillis")!!).toString() }.sorted(),
+        )
         val rows = recUser.collection("expenses").get(Source.SERVER).await().documents.map {
             BackupFormat.ParsedExpense(
                 id = it.id, amount = it.getDouble("amount")!!, dateMillis = it.getLong("dateMillis")!!,

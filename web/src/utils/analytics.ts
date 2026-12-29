@@ -10,7 +10,7 @@ import type {
 import { analyticsDateRangeMillis, dayKey, localDayStartMillis } from '@/utils/periodUtils';
 import { getLocale, localeTag } from '@/i18n';
 import { fromMinorUnits, toMinorUnits } from '@/utils/money';
-import { indexAfter, localDateAt, occurrenceDate, occurrenceMillis, type RecurringTemplate } from '@/services/recurrence';
+import { indexAfter, localDateAt, occurrenceDate, occurrenceEntryMillis, type RecurringTemplate } from '@/services/recurrence';
 
 export function isExpense(e: { transactionType: string }): boolean {
   return e.transactionType === 'expense';
@@ -408,7 +408,7 @@ export function recurringMonthSpending(
     for (let index = t.nextIndex - 1, n = 0; index >= 0 && n < MAX_PENDING_PER_TEMPLATE; index--, n++) {
       const date = occurrenceDate(t, index);
       if (date === null) break;
-      const millis = occurrenceMillis(date, t.timeZone);
+      const millis = occurrenceEntryMillis(date, t.timeZone);
       if (millis < rangeStartMillis) break;
       if (millis < rangeEndMillis) bills.processed++;
     }
@@ -419,7 +419,7 @@ export function recurringMonthSpending(
     for (let index = first, n = 0; n < MAX_PENDING_PER_TEMPLATE; index++, n++) {
       const date = occurrenceDate(t, index);
       if (date === null) break;
-      const millis = occurrenceMillis(date, t.timeZone);
+      const millis = occurrenceEntryMillis(date, t.timeZone);
       if (millis >= rangeEndMillis) break;
       if (millis < rangeStartMillis) continue;
       if (date < today) bills.overdue++;

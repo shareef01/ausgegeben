@@ -6,7 +6,7 @@ import { expenseRecoveryGeneration, expenseWriteFence, restoreFenceUpdatePayload
 import { expenseDocumentId } from '@/utils/idempotency';
 import { expenseWritePayload } from '@/utils/firestorePayloads';
 import { assertReceiptIdentities, type OccurrenceReceipt } from './recurringBackupSection';
-import { MAX_OCCURRENCES_PER_PASS, indexAfter, localDateAt, occurrenceDate, occurrenceKey, occurrenceMillis, receiptId, validOccurrenceReceipt, validTemplate, type RecurringTemplate } from './recurrence';
+import { MAX_OCCURRENCES_PER_PASS, indexAfter, localDateAt, occurrenceDate, occurrenceEntryMillis, occurrenceKey, receiptId, validOccurrenceReceipt, validTemplate, type RecurringTemplate } from './recurrence';
 
 function owned(uid: string) {
   const user = useAuthStore.getState().user;
@@ -273,7 +273,7 @@ return {
           const recovery = await tx.get(doc(db(), 'users', uid, META_COLLECTION, RESTORE_OPERATION_DOC));
           tx.set(expense, {
             ...expenseWritePayload({ id: expenseId, amount: template.amount, categoryId: template.categoryId,
-              note: template.note, transactionType: template.transactionType, dateMillis: occurrenceMillis(date, template.timeZone) },
+              note: template.note, transactionType: template.transactionType, dateMillis: occurrenceEntryMillis(date, template.timeZone) },
             { idempotencyKey: key, updatedAt: now }),
             writeFence: expenseWriteFence(expenseRecoveryGeneration(recovery.data())),
           });

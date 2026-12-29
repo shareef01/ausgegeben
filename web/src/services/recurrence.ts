@@ -58,6 +58,15 @@ export function occurrenceMillis(date: string, zone: string): number {
   while (high - low > 1) { const mid = Math.floor((high + low) / 2); if (localDateAt(mid, zone) < date) low = mid; else high = mid; }
   return high;
 }
+/**
+ * The time a generated transaction is stored with: 12 hours into its day. Rows are grouped by
+ * the day of the device that shows them, so one stored at midnight belongs to the previous
+ * day, and at the start of a month to the previous month, one time zone further west (FIN-003).
+ * Same as Recurrence.entryMillis on Android.
+ */
+export function occurrenceEntryMillis(date: string, zone: string): number {
+  return occurrenceMillis(date, zone) + 12 * 3600000;
+}
 export function occurrenceKey(id: string, date: string): string {
   if (!UUID_PATTERN.test(id) || !validDate(date)) throw new Error('INVALID_OCCURRENCE');
   return JSON.stringify(['recurring-v1', id, date]);

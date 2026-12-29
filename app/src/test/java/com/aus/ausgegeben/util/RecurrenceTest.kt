@@ -25,4 +25,15 @@ class RecurrenceTest {
  @Test fun editAndResumeAreStrictlyFuture(){assertEquals(3,Recurrence.indexAfter(template,"2024-03-31"));assertEquals(0,Recurrence.indexAfter(template,"2023-01-01"))}
  @Test fun boundedCatchUpPausedAndFuture(){val now=java.time.Instant.parse("2024-04-10T12:00:00Z").toEpochMilli();assertEquals(listOf("2024-01-31","2024-02-29","2024-03-31"),Recurrence.dueDates(template,now));assertEquals(20,Recurrence.dueDates(template.copy(frequency="daily"),now).size);assertTrue(Recurrence.dueDates(template.copy(enabled=false),now).isEmpty());assertTrue(Recurrence.dueDates(template,0).isEmpty())}
  @Test fun invalidScheduleBounds(){assertFalse(template.copy(interval=0).valid());assertFalse(template.copy(amount=0.001).valid());assertFalse(template.copy(timeZone="bad/zone").valid());assertNull(Recurrence.date(template.copy(frequency="yearly",interval=365),40000))}
+ /** FIN-003, shared with recurrence.test.ts. */
+ @Test fun generatedTransactionsKeepTheirDayInOtherTimeZones() {
+  val file=listOf(File("../testdata/recurring-entry-time.json"),File("testdata/recurring-entry-time.json")).first{it.exists()}
+  val cases=org.json.JSONObject(file.readText()).getJSONArray("cases")
+  for(i in 0 until cases.length()){
+   val c=cases.getJSONObject(i); val date=c.getString("date"); val viewers=c.getJSONArray("viewers")
+   val millis=Recurrence.entryMillis(date,c.getString("zone"))
+   assertEquals(java.time.Instant.parse(c.getString("entry")).toEpochMilli(),millis)
+   for(j in 0 until viewers.length())assertEquals(viewers.getString(j),date,Recurrence.localDate(millis,viewers.getString(j)))
+  }
+ }
 }

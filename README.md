@@ -287,6 +287,10 @@ Firebase Hosting.
 
 - Recurring transactions materialise when a client opens, not on a server schedule.
 - When two devices change the same field of a transaction, the later commit wins; there is no merge UI.
+- A transaction belongs to the day it has in the time zone of the device that shows it. After
+  travel, or with devices in different time zones, an entry made near midnight can move to the
+  next or previous day or month. Its amount never changes. New recurring charges are recorded
+  at midday so that they keep their date.
 - Spending pace projects variable spending and adds fixed and scheduled commitments. When a
   manual payment and a recurring obligation could cover the same bill, the projection flags
   that uncertainty.

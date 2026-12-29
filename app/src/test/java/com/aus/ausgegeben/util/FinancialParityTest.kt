@@ -375,6 +375,20 @@ class FinancialParityTest {
         }
     }
 
+    /** FIN-003: a bill due on the 1st in Berlin is not a bill of the previous month in New York. */
+    @Test
+    fun aBillDueOnTheFirstCountsInThatMonthInAnotherTimeZone() {
+        val rent = RecurringTemplate(
+            "550e8400-e29b-41d4-a716-446655440000", 40.0, "cat-rent", "", "expense", "monthly", 1,
+            "2026-10-01", null, "Europe/Berlin", true, 0, "2026-10-01", 1, 1,
+        )
+        fun newYork(date: String) = java.time.Instant.parse("${date}T04:00:00Z").toEpochMilli()
+        fun pending(from: String, to: String) =
+            recurringMonthSpending(listOf(rent), emptyList(), newYork("2026-09-20"), newYork(from), newYork(to)).pendingMinor
+        assertEquals(0L, pending("2026-09-01", "2026-10-01"))
+        assertEquals(4_000L, pending("2026-10-01", "2026-11-01"))
+    }
+
     @Test
     fun monthlyAndYearlyBillsNotRecordedYetAreAddedOnce() {
         val section = expected.getJSONObject("pendingBills")
