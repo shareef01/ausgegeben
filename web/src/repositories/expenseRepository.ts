@@ -404,7 +404,7 @@ async function settleOrQueue(path: string, ack: Promise<void>, graceMs = isKnown
   }
 }
 
-async function deleteCategoryInto(userId: string, id: string, targetId?: string): Promise<void> {
+async function deleteCategoryInto(userId: string, id: string, targetId?: string, keepBudget = false): Promise<void> {
   const source = catDoc(userId, id);
   const sourceData = (await getDocFromServer(source)).data();
   if ((sourceData?.recurringTemplateCount ?? 0) > 0) throw new Error('CATEGORY_HAS_RECURRING');
@@ -423,10 +423,21 @@ async function deleteCategoryInto(userId: string, id: string, targetId?: string)
       linked = await expenseDocsForCategory(userId, id);
       if (linked.length > 0) throw new CategoryInUseError();
     }
-    const finalBatch = writeBatch(fs()!);
-    finalBatch.delete(doc(fs()!, 'users', userId, CATEGORY_BUDGETS_COLLECTION, id));
-    finalBatch.delete(source);
-    await finalBatch.commit();
+    const budgetRef = (categoryId: string) => doc(fs()!, 'users', userId, CATEGORY_BUDGETS_COLLECTION, categoryId);
+    if (targetId && keepBudget) {
+      await runTransaction(fs()!, async (transaction) => {
+        const budget = (await transaction.get(budgetRef(id))).data();
+        const kept = await transaction.get(budgetRef(targetId));
+        if (budget && !kept.exists()) transaction.set(budgetRef(targetId), { ...budget, updatedAt: now() });
+        transaction.delete(budgetRef(id));
+        transaction.delete(source);
+      });
+    } else {
+      const finalBatch = writeBatch(fs()!);
+      finalBatch.delete(budgetRef(id));
+      finalBatch.delete(source);
+      await finalBatch.commit();
+    }
   } catch (error) {
     // Recovery is identity-safe: only this source document is reopened. If the cleanup
     // itself cannot reach Firestore, the next delete resumes from `deleting`.
@@ -1159,9 +1170,14 @@ export const expenseRepository = {
     return fromMinorUnits(Math.max(0, totalMinor));
   },
 
-  async deduplicateCategories(): Promise<void> {
+  /**
+   * Merges categories with the same name and type. A recurring item keeps its category, so
+   * the one it uses survives. Returns the names of groups where that is not enough, because
+   * recurring items use more than one of the duplicates; everything else is merged (DATA-001).
+   */
+  async deduplicateCategories(): Promise<string[]> {
     requireVerifiedEmail();
-    const userId = uid(); if (!userId) return;
+    const userId = uid(); if (!userId) return [];
 
     // SECURE: Raw fetch to catch documents missing 'sortOrder'
     const snap = await getDocs(catCol(userId));
@@ -1169,6 +1185,9 @@ export const expenseRepository = {
     const categories = snap.docs
       .map(d => ({ ...d.data(), id: d.id } as Category))
       .filter(c => c.id !== UNCATEGORIZED_ID);
+
+    const usedByRecurring = new Set(snap.docs.filter(d => (d.data().recurringTemplateCount ?? 0) > 0).map(d => d.id));
+    const blocked = new Set<string>();
 
     const groups: Record<string, Category[]> = {};
     categories.forEach(cat => {
@@ -1183,7 +1202,12 @@ export const expenseRepository = {
     // the batch commit must wait on that duplicate's own getDocs read before it can fire.
     const resolveGroup = async (master: Category, duplicates: Category[]) => {
       for (const dup of duplicates) {
-        await deleteCategoryInto(userId, dup.id, master.id);
+        try {
+          await deleteCategoryInto(userId, dup.id, master.id, true);
+        } catch (error) {
+          if (!(error instanceof Error) || error.message !== 'CATEGORY_HAS_RECURRING') throw error;
+          blocked.add(master.name);
+        }
       }
     };
 
@@ -1191,7 +1215,8 @@ export const expenseRepository = {
       Object.values(groups)
         .filter(group => group.length > 1)
         .map(group => {
-          const master = pickDedupeMaster(group);
+          const inUse = group.filter((c) => usedByRecurring.has(c.id));
+          const master = pickDedupeMaster(inUse.length > 0 ? inUse : group);
           const duplicates = group.filter((c) => c.id !== master.id);
           return resolveGroup(master, duplicates);
         }),
@@ -1215,6 +1240,7 @@ export const expenseRepository = {
     // Dedupe's own TOCTOU window can orphan an expense, and this is the user's
     // "repair my categories" action — so sweep here rather than on every launch.
     await sweepOrphanedExpenses(userId);
+    return [...blocked];
   },
 
   /**

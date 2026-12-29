@@ -49,6 +49,8 @@ interface ExpenseActions {
     suspend fun updateExpense(expense: Expense, original: Expense? = null): Result<Unit>
     suspend fun updateExpenseForAccount(expense: Expense, original: Expense?, expectedUid: String?): Result<Unit> =
         updateExpense(expense, original)
+    /** Whether the server refuses this device's saves because its clock is too far ahead (SYNC-004). */
+    suspend fun deviceClockRunsFast(): Boolean = false
     suspend fun deleteExpense(expense: Expense): Result<Unit>
     suspend fun duplicateExpense(expense: Expense): Result<Unit>
     suspend fun sumMonthExpenses(startMillis: Long, endMillis: Long, excludeExpenseId: String = ""): Double

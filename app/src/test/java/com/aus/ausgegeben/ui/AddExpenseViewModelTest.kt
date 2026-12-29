@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.SavedStateHandle
 import androidx.test.core.app.ApplicationProvider
 import com.aus.ausgegeben.R
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.aus.ausgegeben.data.CategoryActions
 import com.aus.ausgegeben.data.ExpenseActions
 import com.aus.ausgegeben.data.PendingExpenseJournal
@@ -181,6 +182,30 @@ class AddExpenseViewModelTest {
         assertEquals(appString(R.string.auth_error_generic), error)
         // Form must not be silently cleared on a failed save.
         assertEquals(expenseCategory, viewModel.selectedCategory.value)
+    }
+
+    /** SYNC-004: the rules give no reason, so the form names the causes it can tell. */
+    @Test
+    fun saveExpense_refused_namesAFastClockOrARunningRestore() = runTest(dispatcher) {
+        val refused = FirebaseFirestoreException("refused", FirebaseFirestoreException.Code.PERMISSION_DENIED)
+        suspend fun messageFor(failure: Throwable, clockFast: Boolean): String? {
+            fakeExpenses.insertResult = Result.failure(failure)
+            fakeExpenses.clockRunsFast = clockFast
+            viewModel.onAmountChange("10")
+            viewModel.onCategorySelect(expenseCategory)
+            var error: String? = null
+            viewModel.saveExpense(TransactionType.EXPENSE, onSuccess = {}, onError = { error = it })
+            advanceUntilIdle()
+            return error
+        }
+        assertEquals(appString(R.string.error_clock_fast), messageFor(refused, clockFast = true))
+        assertEquals(appString(R.string.auth_error_generic), messageFor(refused, clockFast = false))
+        assertEquals(appString(R.string.auth_error_generic), messageFor(IllegalStateException("other"), clockFast = true))
+        assertEquals(
+            appString(R.string.error_restore_running),
+            messageFor(IllegalStateException("ACCOUNT_RESTORE_IN_PROGRESS"), clockFast = true),
+        )
+        assertFalse(viewModel.isSaving.value)
     }
 
     @Test
@@ -1100,7 +1125,7 @@ class AddExpenseViewModelTest {
         override suspend fun updateCategory(category: Category) = Result.success(Unit)
         override suspend fun updateCategoriesBatch(categories: List<Category>) = Result.success(Unit)
         override suspend fun deleteCategory(category: Category) = Result.success(Unit)
-        override suspend fun deduplicateCategories() = Result.success(Unit)
+        override suspend fun deduplicateCategories() = Result.success(emptyList<String>())
         override suspend fun updateExpenseTypesForCategory(categoryId: String, transactionType: String) =
             Result.success(Unit)
         override suspend fun countExpensesForCategory(categoryId: String) = 0
@@ -1118,6 +1143,8 @@ class AddExpenseViewModelTest {
         var updateResult: Result<Unit> = Result.success(Unit)
         var sumMonthResult: Double = 0.0
 
+        var clockRunsFast = false
+        override suspend fun deviceClockRunsFast() = clockRunsFast
         var insertCalled = false
         var updateCalled = false
         var lastInserted: Expense? = null

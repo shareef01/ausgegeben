@@ -132,6 +132,7 @@ export const de: Record<TranslationKey, string> = {
   categoryDeduplicateMessage: 'Kategorien mit identischen Namen werden zusammengeführt und ihre Transaktionen kombiniert.',
   categoryDeduplicateConfirm: 'zusammenführen',
   categoryDeduplicateDone: 'kategorien zusammengeführt',
+  categoryDeduplicateBlocked: 'nicht zusammengeführt: {names}. wiederkehrende buchungen nutzen mehrere dieser kategorien. wähle für alle dieselbe und führe sie dann erneut zusammen.',
   categoryErrorAddFailed: 'kategorie konnte nicht hinzugefügt werden',
   categoryErrorUpdateFailed: 'kategorie konnte nicht aktualisiert werden',
   categoryErrorDeleteFailed: 'kategorie konnte nicht gelöscht werden',
@@ -353,6 +354,8 @@ export const de: Record<TranslationKey, string> = {
   errorBudgetExceeded: 'monatsbudget überschritten: {spent} von {budget}',
   errorBudgetCheckFailed: 'monatsbudget konnte nicht geprüft werden. die transaktion wurde gespeichert.',
   errorSaveFailed: 'speichern fehlgeschlagen. bitte erneut versuchen.',
+  errorClockFast: 'speichern nicht möglich, weil die uhr dieses geräts vorgeht. stelle datum und uhrzeit auf automatisch und versuche es erneut.',
+  errorRestoreRunning: 'speichern nicht möglich, während eine sicherung wiederhergestellt wird. versuche es danach erneut.',
   errorSaveUnresolved:
     'wir konnten nicht bestätigen, ob diese transaktion gespeichert wurde. füge sie noch nicht erneut hinzu — wir prüfen das automatisch noch einmal.',
   submissionRecoveredSuccess: 'deine frühere transaktion wurde gefunden und ist bereits gespeichert. tippe erneut auf speichern, um eine neue hinzuzufügen.',

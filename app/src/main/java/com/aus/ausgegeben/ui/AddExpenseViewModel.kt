@@ -19,6 +19,7 @@ import com.aus.ausgegeben.util.datePickerMillisToLocalDayStart
 import com.aus.ausgegeben.util.startOfTomorrowMillis
 import com.aus.ausgegeben.util.runSuspendCatching
 import com.aus.ausgegeben.util.withLocalTimeOfDay
+import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
@@ -404,12 +405,14 @@ class AddExpenseViewModel @Inject constructor(
                             onSuccess()
                         }
                     } else {
-                        onError(saveErrorMessage(app, saveError.message))
+                        val message = saveErrorMessage(app, saveError)
+                        if (stillCurrent()) onError(message)
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (e: Exception) {
-                    if (stillCurrent()) onError(saveErrorMessage(app, e.message))
+                    val message = saveErrorMessage(app, e)
+                    if (stillCurrent()) onError(message)
                 } finally {
                     releaseSave(save)
                 }
@@ -428,11 +431,17 @@ class AddExpenseViewModel @Inject constructor(
         activeSave?.let(::releaseSave)
     }
 
-    private fun saveErrorMessage(app: Application, message: String?): String = when (message) {
-        "EMAIL_NOT_VERIFIED" -> app.getString(R.string.auth_verify_required)
-        "EXPENSE_NOT_FOUND" -> app.getString(R.string.snackbar_transaction_not_found)
-        else -> app.getString(R.string.auth_error_generic)
-    }
+    private suspend fun saveErrorMessage(app: Application, error: Throwable): String = app.getString(
+        when {
+            error.message == "EMAIL_NOT_VERIFIED" -> R.string.auth_verify_required
+            error.message == "EXPENSE_NOT_FOUND" -> R.string.snackbar_transaction_not_found
+            error.message == "ACCOUNT_RESTORE_IN_PROGRESS" -> R.string.error_restore_running
+            // The rules give no reason for a refusal; a fast clock is the one the user can fix.
+            (error as? FirebaseFirestoreException)?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED &&
+                expenseActions.deviceClockRunsFast() -> R.string.error_clock_fast
+            else -> R.string.auth_error_generic
+        },
+    )
 
     private suspend fun checkBudgetAlert(
         type: TransactionType,

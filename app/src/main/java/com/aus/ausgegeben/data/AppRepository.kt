@@ -443,7 +443,7 @@ class AppRepository @Inject constructor(
         }
     }
 
-    override suspend fun deduplicateCategories(): Result<Unit> = runSuspendCatching {
+    override suspend fun deduplicateCategories(): Result<List<String>> = runSuspendCatching {
         requireVerifiedEmail()
         val u = uid() ?: throw IllegalStateException("Not signed in")
         
@@ -451,15 +451,25 @@ class AppRepository @Inject constructor(
         val allSnap = catCol(u).get().await()
         val categories = allSnap.documents.mapNotNull { categoryFromDoc(it) }
             .filter { it.id != UNCATEGORIZED_ID }
+        val usedByRecurring = allSnap.documents
+            .filter { (it.getLong("recurringTemplateCount") ?: 0L) > 0L }
+            .mapTo(mutableSetOf()) { it.id }
+        val blocked = mutableSetOf<String>()
         
         val groups = categories.groupBy { it.name.lowercase(Locale.ROOT).trim() to it.transactionType }
         
         groups.filter { it.value.size > 1 }.forEach { (_, group) ->
-            val master = CategoryDedupe.pickMaster(group)
+            // A recurring item keeps its category, so the one it uses survives (DATA-001).
+            val master = CategoryDedupe.pickMaster(group.filter { it.id in usedByRecurring }.ifEmpty { group })
             val duplicates = group.filter { it.id != master.id }
 
             duplicates.forEach { dup ->
-                deleteCategoryInto(u, dup.id, master.id)
+                try {
+                    deleteCategoryInto(u, dup.id, master.id, keepBudget = true)
+                } catch (e: IllegalStateException) {
+                    if (e.message != "CATEGORY_HAS_RECURRING") throw e
+                    blocked += master.name
+                }
             }
         }
         
@@ -474,6 +484,7 @@ class AppRepository @Inject constructor(
         // Dedupe's own TOCTOU window can orphan an expense, and this is the user's
         // "repair my categories" action — so sweep here rather than on every launch.
         sweepOrphanedExpenses(u)
+        blocked.toList()
     }
 
     /**
@@ -599,7 +610,7 @@ class AppRepository @Inject constructor(
             }
             desired.transactionType != persisted.transactionType ->
                 migrateCategoryType(u, desired, persisted.transactionType, desired.transactionType)
-            else -> ref.update(categoryPayload(desired)).await()
+            else -> ref.update(categoryPayload(desired, storedRevision(snapshot))).await()
         }
     }
 
@@ -649,11 +660,11 @@ class AppRepository @Inject constructor(
                 .takeIf { latest.migrationState == CATEGORY_MIGRATION_STATE }
             when {
                 latestTarget == targetType && latest.transactionType == currentType ->
-                    transaction.set(ref, categoryPayload(staged), SetOptions.merge())
+                    transaction.set(ref, categoryPayload(staged, storedRevision(snap)), SetOptions.merge())
                 latestTarget != null ->
                     throw IllegalStateException("CATEGORY_TYPE_MIGRATION_IN_PROGRESS")
                 latest.transactionType == currentType ->
-                    transaction.set(ref, categoryPayload(staged), SetOptions.merge())
+                    transaction.set(ref, categoryPayload(staged, storedRevision(snap)), SetOptions.merge())
                 latest.transactionType == targetType -> return@runTransaction false
                 else -> throw IllegalStateException("CATEGORY_TYPE_CHANGED")
             }
@@ -682,8 +693,10 @@ class AppRepository @Inject constructor(
         finalized["migrationState"] = FieldValue.delete()
         finalized["pendingTransactionType"] = FieldValue.delete()
         firestore.runTransaction { transaction ->
-            val latest = categoryFromDoc(transaction.get(ref))
+            val snap = transaction.get(ref)
+            val latest = categoryFromDoc(snap)
                 ?: throw IllegalStateException("CATEGORY_NOT_FOUND")
+            finalized["updatedAt"] = maxOf(System.currentTimeMillis(), storedRevision(snap))
             if (latest.migrationState == CATEGORY_MIGRATION_STATE &&
                 latest.pendingTransactionType == targetType &&
                 latest.transactionType == currentType
@@ -731,9 +744,10 @@ class AppRepository @Inject constructor(
                 unwritable.joinToString(", ") { it.name.trim().ifBlank { it.id } },
             )
         }
+        val revisions = catCol(u).get().await().documents.associate { it.id to storedRevision(it) }
         firestore.runBatch { batch ->
             prepared.forEach { c ->
-                batch.update(catDoc(u, c.id), categoryPayload(c))
+                batch.update(catDoc(u, c.id), categoryPayload(c, revisions[c.id] ?: 0L))
             }
         }.await()
     }
@@ -1211,6 +1225,8 @@ class AppRepository @Inject constructor(
         saved.getOrThrow()
     }
 
+    override suspend fun deviceClockRunsFast(): Boolean = authRepository.deviceClockRunsFast()
+
     // Backup restore and Replace live in BackupRestoreRepository; these keep the public API.
     suspend fun restoreBackup(
         backup: BackupFormat.ParsedBackup,
@@ -1623,7 +1639,12 @@ class AppRepository @Inject constructor(
         toCategoryId: String,
     ): Int = reassignExpenses(u, expenseDocsForCategory(u, fromCategoryId), toCategoryId)
 
-    private suspend fun deleteCategoryInto(u: String, fromCategoryId: String, toCategoryId: String?) {
+    private suspend fun deleteCategoryInto(
+        u: String,
+        fromCategoryId: String,
+        toCategoryId: String?,
+        keepBudget: Boolean = false,
+    ) {
         val source = catDoc(u, fromCategoryId)
         val sourceSnap = source.get(com.google.firebase.firestore.Source.SERVER).await()
         check((sourceSnap.getLong("recurringTemplateCount") ?: 0) == 0L) { "CATEGORY_HAS_RECURRING" }
@@ -1644,7 +1665,22 @@ class AppRepository @Inject constructor(
                 linked = expenseDocsForCategory(u, fromCategoryId)
                 if (linked.isNotEmpty()) throw CategoryInUseException()
             }
-            firestore.runBatch { batch -> batch.delete(budgetCol(u).document(fromCategoryId)); batch.delete(source) }.await()
+            val budgetRef = budgetCol(u).document(fromCategoryId)
+            if (toCategoryId != null && keepBudget) {
+                val keptRef = budgetCol(u).document(toCategoryId)
+                firestore.runTransaction { transaction ->
+                    val budget = transaction.get(budgetRef).data
+                    val kept = transaction.get(keptRef)
+                    if (budget != null && !kept.exists()) {
+                        transaction.set(keptRef, budget + ("updatedAt" to System.currentTimeMillis()))
+                    }
+                    transaction.delete(budgetRef)
+                    transaction.delete(source)
+                    Unit
+                }.await()
+            } else {
+                firestore.runBatch { batch -> batch.delete(budgetRef); batch.delete(source) }.await()
+            }
         } catch (cancelled: CancellationException) {
             reopenCategoryAfterFailedDelete(source, barrierTs)
             throw cancelled
@@ -1791,13 +1827,23 @@ class AppRepository @Inject constructor(
         }.getOrNull()
     }
 
-    private fun categoryPayload(c: Category): Map<String, Any> = buildMap {
+    /**
+     * The rules refuse a category revision below the stored one, and a device whose clock
+     * runs ahead may have written that. An edit passes it on as its lower bound (SYNC-003).
+     */
+    private fun storedRevision(doc: DocumentSnapshot): Long = when (val stored = doc.get("updatedAt")) {
+        is Number -> stored.toLong()
+        is com.google.firebase.Timestamp -> stored.toDate().time
+        else -> 0L
+    }
+
+    private fun categoryPayload(c: Category, storedRevision: Long = 0L): Map<String, Any> = buildMap {
         put("name", c.name)
         put("iconName", c.iconName)
         put("colorInt", c.colorInt.toLong())
         put("transactionType", c.transactionType)
         put("sortOrder", c.sortOrder)
-        put("updatedAt", System.currentTimeMillis())
+        put("updatedAt", maxOf(System.currentTimeMillis(), storedRevision))
         c.migrationState?.let { put("migrationState", it) }
         c.pendingTransactionType?.let { put("pendingTransactionType", it) }
     }

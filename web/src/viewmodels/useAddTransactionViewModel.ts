@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Category, Expense, TransactionType } from '@/models/types';
-import { expenseRepository, EmailNotVerifiedError, UNCATEGORIZED_ID } from '@/repositories/expenseRepository';
+import { expenseRepository, UNCATEGORIZED_ID } from '@/repositories/expenseRepository';
 import { formatAmount, formatAmountForInput } from '@/utils/currency';
 import { parseAmountExpression } from '@/utils/amountExpression';
 import { fromMinorUnits, toMinorUnits } from '@/utils/money';
@@ -12,6 +12,7 @@ import { usePreferencesStore } from '@/services/preferencesStore';
 import { useTranslation } from '@/i18n';
 import { useAuthStore } from '@/services/authStore';
 import { writeExpense } from '@/services/expenseSubmission';
+import { saveProblemKey } from '@/services/saveProblem';
 import type { UnsavedExpense } from '@/services/unsavedExpenses';
 import { queuedWriteCount } from '@/services/queuedWrites';
 import { isFirestoreCachePersistent } from '@/services/firebase';
@@ -414,7 +415,7 @@ export function useAddTransactionViewModel(expenseId?: string, unsaved?: Unsaved
           setLoadFailed(true);
           setError(t('errorLoadFailed'));
         } else {
-          setError(err instanceof EmailNotVerifiedError ? t('authVerifyRequired') : t('errorSaveFailed'));
+          setError(t(await saveProblemKey(err)));
         }
         return { ok: false };
       } finally {

@@ -1901,6 +1901,82 @@ class FirestoreEmulatorRecoveryTest {
             }
             .sorted()
 
+    private fun categoryData(name: String, sortOrder: Int, updatedAt: Long = 1_700_000_000_000L) = mapOf(
+        "name" to name, "iconName" to "shopping_bag", "colorInt" to -1,
+        "transactionType" to "expense", "sortOrder" to sortOrder, "updatedAt" to updatedAt,
+    )
+
+    /**
+     * DATA-001 and DATA-002: one duplicate used by a recurring item stopped the whole merge on
+     * every start, and a budget on the duplicate was lost. Same cases as
+     * web/emulator/categoryDedupe.test.ts.
+     */
+    @Test
+    fun data001_dedupeSkipsOnlyWhatRecurringItemsBlockAndKeepsBudgets() = runRecoveryTest {
+        val categories = recUser.collection("categories")
+        val budgets = recUser.collection("categoryBudgets")
+        val left = suspend { categories.get(Source.SERVER).await().documents.map { it.id }.toSet() }
+        recurringRepo = RecurringRepository(firestoreClient, authRepository)
+        listOf("food", "taxi", "rent").forEachIndexed { index, name ->
+            categories.document("$name-a").set(categoryData(name, 20 + index)).await()
+            categories.document("$name-b").set(categoryData(name, 30 + index)).await()
+        }
+        // Food: both are used, so it stays. Rent: only the second is, so that one survives.
+        val december = 1_703_980_800_000L // 2023-12-31: nothing is due yet
+        listOf("food-a", "food-b", "rent-b").forEachIndexed { index, id ->
+            val template = "${index + 1}".repeat(8) + "-1111-4111-8111-111111111111"
+            recurringRepo.save(uid, recurringTemplate(template).copy(categoryId = id), null, december)
+        }
+        val budget = mapOf("monthlyLimit" to 200.0, "warningThresholdPercent" to 70, "updatedAt" to 1L)
+        budgets.document("taxi-b").set(budget).await()
+        budgets.document("rent-a").set(budget).await()
+        budgets.document("rent-b").set(budget + ("monthlyLimit" to 90.0)).await()
+        recUser.collection("meta").document("dedupe").delete().await()
+
+        repository.ensureSeeded()
+
+        assertEquals(setOf("food-a", "food-b", "taxi-a", "rent-b"), left().filter { it.contains('-') && it.length < 8 }.toSet())
+        assertEquals(true, recUser.collection("meta").document("dedupe").get(Source.SERVER).await().getBoolean("categoriesDeduped"))
+        assertEquals(
+            mapOf("taxi-a" to 200.0, "rent-b" to 90.0),
+            budgets.get(Source.SERVER).await().documents.associate { it.id to it.getDouble("monthlyLimit") },
+        )
+        assertEquals(listOf("food"), repository.deduplicateCategories().getOrThrow())
+    }
+
+    /**
+     * SYNC-003: a category last edited on a device whose clock runs ahead could not be edited
+     * here until this clock had caught up.
+     */
+    @Test
+    fun sync003_categoryEditsPassAStoredRevisionAheadOfThisClock() = runRecoveryTest {
+        val ahead = System.currentTimeMillis() + 120_000
+        val ref = recUser.collection("categories").document("sync003-category")
+        ref.set(categoryData("Before", 9, ahead)).await()
+        val stored = suspend { ref.get(Source.SERVER).await() }
+        val category = com.aus.ausgegeben.data.entity.Category(ref.id, "Renamed", "shopping_bag", -1, "expense", 9)
+
+        repository.updateCategory(category).getOrThrow()
+        assertEquals("Renamed", stored().getString("name"))
+        assertEquals("not further ahead than it was", ahead, stored().getLong("updatedAt"))
+        repository.updateCategoriesBatch(listOf(category.copy(sortOrder = 4))).getOrThrow()
+        assertEquals(4L, stored().getLong("sortOrder"))
+        repository.updateCategory(category.copy(transactionType = "income")).getOrThrow()
+        assertEquals("income", stored().getString("transactionType"))
+        assertNull(stored().get("migrationState"))
+    }
+
+    /** SYNC-004: a new ID token carries the server's time, which the rules compare with. */
+    @Test
+    fun sync004_theDeviceClockIsComparedWithTheServer() = runRecoveryTest {
+        val minutesAhead: suspend (Int) -> Boolean = { minutes ->
+            authRepository.deviceClockRunsFast { System.currentTimeMillis() + minutes * 60_000L }
+        }
+        assertTrue(minutesAhead(10))
+        assertFalse(minutesAhead(4))
+        assertFalse(minutesAhead(-10))
+    }
+
     /**
      * FIN-002: a merge also replaced the account's currency and monthly budget, although no
      * amount is ever converted. Same cases as web/emulator/mergeSettings.test.ts.

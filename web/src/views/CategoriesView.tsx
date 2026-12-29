@@ -196,9 +196,11 @@ export function CategoriesView({ initialType = 'expense', onClose }: { initialTy
   const confirmDeduplicate = async () => {
     setShowDedupeConfirm(false);
     try {
-      await expenseRepository.deduplicateCategories();
+      const blocked = await expenseRepository.deduplicateCategories();
       await reload({ showSkeleton: false });
-      showToast(t('categoryDeduplicateDone'));
+      showToast(blocked.length > 0
+        ? t('categoryDeduplicateBlocked', { names: blocked.join(', ') })
+        : t('categoryDeduplicateDone'));
     } catch (err) {
       console.error('[CategoriesView] deduplicate failed', err);
       showToast(categoryErrorMessage(err, 'dedupe', t));
