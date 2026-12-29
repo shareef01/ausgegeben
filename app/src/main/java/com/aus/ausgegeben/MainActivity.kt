@@ -17,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -30,6 +31,7 @@ import com.aus.ausgegeben.ui.*
 import com.aus.ausgegeben.ui.components.*
 import com.aus.ausgegeben.ui.theme.*
 import com.aus.ausgegeben.util.ConnectivityObserver
+import com.aus.ausgegeben.util.ExportUtils
 import com.google.accompanist.permissions.*
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.Dispatchers
@@ -455,6 +457,33 @@ fun MainApp(
                         modifier = Modifier.padding(horizontal = AppSpacing.md, vertical = AppSpacing.sm),
                         onReview = { reviewingRecurring = true },
                     )
+                    val resources = LocalResources.current
+                    val backupOwner = currentUser?.takeIf { it.isEmailVerified }
+                    val backupReminder by remember(backupOwner?.uid) {
+                        backupOwner?.uid?.let(preferenceManager::backupReminder) ?: flowOf(null)
+                    }.collectAsStateWithLifecycle(initialValue = null)
+                    var backupBusy by remember(backupOwner?.uid) { mutableStateOf(false) }
+                    // recurringDay: an app left open for days notices when the month is over.
+                    val backupDue = remember(backupReminder, backupOwner?.createdAt, recurringDay) {
+                        backupReminder?.let { isBackupDue(it, backupOwner?.createdAt, System.currentTimeMillis()) } == true
+                    }
+                    // Offline there is nothing to offer: an export reads the account from the server.
+                    if (backupOwner != null && backupDue && isOnline) {
+                        BackupReminderBanner(
+                            exportedAt = backupReminder?.exportedAt,
+                            busy = backupBusy,
+                            onExport = {
+                                scope.launch {
+                                    backupBusy = true
+                                    val result = ExportUtils.exportBackupJson(context, repository, preferenceManager)
+                                    backupBusy = false
+                                    showSnackbar(resources.getString(result.backupMessage))
+                                }
+                            },
+                            onLater = { scope.launch { preferenceManager.snoozeBackupReminder(backupOwner.uid) } },
+                            modifier = Modifier.padding(horizontal = AppSpacing.md, vertical = AppSpacing.sm),
+                        )
+                    }
                     if (reviewingRecurring) {
                         val reviewCategories by repository.allCategories.collectAsStateWithLifecycle(initialValue = emptyList())
                         com.aus.ausgegeben.ui.RecurringManagerSheet(

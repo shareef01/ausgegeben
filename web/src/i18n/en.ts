@@ -438,6 +438,11 @@ export const en = {
   settingsExportTruncatedContinue: 'export anyway',
   settingsExportBackupSub:
     'complete account data for portability. the file is unencrypted, so store and share it only where you trust the destination',
+  backupLastExported: 'last backup from this browser: {date}.',
+  backupReminderTitle: 'time for a backup',
+  backupReminderBody: 'a file you keep yourself is the only way to get your data back if something goes wrong with your account.',
+  backupReminderExport: 'export backup',
+  backupReminderLater: 'later',
   settingsExportBackupOk: 'backup ready',
   settingsExportBackupOversize: 'Full backup downloaded. Automatic restore accepts up to 10 MiB. Keep this file and contact support for help restoring it.',
   settingsExportBackupTruncated: 'backup ready (latest 5000 rows)',

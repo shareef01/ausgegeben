@@ -123,6 +123,11 @@ export function formatDateLabel(millis: number, locale?: Locale): string {
   return new Intl.DateTimeFormat(resolveLocale(locale), { weekday: 'short', day: '2-digit', month: 'short' }).format(new Date(millis));
 }
 
+/** With the year, for dates that can be long ago. */
+export function formatFullDate(millis: number, locale?: Locale): string {
+  return new Intl.DateTimeFormat(resolveLocale(locale), { day: '2-digit', month: 'short', year: 'numeric' }).format(new Date(millis));
+}
+
 export function formatTime(millis: number, locale?: Locale): string {
   return new Intl.DateTimeFormat(resolveLocale(locale), { hour: '2-digit', minute: '2-digit' }).format(new Date(millis));
 }

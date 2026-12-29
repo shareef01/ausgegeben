@@ -9,6 +9,11 @@ section win.
 - **Format:** `ausgegeben-backup`, currently schema version 3. Versions 1 and 2 are still
   read. v2 added category budgets ([Category budgets](category-budgets.md)); v3 added
   recurring templates ([Recurring transactions](recurring-transactions.md)).
+- **Reminder:** 30 days after the last JSON export, or after sign-up, both clients show a
+  notice with the export and a **Later** button (7 days). Settings shows the date. It is
+  stored per device, so an export on one device does not silence the other. Web counts the
+  download; Android counts only after a target was picked in the share sheet. Neither can
+  see whether the file was really saved. The rule is `isBackupDue` on both sides.
 - **Merge** adds and updates records from the backup and removes nothing.
 - **Replace** makes transactions match the backup. It keeps current categories that are
   not in the backup, and its confirmation dialog on both clients says how many

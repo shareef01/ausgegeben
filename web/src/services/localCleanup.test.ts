@@ -20,6 +20,7 @@ const DELETE_STEPS: LocalCleanupStepId[] = [
   'all-time-history',
   'submission-journal',
   'onboarding-flag',
+  'backup-reminder',
   'auth-storage',
   'auth-persistence',
   'storage-preference',
@@ -57,6 +58,10 @@ function makeDeps(overrides: Partial<LocalCleanupDeps> = {}): Harness {
     }),
     clearOnboardingFlag: vi.fn((uid: string) => {
       calls.push(`onboarding:${uid}`);
+      return true;
+    }),
+    clearBackupReminder: vi.fn((uid: string) => {
+      calls.push(`backup-reminder:${uid}`);
       return true;
     }),
     clearResidualAuthStorage: vi.fn(() => {
@@ -121,6 +126,7 @@ describe('account local cleanup', () => {
       'history:alice',
       'journal:alice',
       'onboarding:alice',
+      'backup-reminder:alice',
       'auth-storage',
       'auth-persistence',
       'storage-preference',
@@ -152,6 +158,7 @@ describe('account local cleanup', () => {
       'cache',
       'history:alice',
       'onboarding:alice',
+      'backup-reminder:alice',
       'auth-storage',
       'auth-persistence',
       'storage-preference',

@@ -135,3 +135,37 @@ test('exports a versioned backup and round-trips it through Merge and Replace', 
   await expect(page.getByText(en.settingsRestoreFileTooLarge)).toBeVisible();
   await expect(dialog).toHaveCount(0);
 });
+
+// OPS-002: a file the user exported is the only backup there is.
+test('a month after the last backup the app asks for a new one', async ({ page }) => {
+  await resetAuthEmulator();
+  await resetFirestoreEmulator();
+  const email = 'backup-reminder@example.test';
+  const password = 'Synthetic-profile-42';
+  const owner = await createVerifiedUser(email, password);
+  await signIn(page, email, password);
+  const notice = page.getByTestId('backup-reminder');
+  await expect(page.getByRole('button', { name: en.navSettings })).toBeVisible();
+  await expect(notice).toHaveCount(0); // A new account is left alone.
+
+  const lastBackup = (daysAgo: number) => page.evaluate(([uid, at]) => {
+    localStorage.setItem(`ausgegeben-backup-reminder:${uid}`, JSON.stringify({ exportedAt: at }));
+  }, [owner, Date.now() - daysAgo * 86_400_000] as const);
+  await lastBackup(31);
+  await page.reload();
+  await expect(notice).toBeVisible();
+  await notice.getByRole('button', { name: en.backupReminderLater }).click();
+  await expect(notice).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole('button', { name: en.navSettings })).toBeVisible();
+  await expect(notice).toHaveCount(0);
+
+  await lastBackup(31);
+  await page.reload();
+  const pending = page.waitForEvent('download');
+  await notice.getByRole('button', { name: en.backupReminderExport }).click();
+  expect((await pending).suggestedFilename()).toMatch(/^ausgegeben-backup-.*\.json$/);
+  await expect(notice).toHaveCount(0);
+  await page.getByRole('button', { name: en.navSettings }).click();
+  await expect(page.getByText(en.backupLastExported.split('{')[0]!)).toBeVisible();
+});

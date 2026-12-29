@@ -438,6 +438,11 @@ export const de: Record<TranslationKey, string> = {
   settingsExportTruncatedContinue: 'trotzdem exportieren',
   settingsExportBackupSub:
     'vollständige kontodaten zur sicherung. die datei ist unverschlüsselt – speichere und teile sie nur an vertrauenswürdigen orten',
+  backupLastExported: 'letztes backup aus diesem browser: {date}.',
+  backupReminderTitle: 'zeit für ein backup',
+  backupReminderBody: 'nur mit einer datei, die du selbst aufbewahrst, bekommst du deine daten zurück, wenn mit deinem konto etwas schiefgeht.',
+  backupReminderExport: 'backup exportieren',
+  backupReminderLater: 'später',
   settingsExportBackupOk: 'backup bereit',
   settingsExportBackupOversize: 'Vollständige Sicherung heruntergeladen. Die automatische Wiederherstellung ist bis 10 MiB möglich. Behalte die Datei und bitte den Support um Hilfe.',
   settingsExportBackupTruncated: 'backup bereit (neueste 5000 zeilen)',

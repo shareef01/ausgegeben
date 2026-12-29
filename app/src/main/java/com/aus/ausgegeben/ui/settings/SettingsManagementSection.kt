@@ -7,12 +7,14 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.aus.ausgegeben.R
 import com.aus.ausgegeben.ui.SettingsActionRow
 import com.aus.ausgegeben.ui.components.*
 import com.aus.ausgegeben.ui.theme.*
+import com.aus.ausgegeben.util.formatFullDate
 
 @Composable
 fun SettingsManagementSection(
@@ -22,7 +24,9 @@ fun SettingsManagementSection(
     onExportBackup: () -> Unit,
     onRestoreBackup: () -> Unit,
     onReplaceBackup: () -> Unit,
+    lastBackupAt: Long? = null,
 ) {
+    val context = LocalContext.current
     Column {
         GroupedSectionLabel(text = stringResource(R.string.settings_section_management))
         Box(
@@ -60,7 +64,10 @@ fun SettingsManagementSection(
                     icon = Icons.Rounded.Backup,
                     tint = settingsIconTintMuted(),
                     title = stringResource(R.string.settings_export_backup),
-                    subtitle = stringResource(R.string.settings_export_backup_subtitle),
+                    subtitle = listOfNotNull(
+                        lastBackupAt?.let { stringResource(R.string.backup_last_exported, formatFullDate(context, it)) },
+                        stringResource(R.string.settings_export_backup_subtitle),
+                    ).joinToString(" "),
                     onClick = onExportBackup,
                 )
                 IosSeparator(insetStart = AppLayoutTokens.settingsDividerInset)

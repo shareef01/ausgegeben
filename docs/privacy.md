@@ -68,6 +68,10 @@ and clears cached exports during account cleanup. Creating an export also prunes
 than a day. Clearing app or site storage cannot recall downloads, copied documents, or
 files received by other apps.
 
+Each client remembers when you last exported a JSON backup, so that it can ask for a new one
+once a month. This date is kept per account and only in that browser or on that device. It
+stays after sign-out and is removed when you delete the account there.
+
 Account deletion needs an online connection and password confirmation. The clients mark
 the account as pending deletion, freeze ordinary writes, drain and verify the supported
 Firestore data, and then remove the Firebase sign-in identity. An interrupted operation

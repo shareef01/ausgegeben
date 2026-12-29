@@ -36,10 +36,17 @@ data class AuthUser(
     val email: String?,
     val displayName: String?,
     val isEmailVerified: Boolean,
+    val createdAt: Long? = null,
 )
 
 private fun FirebaseUser.toAuthUser(): AuthUser =
-    AuthUser(uid = uid, email = email, displayName = displayName, isEmailVerified = isEmailVerified)
+    AuthUser(
+        uid = uid,
+        email = email,
+        displayName = displayName,
+        isEmailVerified = isEmailVerified,
+        createdAt = metadata?.creationTimestamp?.takeIf { it > 0 },
+    )
 
 /** firestore.rules refuses an `updatedAt` further ahead of the server than this. */
 private const val MAX_CLOCK_LEAD_MS = 300_000L

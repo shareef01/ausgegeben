@@ -134,15 +134,7 @@ internal fun rememberSettingsBackupState(
             scope.launch {
                 val result = ExportUtils.exportBackupJson(context, repository, preferenceManager)
                 if (result.success) haptics.success() else haptics.light()
-                onShowMessage(
-                    context.getString(
-                        when {
-                            !result.success -> R.string.settings_export_failed
-                            result.exceedsAutomaticRestoreLimit -> R.string.settings_export_backup_oversize
-                            else -> R.string.settings_export_backup_ok
-                        },
-                    ),
-                )
+                onShowMessage(context.getString(result.backupMessage))
             }
         }
 
