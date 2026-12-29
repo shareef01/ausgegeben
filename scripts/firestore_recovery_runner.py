@@ -57,6 +57,8 @@ TESTS = (
     "data001_dedupeSkipsOnlyWhatRecurringItemsBlockAndKeepsBudgets",
     "sync003_categoryEditsPassAStoredRevisionAheadOfThisClock",
     "sync004_theDeviceClockIsComparedWithTheServer",
+    "priv001_deletedContentIsClearedAtTheNextStart",
+    "sync005_settingsChangedOnTwoDevicesBothStay",
 )
 REPORT = f"TEST-{TEST_CLASS}.xml"
 

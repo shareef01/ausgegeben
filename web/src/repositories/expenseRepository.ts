@@ -678,6 +678,11 @@ export const expenseRepository = {
             // best-effort
           }
         }
+        try {
+          await clearDeletedExpenses(userId);
+        } catch {
+          // best-effort: the marked rows are found again on the next start
+        }
         // Remove the legacy Uncategorized sentinel (id "0") so it stays gone — but only
         // once nothing points at it. deleteCategory reassigns linked transactions to this
         // sink, and firestore.rules requires the target category to exist on every expense
@@ -1287,6 +1292,41 @@ async function deleteCollectionBatched(colRef: ReturnType<typeof collection>): P
     snap.docs.forEach((item) => batch.delete(item.ref));
     await batch.commit();
   }
+}
+
+/**
+ * What a deleted transaction is overwritten with. The smallest values validExpense accepts,
+ * so older clients can still read, back up and roll back the row. Same as in firestore.rules.
+ */
+const CLEARED_EXPENSE_CONTENT = { amount: 0.01, note: '', dateMillis: 946684800000 };
+const CLEAR_DELETED_PAGE_SIZE = 300;
+
+/**
+ * Remove the amount, note and date of transactions the user has deleted (PRIV-001). The row
+ * stays, so other devices still learn of the deletion.
+ *
+ * `deleteFence` is written by every in-app deletion and removed here, so it marks what is
+ * left to do: with nothing pending this costs one read. Rows the legacy backend flagged as
+ * deleted have no fence and are never touched (see docs/maintenance.md).
+ */
+async function clearDeletedExpenses(userId: string): Promise<void> {
+  const marked = await getDocsFromServer(query(
+    expCol(userId), where('deleteFence.generation', '>=', ''), limit(CLEAR_DELETED_PAGE_SIZE),
+  ));
+  const deleted = marked.docs.filter((row) => row.data().deleted === true);
+  if (deleted.length === 0) return;
+  const batch = writeBatch(fs()!);
+  for (const row of deleted) {
+    batch.update(row.ref, {
+      ...CLEARED_EXPENSE_CONTENT,
+      idempotencyKey: deleteField(),
+      cloudId: deleteField(),
+      categoryCloudId: deleteField(),
+      receiptImagePath: deleteField(),
+      deleteFence: deleteField(),
+    });
+  }
+  await batch.commit();
 }
 
 /**

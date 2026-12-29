@@ -152,6 +152,15 @@ class AppRepository @Inject constructor(
         const val ALL_EXPENSES_SOFT_CAP = 5_000L
         private const val CATEGORY_MIGRATION_STATE = "migrating"
         private const val ORPHAN_PAGE_SIZE = 450L
+        private const val CLEAR_DELETED_PAGE_SIZE = 300L
+
+        /** What a deleted transaction is overwritten with. Same as in firestore.rules. */
+        private val clearedExpenseContent = mapOf(
+            "amount" to 0.01, "note" to "", "dateMillis" to 946_684_800_000L,
+            "idempotencyKey" to FieldValue.delete(), "cloudId" to FieldValue.delete(),
+            "categoryCloudId" to FieldValue.delete(), "receiptImagePath" to FieldValue.delete(),
+            "deleteFence" to FieldValue.delete(),
+        )
         private const val ORPHAN_PAGES_PER_RUN = 10
 
         /**
@@ -428,6 +437,9 @@ class AppRepository @Inject constructor(
                 runSuspendCatching { sweepOrphanedExpenses(u) }
                     .onFailure { e -> Log.w(TAG, "orphan repair failed", e) }
             }
+            // Best-effort: marked rows are found again on the next start.
+            runSuspendCatching { clearDeletedExpenses(u) }
+                .onFailure { e -> Log.w(TAG, "clearing deleted expenses failed", e) }
             // Remove legacy Uncategorized (id "0") so intentional deletes stick — but
             // only once nothing points at it. deleteCategory reassigns linked expenses to
             // this sink, and firestore.rules requires the target category to exist on
@@ -1708,6 +1720,23 @@ class AppRepository @Inject constructor(
                 Log.w(TAG, "category deletion barrier remains; retry will resume", cleanupError)
             }
         }
+    }
+
+    /**
+     * Remove the amount, note and date of transactions the user has deleted (PRIV-001). The row
+     * stays, so other devices still learn of the deletion, and keeps values validExpense accepts,
+     * so older clients can still read, back up and roll it back.
+     *
+     * `deleteFence` is written by every in-app deletion and removed here, so it marks what is
+     * left to do: with nothing pending this costs one read. Rows the legacy backend flagged as
+     * deleted have no fence and are never touched (see docs/maintenance.md). Same as web.
+     */
+    private suspend fun clearDeletedExpenses(u: String) {
+        val deleted = expCol(u).whereGreaterThanOrEqualTo("deleteFence.generation", "")
+            .limit(CLEAR_DELETED_PAGE_SIZE).get(Source.SERVER).await()
+            .documents.filter { it.getBoolean("deleted") == true }
+        if (deleted.isEmpty()) return
+        firestore.runBatch { batch -> deleted.forEach { batch.update(it.reference, clearedExpenseContent) } }.await()
     }
 
     /**

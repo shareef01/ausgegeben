@@ -172,8 +172,8 @@ the same document.
 **Conflict model, stated honestly.** Concurrent edits of the same transaction are
 last-writer-wins at document level. The rules refuse a revision older than the stored one,
 so a stale offline edit cannot overwrite a newer one. Equal revisions both land and the later
-commit wins. There is no field-level merge. Preferences use transactions with strictly
-increasing revisions.
+commit wins. There is no field-level merge. Preferences are merged setting by setting; if two
+devices changed the same one, the newer change wins.
 
 **Verification.** Emulator tests cut the network with a TCP proxy mid-write and check that
 exactly one remote document results. Playwright covers multiple tabs, account switching and

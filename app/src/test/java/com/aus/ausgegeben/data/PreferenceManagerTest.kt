@@ -71,6 +71,53 @@ class PreferenceManagerTest {
         return seen
     }
 
+    /** SYNC-005: what the account last held survives a restart, so an offline change is known as one. */
+    @Test
+    fun adoptSyncedPreferences_keepsLocalChanges_ignoresOldSnapshots_andForgetsOnSignOut() = runTest {
+        val first = newManager()
+        val account = SyncedPreferences("CHF", "de", "light", true, false, 7, 30, "all_time", 500.0, 1_000)
+        first.applySyncedPreferences(account)
+        assertEquals(account, newManager().preferencesBase())
+        first.updateDailyReminder(true)
+
+        val manager = newManager()
+        val elsewhere = account.copy(monthlyBudget = null, updatedAt = 2_000)
+        assertTrue(manager.adoptSyncedPreferences(elsewhere))
+        assertEquals(elsewhere, manager.preferencesBase())
+        val merged = manager.snapshotSyncedPreferences()
+        assertEquals(elsewhere.copy(dailyReminder = true, updatedAt = merged.updatedAt), merged)
+        assertTrue(merged.updatedAt > 2_000)
+
+        assertFalse(manager.adoptSyncedPreferences(account))
+        assertEquals(merged, manager.snapshotSyncedPreferences())
+        assertFalse(manager.adoptSyncedPreferences(merged, elsewhere))
+
+        manager.recordSentPreferences(merged)
+        manager.clearAccountLocalState()
+        assertNull(manager.preferencesBase())
+        assertTrue(manager.sentPreferences().isEmpty())
+    }
+
+    /** SYNC-005: the app can end after the account took a change and before it hears so. */
+    @Test
+    fun aSettingSwitchedBackAfterAnUnansweredWrite_isStillAChange() = runTest {
+        val first = newManager()
+        val account = SyncedPreferences("CHF", "de", "light", true, false, 7, 30, "all_time", 500.0, 1_000)
+        first.applySyncedPreferences(account)
+        first.updateDailyReminder(true)
+        val arrived = first.snapshotSyncedPreferences()
+        first.recordSentPreferences(arrived)
+
+        val manager = newManager()
+        manager.updateDailyReminder(false)
+        // A copy from before the write must not settle it.
+        manager.adoptSyncedPreferences(account)
+        assertEquals(listOf(arrived), manager.sentPreferences())
+        assertTrue(manager.adoptSyncedPreferences(arrived.copy(updatedAt = arrived.updatedAt + 60_000)))
+        assertFalse(manager.snapshotSyncedPreferences().dailyReminder)
+        assertTrue(manager.sentPreferences().isEmpty())
+    }
+
     @Test
     fun preferencesBinding_isSetPerAccount_andClearedOnSignOut() = runTest {
         val prefs = newManager()

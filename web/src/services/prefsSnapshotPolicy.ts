@@ -104,3 +104,57 @@ export function mergeUnreadEdits(params: {
   merged.updatedAt = Math.max(now, remote.updatedAt + 1, local.updatedAt + 1);
   return merged;
 }
+
+/** Settings changed together in one step; taking half of each device's time makes a third. */
+const PREFERENCE_GROUPS: readonly (readonly SyncedPreferenceField[])[] = [
+  ['currency'], ['locale'], ['themeMode'], ['dailyReminder'],
+  ['reminderHour', 'reminderMinute'], ['analyticsPeriod'], ['monthlyBudget'],
+];
+
+/**
+ * Settings after this device's changes meet the account's document (SYNC-005).
+ *
+ * `base` is the document as this device last saw it. A setting only one side has changed
+ * since then keeps that change; if both changed it, the newer side wins. Sending the whole
+ * document instead let an offline theme change put an old budget or currency back.
+ *
+ * Returns `remote` itself when this device has nothing to add. Same as mergePreferences in
+ * PrefsLww.kt.
+ */
+export function mergePreferences(
+  base: SyncedPreferences,
+  local: SyncedPreferences,
+  remote: SyncedPreferences,
+): SyncedPreferences {
+  const merged: SyncedPreferences = { ...remote };
+  for (const group of PREFERENCE_GROUPS) {
+    const changedHere = group.some((field) => local[field] !== base[field]);
+    const changedThere = group.some((field) => remote[field] !== base[field]);
+    if (!changedHere || (changedThere && remote.updatedAt >= local.updatedAt)) continue;
+    for (const field of group) (merged as Record<SyncedPreferenceField, unknown>)[field] = local[field];
+  }
+  // One-way, matching applySyncedPreferences.
+  merged.onboardingComplete = remote.onboardingComplete || local.onboardingComplete;
+  if (changedPreferenceFields(merged, remote).length === 0) return remote;
+  merged.updatedAt = Math.max(local.updatedAt, remote.updatedAt + 1);
+  return merged;
+}
+
+/**
+ * `base` after writes whose outcome this device never learned, because the connection or the
+ * session ended first. Where the account holds a value sent from here, that write arrived:
+ * later changes are measured against it. Otherwise switching the setting back would look like
+ * no change and be lost. Same as settleBase in PrefsLww.kt.
+ */
+export function settleBase(
+  base: SyncedPreferences,
+  sent: readonly SyncedPreferences[],
+  remote: SyncedPreferences,
+): SyncedPreferences {
+  const settled: SyncedPreferences = { ...base };
+  for (const group of PREFERENCE_GROUPS) {
+    if (!sent.some((write) => group.every((field) => write[field] === remote[field]))) continue;
+    for (const field of group) (settled as Record<SyncedPreferenceField, unknown>)[field] = remote[field];
+  }
+  return settled;
+}

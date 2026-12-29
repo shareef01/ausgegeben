@@ -23,6 +23,7 @@ import com.aus.ausgegeben.ui.theme.ThemeMode
 import com.aus.ausgegeben.util.AnalyticsPeriod
 import com.aus.ausgegeben.util.ExportUtils
 import dagger.hilt.android.qualifiers.ApplicationContext
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import javax.inject.Inject
@@ -59,6 +60,10 @@ class PreferenceManager @Inject constructor(
         val PREFERENCES_UPDATED_AT = stringPreferencesKey("preferences_updated_at")
         /** The account whose cloud preferences these local values were last synced with. */
         val PREFERENCES_BOUND_UID = stringPreferencesKey("preferences_bound_uid_enc")
+        /** The account's document as last seen here; local changes are measured against it. */
+        val PREFERENCES_BASE = stringPreferencesKey("preferences_base_enc")
+        /** Settings sent from here whose outcome is not known; see [settleBase]. */
+        val PREFERENCES_SENT = stringPreferencesKey("preferences_sent_enc")
         /**
          * Durable journal of EVERY unresolved submission attempt (DATA-2). Members are
          * sealed `operationId|createdAt[|content]` blobs — the set key itself carries no user
@@ -259,8 +264,10 @@ class PreferenceManager @Inject constructor(
      * data. Callers must refuse the push on that exception and surface a sync error.
      * Display-facing flows intentionally keep using the lenient variants.
      */
-    suspend fun snapshotSyncedPreferences(): SyncedPreferences {
-        val prefs = dataFlow().first()
+    suspend fun snapshotSyncedPreferences(): SyncedPreferences = dataFlow().first().syncedSnapshot()
+
+    private fun Preferences.syncedSnapshot(): SyncedPreferences {
+        val prefs = this
         val theme = prefs[PreferencesKeys.THEME_MODE]?.let { ThemeMode.fromStorageKey(it) }
             ?: when (prefs[PreferencesKeys.DARK_MODE]) {
                 false -> ThemeMode.LIGHT
@@ -306,48 +313,149 @@ class PreferenceManager @Inject constructor(
         )
     }
 
-    /** Apply cloud prefs without bumping updatedAt (uses remote clock). */
-    suspend fun applySyncedPreferences(remote: SyncedPreferences) {
-        val mode = ThemeMode.fromStorageKey(remote.themeMode)
+    /** See [mergePreferences]; null before the first sync since sign-in or since the update. */
+    suspend fun preferencesBase(): SyncedPreferences? = dataFlow().first().storedBase()
+
+    private fun Preferences.storedBase(): SyncedPreferences? = try {
+        crypto.open(this[PreferencesKeys.PREFERENCES_BASE])?.let { syncedFromJson(JSONObject(it)) }
+    } catch (_: JSONException) {
+        null
+    }
+
+    private fun MutablePreferences.putBase(base: SyncedPreferences) =
+        putSealed(PreferencesKeys.PREFERENCES_BASE, base.toJson().toString())
+
+    /** Remember, before it is written, what is sent to the account; see [settleBase]. */
+    suspend fun recordSentPreferences(payload: SyncedPreferences) {
         context.dataStore.edit { preferences ->
-            preferences.putSealed(PreferencesKeys.CURRENCY, remote.currency)
-            preferences[PreferencesKeys.LANGUAGE] = remote.locale
-            preferences[PreferencesKeys.THEME_MODE] = mode.storageKey
-            when (mode) {
-                ThemeMode.LIGHT, ThemeMode.LAVENDER, ThemeMode.SOFT_LIGHT ->
-                    preferences[PreferencesKeys.DARK_MODE] = false
-                ThemeMode.DARK, ThemeMode.AMOLED, ThemeMode.MIDNIGHT, ThemeMode.OCEAN, ThemeMode.FOREST, ThemeMode.SUNSET ->
-                    preferences[PreferencesKeys.DARK_MODE] = true
-                ThemeMode.SYSTEM -> Unit
-            }
-            // Onboarding only ever moves false -> true; never let a stale/legacy remote doc re-trigger it.
-            if (remote.onboardingComplete) {
-                preferences.putSealedBoolean(PreferencesKeys.ONBOARDING_COMPLETE, true)
-                preferences.remove(PreferencesKeys.LEGACY_ONBOARDING)
-            }
-            preferences.putSealedBoolean(PreferencesKeys.DAILY_REMINDER, remote.dailyReminder)
-            preferences.remove(PreferencesKeys.LEGACY_DAILY_REMINDER)
-            preferences.putSealedInt(
-                PreferencesKeys.REMINDER_HOUR,
-                remote.reminderHour.coerceIn(0, 23),
-            )
-            preferences.remove(PreferencesKeys.LEGACY_REMINDER_HOUR)
-            preferences.putSealedInt(
-                PreferencesKeys.REMINDER_MINUTE,
-                remote.reminderMinute.coerceIn(0, 59),
-            )
-            preferences.remove(PreferencesKeys.LEGACY_REMINDER_MINUTE)
-            preferences.putSealed(PreferencesKeys.ANALYTICS_PERIOD, remote.analyticsPeriod)
-            if (remote.monthlyBudget == null || remote.monthlyBudget <= 0) {
-                preferences.remove(PreferencesKeys.MONTHLY_BUDGET)
-            } else {
-                preferences.putSealed(PreferencesKeys.MONTHLY_BUDGET, remote.monthlyBudget.toString())
-            }
-            preferences.putSealed(
-                PreferencesKeys.PREFERENCES_UPDATED_AT,
-                remote.updatedAt.toString(),
-            )
+            preferences.putSent((preferences.storedSent() - payload + payload).takeLast(MAX_SENT_PREFERENCES))
         }
+    }
+
+    suspend fun sentPreferences(): List<SyncedPreferences> = dataFlow().first().storedSent()
+
+    private fun Preferences.storedSent(): List<SyncedPreferences> = try {
+        val stored = JSONArray(crypto.open(this[PreferencesKeys.PREFERENCES_SENT]) ?: "[]")
+        List(stored.length()) { syncedFromJson(stored.getJSONObject(it)) }
+    } catch (_: JSONException) {
+        emptyList()
+    }
+
+    private fun MutablePreferences.putSent(sent: List<SyncedPreferences>) {
+        if (sent.isEmpty()) {
+            remove(PreferencesKeys.PREFERENCES_SENT)
+        } else {
+            putSealed(PreferencesKeys.PREFERENCES_SENT, JSONArray(sent.map { it.toJson() }).toString())
+        }
+    }
+
+    private fun syncedFromJson(json: JSONObject) = SyncedPreferences(
+        currency = json.getString("currency"),
+        locale = json.getString("locale"),
+        themeMode = json.getString("themeMode"),
+        onboardingComplete = json.getBoolean("onboardingComplete"),
+        dailyReminder = json.getBoolean("dailyReminder"),
+        reminderHour = json.getInt("reminderHour"),
+        reminderMinute = json.getInt("reminderMinute"),
+        analyticsPeriod = json.getString("analyticsPeriod"),
+        monthlyBudget = if (json.has("monthlyBudget")) json.getDouble("monthlyBudget") else null,
+        updatedAt = json.getLong("updatedAt"),
+    )
+
+    private fun SyncedPreferences.toJson(): JSONObject = JSONObject()
+        .put("currency", currency)
+        .put("locale", locale)
+        .put("themeMode", themeMode)
+        .put("onboardingComplete", onboardingComplete)
+        .put("dailyReminder", dailyReminder)
+        .put("reminderHour", reminderHour)
+        .put("reminderMinute", reminderMinute)
+        .put("analyticsPeriod", analyticsPeriod)
+        .putOpt("monthlyBudget", monthlyBudget)
+        .put("updatedAt", updatedAt)
+
+    /**
+     * Take over the account's document without losing changes made here after [written], the
+     * settings a finished write sent, or else since the document was last seen here. One edit,
+     * so that a setting changed at this moment is not missed. Returns whether some of those
+     * changes still have to be written.
+     *
+     * Throws [PrefsCrypto.SealedValueUnreadableException] when the local values cannot be read
+     * and are not older than the document (STOR-2).
+     */
+    suspend fun adoptSyncedPreferences(remote: SyncedPreferences, written: SyncedPreferences? = null): Boolean {
+        var unsent = false
+        context.dataStore.edit { preferences ->
+            // A snapshot can be handled after the result of a later write; every revision is higher.
+            val base = preferences.storedBase()
+            if (remote.updatedAt < (base?.updatedAt ?: 0L)) return@edit
+            val sent = preferences.storedSent()
+            val since = written ?: settleBase(base ?: remote, sent, remote)
+            val merged = try {
+                mergePreferences(since, preferences.syncedSnapshot(), remote)
+            } catch (e: PrefsCrypto.SealedValueUnreadableException) {
+                val localAt = crypto.open(preferences[PreferencesKeys.PREFERENCES_UPDATED_AT])?.toLongOrNull() ?: 0L
+                if (remote.updatedAt <= localAt) throw e
+                remote
+            }
+            unsent = merged !== remote
+            preferences.putSynced(merged)
+            preferences.putBase(remote)
+            // A snapshot older than a write says nothing about it; the result of a later write does.
+            preferences.putSent(if (written != null) emptyList() else sent.filter { it.updatedAt > remote.updatedAt })
+        }
+        return unsent
+    }
+
+    /** Apply cloud prefs without bumping updatedAt (uses remote clock). */
+    suspend fun applySyncedPreferences(remote: SyncedPreferences, base: SyncedPreferences = remote) {
+        context.dataStore.edit { preferences ->
+            preferences.putSynced(remote)
+            preferences.putBase(base)
+            preferences.putSent(emptyList())
+        }
+    }
+
+    private fun MutablePreferences.putSynced(remote: SyncedPreferences) {
+        val mode = ThemeMode.fromStorageKey(remote.themeMode)
+        val preferences = this
+        preferences.putSealed(PreferencesKeys.CURRENCY, remote.currency)
+        preferences[PreferencesKeys.LANGUAGE] = remote.locale
+        preferences[PreferencesKeys.THEME_MODE] = mode.storageKey
+        when (mode) {
+            ThemeMode.LIGHT, ThemeMode.LAVENDER, ThemeMode.SOFT_LIGHT ->
+                preferences[PreferencesKeys.DARK_MODE] = false
+            ThemeMode.DARK, ThemeMode.AMOLED, ThemeMode.MIDNIGHT, ThemeMode.OCEAN, ThemeMode.FOREST, ThemeMode.SUNSET ->
+                preferences[PreferencesKeys.DARK_MODE] = true
+            ThemeMode.SYSTEM -> Unit
+        }
+        // Onboarding only ever moves false -> true; never let a stale/legacy remote doc re-trigger it.
+        if (remote.onboardingComplete) {
+            preferences.putSealedBoolean(PreferencesKeys.ONBOARDING_COMPLETE, true)
+            preferences.remove(PreferencesKeys.LEGACY_ONBOARDING)
+        }
+        preferences.putSealedBoolean(PreferencesKeys.DAILY_REMINDER, remote.dailyReminder)
+        preferences.remove(PreferencesKeys.LEGACY_DAILY_REMINDER)
+        preferences.putSealedInt(
+            PreferencesKeys.REMINDER_HOUR,
+            remote.reminderHour.coerceIn(0, 23),
+        )
+        preferences.remove(PreferencesKeys.LEGACY_REMINDER_HOUR)
+        preferences.putSealedInt(
+            PreferencesKeys.REMINDER_MINUTE,
+            remote.reminderMinute.coerceIn(0, 59),
+        )
+        preferences.remove(PreferencesKeys.LEGACY_REMINDER_MINUTE)
+        preferences.putSealed(PreferencesKeys.ANALYTICS_PERIOD, remote.analyticsPeriod)
+        if (remote.monthlyBudget == null || remote.monthlyBudget <= 0) {
+            preferences.remove(PreferencesKeys.MONTHLY_BUDGET)
+        } else {
+            preferences.putSealed(PreferencesKeys.MONTHLY_BUDGET, remote.monthlyBudget.toString())
+        }
+        preferences.putSealed(
+            PreferencesKeys.PREFERENCES_UPDATED_AT,
+            remote.updatedAt.toString(),
+        )
     }
 
     private fun MutablePreferences.putSealed(key: Preferences.Key<String>, plain: String) {
@@ -814,6 +922,8 @@ class PreferenceManager @Inject constructor(
             preferences.remove(PreferencesKeys.LAST_CLOUD_SYNC_AT)
             preferences.remove(PreferencesKeys.PREFERENCES_UPDATED_AT)
             preferences.remove(PreferencesKeys.PREFERENCES_BOUND_UID)
+            preferences.remove(PreferencesKeys.PREFERENCES_BASE)
+            preferences.remove(PreferencesKeys.PREFERENCES_SENT)
             preferences.remove(PreferencesKeys.CURRENCY)
             preferences.remove(PreferencesKeys.ANALYTICS_PERIOD)
             preferences.remove(PreferencesKeys.ONBOARDING_COMPLETE)
@@ -855,6 +965,9 @@ class PreferenceManager @Inject constructor(
 
         /** Journal member encoding: sealed "operationId|createdAt" (UUIDs contain no '|'). */
         private const val ENTRY_FIELD_SEPARATOR = '|'
+
+        /** More writes than this without a single answer are not worth remembering. */
+        private const val MAX_SENT_PREFERENCES = 5
     }
 }
 
