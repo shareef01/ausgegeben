@@ -40,11 +40,18 @@ export function rulesEnv(): RulesTestEnvironment {
   return testEnv;
 }
 
+export const productionRules = () => readFileSync(resolve(process.cwd(), '../firestore.rules'), 'utf8');
+
+// Takes no argument: vitest would hand its own to a function passed to beforeAll directly.
 export async function startEnforcedHarness(): Promise<void> {
+  await startHarnessWithRules(productionRules());
+}
+
+export async function startHarnessWithRules(rules: string): Promise<void> {
   testEnv = await initializeTestEnvironment({
     projectId: PROJECT_ID,
     firestore: {
-      rules: readFileSync(resolve(process.cwd(), '../firestore.rules'), 'utf8'),
+      rules,
       host: HOST,
       port: PORT,
     },
