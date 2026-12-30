@@ -64,7 +64,7 @@
     "compression": "^1.8.2",
     "cross-spawn": "^7.1.2",
     "glob": "^14.0.7",
-    "minimatch": "^11.0.10",
+    "minimatch": "^11.0.31",
     "proxy-addr": "^2.0.8",
     "qs": "6.16.2",
     "source-map-js": "^1.2.2",
