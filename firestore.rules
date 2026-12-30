@@ -607,9 +607,15 @@ service cloud.firestore {
     // know about this can read, back up and roll back it. Keep the three values in step with
     // CLEARED_EXPENSE_CONTENT (web) and clearedExpenseContent (Android).
     function clearsDeletedExpense() {
-      let d = request.resource.data;
+      // Apart from the content check, so that an update of a live row stops here. Rolling
+      // back a Replace is close to the limit of 1,000 expressions per write; see
+      // web/emulator/rollbackRulesBudget.test.ts.
       return resource.data.get('deleted', false) == true
-        && d.amount == 0.01 && d.note == '' && d.dateMillis == 946684800000
+        && hasClearedContent(request.resource.data);
+    }
+
+    function hasClearedContent(d) {
+      return d.amount == 0.01 && d.note == '' && d.dateMillis == 946684800000
         && !d.keys().hasAny(['idempotencyKey', 'cloudId', 'categoryCloudId', 'receiptImagePath', 'deleteFence'])
         && d.diff(resource.data).affectedKeys().hasOnly([
           'amount', 'note', 'dateMillis',
@@ -647,7 +653,7 @@ service cloud.firestore {
         && (!('deleteFence' in request.resource.data)
           || request.resource.data.deleteFence == resource.data.get('deleteFence', null))
         && (request.resource.data.get('deleted', false) != true
-          || keepsDeletedExpenseContent() || restoreExpenseWriter(userId))
+          || restoreExpenseWriter(userId) || keepsDeletedExpenseContent())
         && (validExpenseMutation() || restoresOriginalExpenseKey(userId))
         && monotonicallyIncreasingUpdatedAt()
         && exists(/databases/$(database)/documents/users/$(userId)/categories/$(request.resource.data.categoryId))
