@@ -79,8 +79,11 @@ test('actual budget alerts exclude scheduled transactions', async ({ page }) => 
       (row: { transactionType: string }) => row.transactionType === 'expense',
     ).name as string;
   });
-  const today = new Date();
-  const localToday = new Date(today.getFullYear(), today.getMonth(), 14, 12);
+  // The latest 14th that has passed: the rules refuse saves from a clock that runs ahead, so
+  // the 14th of the current month would fail on every day before it.
+  const now = new Date();
+  const localToday = new Date(now.getFullYear(), now.getMonth(), 14, 12);
+  if (localToday > now) localToday.setMonth(localToday.getMonth() - 1);
   await page.clock.setFixedTime(localToday);
   const datePrefix = `${localToday.getFullYear()}-${String(localToday.getMonth() + 1).padStart(2, '0')}`;
   const alert = en.errorBudgetExceeded.split(':')[0];
