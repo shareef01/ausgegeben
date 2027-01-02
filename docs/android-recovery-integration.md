@@ -6,7 +6,7 @@ Run from the repository root after `npm ci --prefix web`:
 bash scripts/run-firestore-recovery-tests.sh
 ```
 
-Requires Python 3.10+ (standard library only), JDK 21+, the Android SDK, Node, and
+Requires Python 3.10+ (standard library only), JDK 21 for Gradle, JDK 25+ on `PATH` for the emulators, the Android SDK, Node, and
 the repository's locked Firebase CLI (`firebase-tools` `^15.32.1`, locked in `web/package-lock.json`).
 No AVD or real Firebase credentials are needed. The runner starts Auth (9099) and
 Firestore (8080) for `demo-ausgegeben`, using the production `firestore.rules`.
