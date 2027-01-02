@@ -8,7 +8,8 @@ project is and why it is built the way it is; this page is the operational side.
 | Tool | Version | Used for |
 |---|---|---|
 | Node.js | 22 or newer (CI uses 22, `.node-version`) | web client, Firestore rules/emulator tests, error endpoint |
-| JDK | 21 | Android build and the Firebase emulators |
+| JDK | 21 | Android build |
+| JDK | 25 | Firebase emulators (`firebase-tools` 16 and later refuse an older one) |
 | Android SDK | platform 37, build tools from `app/build.gradle.kts` | Android client |
 | Python | 3.10+ | the Android emulator recovery runner (`scripts/firestore_recovery_runner.py`) |
 

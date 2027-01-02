@@ -3,7 +3,7 @@
  * sample data, so README screenshots can be captured without publishing anyone's
  * real finances to a public repo.
  *
- * Requires the emulators to be running (JDK 21+):
+ * Requires the emulators to be running (JDK 25+):
  *   npx firebase emulators:start --only auth,firestore --project demo-ausgegeben
  *
  * Then:

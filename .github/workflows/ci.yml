@@ -359,8 +359,8 @@ jobs:
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          # firebase-tools Firestore emulator requires JDK 21+
-          java-version: 21
+          # firebase-tools 16 and later refuse to start the emulators on an older JDK.
+          java-version: 25
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
@@ -376,7 +376,7 @@ jobs:
 
       # Repository logic (dedupe, category delete, orphan repair, batch chunking)
       # only does anything against a real Firestore. Shares this job because the
-      # emulator and JDK 21 are already set up here.
+      # emulator and JDK 25 are already set up here.
       - run: npm run test:emulator
         working-directory: web
 
@@ -402,7 +402,11 @@ jobs:
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: 21
+          # Two JDKs: Gradle runs on 21 (gradle/gradle-daemon-jvm.properties), and firebase-tools
+          # 16 and later refuse to start the emulators below 25. The last one is the default.
+          java-version: |
+            21
+            25
       # See the `android` job: restore-only on pull requests, written on main. The runner
       # keeps passing --no-build-cache and --rerun, so the recovery tests always execute.
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
@@ -458,8 +462,8 @@ jobs:
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          # firebase-tools Firestore emulator requires JDK 21+
-          java-version: 21
+          # firebase-tools 16 and later refuse to start the emulators on an older JDK.
+          java-version: 25
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:

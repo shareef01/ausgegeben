@@ -34,7 +34,7 @@ npm run test:emulator    # Repository integration tests against Firestore
 npm run validate:prod-env
 ```
 
-Firebase's current Firestore emulator requires JDK 21 or newer. It uses the `java` executable on `PATH`, so verify the active version with `java -version` rather than relying on an installed JDK that may not be selected.
+The Firebase emulators require JDK 25 or newer from `firebase-tools` 16 on. It uses the `java` executable on `PATH`, so verify the active version with `java -version` rather than relying on an installed JDK that may not be selected.
 
 `npm run test:e2e` runs the Playwright browser tests (Chromium) against the Auth and Firestore emulators. CI runs them in the `browser_security` job on every pull request to `main` and every push to it; run them locally too before changing auth, budgets, filters or recurring screens, so a failure shows up before the pull request does. They need a git-ignored `web/.env.emulator` with `VITE_FIREBASE_USE_EMULATORS=true`, `VITE_FIREBASE_PROJECT_ID=demo-ausgegeben` and placeholder values for the other `VITE_FIREBASE_*` keys in `.env.example`.
 
