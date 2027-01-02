@@ -33,8 +33,8 @@ import java.text.DateFormat
 import java.util.Date
 
 /**
- * Transactions that were reported as saved offline and then refused by the server
- * (SYNC-001). This device holds the only copy, so an entry leaves the list only when it is
+ * Transactions, edits and deletions that were reported as saved offline and then refused by
+ * the server (SYNC-001). This device holds the only copy, so an entry leaves the list only when it is
  * saved or explicitly discarded.
  */
 @Composable
@@ -66,8 +66,11 @@ fun UnsavedExpensesBanner(
                     val amount = if (privacyMode) "•••••" else CurrencyUtils.formatAmount(content.amount, currencyCode)
                     val date = DateFormat.getDateInstance(DateFormat.MEDIUM, CurrencyUtils.localeForDisplay())
                         .format(Date(content.dateMillis))
+                    val kind = operation.change?.let {
+                        stringResource(if (it.deleted) R.string.unsaved_expense_deleted else R.string.unsaved_expense_edited)
+                    }
                     Text(
-                        text = listOf(amount, date, content.note).filter { it.isNotBlank() }.joinToString(" · "),
+                        text = listOf(kind.orEmpty(), amount, date, content.note).filter { it.isNotBlank() }.joinToString(" · "),
                         modifier = Modifier.padding(top = AppSpacing.sm),
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
@@ -93,8 +96,22 @@ fun UnsavedExpensesBanner(
                 onDiscard(operation)
             },
             confirmLabel = stringResource(R.string.add_discard),
-            title = { Text(stringResource(R.string.unsaved_expense_discard_title)) },
-            text = { AppDialogBodyText(stringResource(R.string.unsaved_expense_discard_body)) },
+            title = {
+                Text(
+                    stringResource(
+                        if (operation.change == null) R.string.unsaved_expense_discard_title
+                        else R.string.unsaved_change_discard_title,
+                    ),
+                )
+            },
+            text = {
+                AppDialogBodyText(
+                    stringResource(
+                        if (operation.change == null) R.string.unsaved_expense_discard_body
+                        else R.string.unsaved_change_discard_body,
+                    ),
+                )
+            },
         )
     }
 }

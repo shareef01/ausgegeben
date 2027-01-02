@@ -18,12 +18,23 @@ import kotlinx.coroutines.CancellationException
  * [content] is the transaction itself, kept until the *server* has it (SYNC-001). The
  * server can refuse a queued write after a restart, when nothing is listening any more;
  * [refused] then marks the only copy left, which stays until the user saves or discards it.
+ *
+ * With a [change], the entry is an edit or a deletion of a stored transaction instead, and
+ * [content] is that transaction as the user last saw it, with its document id.
  */
 data class PendingExpenseOperation(
     val operationId: String,
     val createdAt: Long,
     val content: Expense? = null,
     val refused: Boolean = false,
+    val change: ExpenseChange? = null,
+)
+
+/** What an edit or a deletion did to a stored transaction; a deletion changes no [fields]. */
+data class ExpenseChange(
+    val documentId: String,
+    val deleted: Boolean = false,
+    val fields: Set<String> = emptySet(),
 )
 
 /**
@@ -62,6 +73,27 @@ object PendingExpenseJournal {
         operationId: String,
     ): List<PendingExpenseOperation> = entries.mapNotNull {
         if (it.operationId != operationId) it else it.takeIf { e -> e.content != null }?.copy(refused = true)
+    }
+
+    /**
+     * [operationId], the change [newer], is saved: drop what it replaces from earlier changes
+     * to the same transaction, because the newer values are what the user wants now.
+     */
+    fun supersede(
+        entries: List<PendingExpenseOperation>,
+        operationId: String,
+        newer: ExpenseChange,
+    ): List<PendingExpenseOperation> {
+        val savedAt = entries.find { it.operationId == operationId }?.createdAt ?: Long.MAX_VALUE
+        return entries.mapNotNull { older ->
+            val change = older.change
+            if (change?.documentId != newer.documentId || older.operationId == operationId || older.createdAt > savedAt) {
+                return@mapNotNull older
+            }
+            val fields = change.fields - newer.fields
+            if (newer.deleted || (!change.deleted && fields.isEmpty())) null
+            else older.copy(change = change.copy(fields = fields))
+        }
     }
 
     /**

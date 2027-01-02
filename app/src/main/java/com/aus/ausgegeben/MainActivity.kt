@@ -233,6 +233,7 @@ fun MainApp(
     val deleteFailedMessage = stringResource(R.string.snackbar_transaction_delete_failed)
     val duplicateFailedMessage = stringResource(R.string.snackbar_transaction_duplicate_failed)
     val verifyRequiredMessage = stringResource(R.string.auth_verify_required)
+    val notFoundMessage = stringResource(R.string.snackbar_transaction_not_found)
     val queuedWriteFailedMessage = stringResource(R.string.snackbar_queued_write_failed)
     fun showSnackbar(message: String) {
         scope.launch { snackbarHostState.showSnackbar(message) }
@@ -431,7 +432,7 @@ fun MainApp(
                             modifier = Modifier.padding(horizontal = AppSpacing.md, vertical = AppSpacing.sm),
                         )
                     }
-                    // Saved offline and then refused by the server: totals on every tab miss it.
+                    // Saved offline and then refused by the server: totals on every tab are off.
                     val refusedExpenses by remember(currentUser?.uid) {
                         currentUser?.uid?.let(preferenceManager::refusedExpenses) ?: flowOf(emptyList())
                     }.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -439,7 +440,25 @@ fun MainApp(
                         refusedExpenses,
                         currencyCode = currency,
                         privacyMode = privacyMode,
-                        onRetry = { overlay.openRetryFlow(it, currentUser?.uid) },
+                        onRetry = { operation ->
+                            val change = operation.change
+                            val owner = currentUser?.uid
+                            val content = operation.content
+                            when {
+                                change == null -> overlay.openRetryFlow(operation, owner)
+                                owner == null || content == null -> Unit
+                                change.deleted -> scope.launch {
+                                    repository.deleteRecordExpense(content, owner)
+                                        .mapCatching { preferenceManager.completeExpenseSubmission(operation.operationId) }
+                                        .onFailure { showSnackbar(failureMessage(deleteFailedMessage, it.message)) }
+                                }
+                                else -> scope.launch {
+                                    val stored = runSuspendCatching { repository.storedExpense(change.documentId) }.getOrNull()
+                                    if (stored == null) showSnackbar(notFoundMessage)
+                                    else overlay.openRetryFlow(operation, owner, stored)
+                                }
+                            }
+                        },
                         onDiscard = { operation ->
                             scope.launch {
                                 runSuspendCatching { preferenceManager.completeExpenseSubmission(operation.operationId) }

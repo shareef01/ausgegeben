@@ -173,7 +173,9 @@ the same document.
 devices can change the amount and the note of the same transaction and keep both. If both
 change the same field, the later commit wins. The rules refuse a revision older than the
 stored one, so an offline edit made before the newest change is refused as a whole, even if it
-touches another field. Preferences are merged setting by setting; if two devices changed the
+touches another field. New transactions, edits and deletions that the server refuses are listed
+with a way to repeat or discard them, also when the refusal comes after a restart. A saved edit
+that another device overwrote before this one could check it is listed too. Preferences are merged setting by setting; if two devices changed the
 same one, the newer change wins.
 
 **Verification.** Emulator tests cut the network with a TCP proxy mid-write and check that

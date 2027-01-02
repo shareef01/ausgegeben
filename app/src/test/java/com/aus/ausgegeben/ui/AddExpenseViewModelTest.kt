@@ -7,6 +7,7 @@ import com.aus.ausgegeben.R
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.aus.ausgegeben.data.CategoryActions
 import com.aus.ausgegeben.data.ExpenseActions
+import com.aus.ausgegeben.data.ExpenseChange
 import com.aus.ausgegeben.data.PendingExpenseJournal
 import com.aus.ausgegeben.data.PendingExpenseOperation
 import com.aus.ausgegeben.data.TransactionPreferences
@@ -366,6 +367,37 @@ class AddExpenseViewModelTest {
         assertEquals(refused.operationId, entry.operationId)
         assertFalse(entry.refused)
         assertEquals(expenseCategory.id, entry.content!!.categoryId)
+    }
+
+    @Test
+    fun retryingARefusedEditLaysOnlyItsFieldsOverTheStoredTransaction() = runTest(dispatcher) {
+        fakeExpenses.accountId = "user-a"
+        val edit = refusedLunch().copy(change = ExpenseChange("row", fields = setOf("note")))
+        // Meanwhile the amount and the category changed on another device.
+        val stored = Expense("row", 50.0, 1_700_000_000_000L, expenseCategory.id, "before")
+        val handle = SavedStateHandle()
+        val first = newViewModel(handle)
+        first.bindOwner("user-a")
+        first.loadRefused(edit, listOf(expenseCategory), "user-a", stored)
+        assertEquals("50,00", first.amount.value.replace('.', ','))
+        assertEquals("lunch", first.note.value)
+        assertEquals(expenseCategory, first.selectedCategory.value)
+
+        val restored = newViewModel(SavedStateHandle(handle.keys().associateWith { handle.get<Any>(it) }))
+        restored.bindOwner("user-a")
+        restored.onCategorySelect(expenseCategory)
+        fakeExpenses.updateResult = Result.failure(IllegalStateException("refused again"))
+        restored.saveExpense(TransactionType.EXPENSE, {}, {}, currentUid = "user-a")
+        advanceUntilIdle()
+        assertEquals("a failed retry stays listed", 1, fakePreferences.journal.size)
+
+        fakeExpenses.updateResult = Result.success(Unit)
+        restored.saveExpense(TransactionType.EXPENSE, {}, {}, currentUid = "user-a")
+        advanceUntilIdle()
+        assertEquals(stored.copy(note = "lunch"), fakeExpenses.lastUpdated)
+        assertEquals(stored, fakeExpenses.lastUpdateOriginal)
+        assertTrue("an edit never becomes a new transaction", fakeExpenses.idempotencyKeys.isEmpty())
+        assertTrue(fakePreferences.journal.isEmpty())
     }
 
     @Test

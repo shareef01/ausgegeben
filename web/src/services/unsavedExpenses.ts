@@ -3,12 +3,16 @@ import {
   completeExpenseSubmission,
   listRefusedSubmissions,
   markSubmissionRefused,
+  remainingChange,
+  supersedeExpenseChanges,
+  type ExpenseChange,
   type PreparedExpenseSubmission,
   type RefusedSubmission,
 } from '@/services/expenseSubmissionJournal';
 
 /**
- * Transactions this device reported as saved but the server refused (SYNC-001).
+ * Transactions, edits and deletions this device reported as saved but the server refused
+ * (SYNC-001).
  *
  * The SDK drops a refused write from the local view, so this list is then the only copy.
  * On a trusted device it is backed by the submission journal; otherwise it lives in this
@@ -29,6 +33,20 @@ function change(update: (items: UnsavedExpense[]) => UnsavedExpense[]): void {
   useUnsavedExpensesStore.setState(({ items }) => ({ items: update(items) }));
 }
 
+/** Changes from this tab that wait for an answer; what a later change left of them, or null. */
+const waitingChanges = new Map<string, { uid: string; change: ExpenseChange | null }>();
+
+export function awaitExpenseChange(uid: string, operationId: string, waiting: ExpenseChange): void {
+  waitingChanges.set(operationId, { uid, change: waiting });
+}
+
+/** The server has answered: what is still wanted of the change, or null if it was replaced. */
+export function answeredExpenseChange(operationId: string): ExpenseChange | null {
+  const waiting = waitingChanges.get(operationId);
+  waitingChanges.delete(operationId);
+  return waiting?.change ?? null;
+}
+
 /** Take over what the journal lists for `uid`, keeping entries only this tab knows. */
 export async function refreshUnsavedExpenses(uid: string): Promise<void> {
   let seen: number;
@@ -40,21 +58,35 @@ export async function refreshUnsavedExpenses(uid: string): Promise<void> {
   change((items) => [...items.filter((item) => item.uid !== uid || !item.stored), ...stored]);
 }
 
-/** The server refused a queued transaction while this tab was still open. */
+/** The server refused a queued write while this tab was still open. */
 export async function reportRefusedExpense(
   uid: string,
   prepared: PreparedExpenseSubmission,
   content: RefusedSubmission['content'],
   stored: boolean,
+  changed?: ExpenseChange,
 ): Promise<void> {
   const { operationId } = prepared;
   // Shown before the journal is updated, so a storage failure cannot hide the loss.
   change((items) => [
     ...items.filter((item) => item.operationId !== operationId),
-    { uid, operationId, createdAt: Date.now(), content, stored: stored && prepared.durable },
+    { uid, operationId, createdAt: Date.now(), content, stored: stored && prepared.durable, ...(changed && { change: changed }) },
   ]);
   await markSubmissionRefused(prepared);
   await refreshUnsavedExpenses(uid);
+}
+
+/** A later change to the same transaction is saved, so earlier ones no longer need the user. */
+export async function supersedeUnsavedChanges(uid: string, operationId: string, newer: ExpenseChange): Promise<void> {
+  change((items) => items.flatMap((item) => {
+    if (item.uid !== uid || item.operationId === operationId || !item.change) return [item];
+    const left = remainingChange(item.change, newer);
+    return left ? [{ ...item, change: left }] : [];
+  }));
+  for (const [id, waiting] of waitingChanges) {
+    if (waiting.uid === uid && id !== operationId && waiting.change) waiting.change = remainingChange(waiting.change, newer);
+  }
+  await supersedeExpenseChanges(uid, operationId, newer);
 }
 
 /** The user saved it after all, or discarded it. */

@@ -374,8 +374,11 @@ class FirestoreEmulatorRecoveryTest {
         "http://$FIRESTORE_HOST/v1/projects/$projectId/databases/(default)/documents" +
             "/users/$uid/expenses" + (documentId?.let { "/$it" } ?: "")
 
-    private fun seedExpenseFields(id: String, fields: JSONObject, fieldMask: List<String>? = null) {
-        val name = "projects/$projectId/databases/(default)/documents/users/$uid/expenses/$id"
+    private fun seedExpenseFields(id: String, fields: JSONObject, fieldMask: List<String>? = null) =
+        seedFields("expenses/$id", fields, fieldMask)
+
+    private fun seedFields(path: String, fields: JSONObject, fieldMask: List<String>? = null) {
+        val name = "projects/$projectId/databases/(default)/documents/users/$uid/$path"
         val write = JSONObject().put("update", JSONObject().put("name", name).put("fields", fields))
         if (fieldMask != null) write.put("updateMask", JSONObject().put("fieldPaths", JSONArray(fieldMask)))
         httpOkOrThrow(
@@ -766,6 +769,91 @@ class FirestoreEmulatorRecoveryTest {
             withTimeout(15000) { while (pendingJournalIds().isNotEmpty()) kotlinx.coroutines.delay(50) }
             assertTrue(preferenceManager.refusedExpenses(uid).first().isEmpty())
         }
+    }
+
+    /** How many entries the startup check would ask the server about, left as they are. */
+    private suspend fun waitingChanges(): Int {
+        val asked = mutableSetOf<String>()
+        preferenceManager.findRefusedExpenses(uid, {}) { asked += it.operationId; null }
+        return asked.size
+    }
+
+    /** As above for stored transactions: an edit and a deletion are refused, another edit lands. */
+    @Test
+    fun sync001_changesRefusedAfterRestart_areFoundByTheStartupCheck() = runRecoveryTest {
+        CuttableProxy(FIRESTORE_HOST.substringBefore(':'), FIRESTORE_PORT).use { proxy ->
+            connectThrough(proxy)
+            val (edited, deleted, landed) = listOf("edited", "deleted", "landed").map { note ->
+                val id = repository.insertExpense(expense("SYNC-001 $note"), null).getOrThrow()
+                expense("SYNC-001 $note").copy(id = id)
+            }
+            val edit = ExpenseChange(edited.id, fields = setOf("note"))
+            preferenceManager.beginExpenseChange(uid, edit, edited.copy(note = "new note"))
+            preferenceManager.beginExpenseChange(uid, ExpenseChange(deleted.id, deleted = true), deleted)
+            preferenceManager.beginExpenseChange(
+                uid, ExpenseChange(landed.id, fields = setOf("amount")), landed.copy(amount = 7.25),
+            )
+            val revision = expenseRef(landed.id).get().await().getLong("updatedAt")!!
+            proxy.cut()
+            // Written past the repository, so that no completion listener exists for them.
+            expenseRef(edited.id).update("note", 1)
+            expenseRef(deleted.id).update("deleted", "refused by the rules")
+            expenseRef(landed.id).update(
+                mapOf("amount" to 7.25, "updatedAt" to revision + 1, "writeFence" to expenseWriteFence("")),
+            )
+            buildProductionGraph()
+            drainQueue(proxy)
+
+            repository.findRefusedExpenses()
+
+            val refused = preferenceManager.refusedExpenses(uid).first()
+            assertEquals(setOf(edit, ExpenseChange(deleted.id, deleted = true)), refused.map { it.change }.toSet())
+            assertEquals("new note", refused.single { it.change == edit }.content!!.note)
+            assertEquals("the edit that landed is forgotten", 2, waitingChanges())
+            assertEquals("SYNC-001 edited", checkNotNull(repository.storedExpense(edited.id)).note)
+        }
+    }
+
+    @Test
+    fun sync001_queuedChangesRefusedWhileRunning_areListedAndCanBeRepeated() = runRecoveryTest {
+        val (edited, deleted) = listOf("edited", "deleted").map { note ->
+            val id = repository.insertExpense(expense("SYNC-001 $note"), null).getOrThrow()
+            expense("SYNC-001 $note").copy(id = id)
+        }
+        // The open record list, which keeps both in the cache.
+        val list = db.collection("users").document(uid).collection("expenses").addSnapshotListener { _, _ -> }
+        expenseRef(deleted.id).get(Source.SERVER).await()
+        expenseRef(edited.id).get(Source.SERVER).await()
+        db.disableNetwork().await()
+        repository.updateExpense(edited.copy(note = "first try"), edited).getOrThrow()
+        repository.updateExpense(edited.copy(note = "new note"), edited.copy(note = "first try")).getOrThrow()
+        repository.deleteRecordExpense(deleted, uid).getOrThrow()
+        assertEquals("only the newer value is kept", 2, waitingChanges())
+        assertTrue(preferenceManager.refusedExpenses(uid).first().isEmpty())
+        // Another device finishes a Replace, which outdates the fence of all three.
+        seedFields(
+            "meta/restoreOperation",
+            JSONObject()
+                .put("operationId", JSONObject().put("stringValue", "replace_other_device"))
+                .put("ownerUid", JSONObject().put("stringValue", uid))
+                .put("mode", JSONObject().put("stringValue", "replace"))
+                .put("backupFingerprint", JSONObject().put("stringValue", "f"))
+                .put("phase", JSONObject().put("stringValue", "COMPLETED"))
+                .put("createdAt", JSONObject().put("integerValue", "1"))
+                .put("updatedAt", JSONObject().put("integerValue", "2"))
+                .put("dismissed", JSONObject().put("booleanValue", true)),
+        )
+        db.enableNetwork().await()
+
+        val refused = withTimeout(15000) { preferenceManager.refusedExpenses(uid).first { it.size == 2 } }
+        val edit = refused.single { it.change?.deleted == false }
+        assertEquals("new note", edit.content!!.note)
+        val stored = checkNotNull(repository.storedExpense(edited.id))
+        repository.updateExpense(stored.copy(note = "new note"), stored).getOrThrow()
+        assertEquals("new note", checkNotNull(repository.storedExpense(edited.id)).note)
+        assertEquals("saving it again settles the refused edit", listOf(true),
+            preferenceManager.refusedExpenses(uid).first().map { it.change?.deleted })
+        list.remove()
     }
 
     // ---- INT-4 -------------------------------------------------------------------

@@ -12,7 +12,7 @@ import { usePreferencesStore } from '@/services/preferencesStore';
 import { useToastStore } from '@/services/toastStore';
 import type { UnsavedExpense } from '@/services/unsavedExpenses';
 import { useRecordSessionStore } from '@/services/recordSessionStore';
-import { expenseRepository } from '@/repositories/expenseRepository';
+import { deleteSavedExpense } from '@/services/expenseSubmission';
 import { useRef, useEffect, useLayoutEffect, useCallback, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useCssProps } from '@/utils/cssVars';
 import { dayKey, localDayStartMillis, toDateInputValue, withDateInputValue } from '@/utils/periodUtils';
@@ -24,7 +24,7 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 
 interface AddTransactionViewProps {
   expenseId?: string;
-  /** A transaction the server refused, to be corrected and saved again. */
+  /** What the server refused, to be corrected and saved again; an edit also has `expenseId`. */
   unsaved?: UnsavedExpense;
   suspended?: boolean;
   onClose: () => void;
@@ -233,7 +233,7 @@ export function AddTransactionView({
           message,
           t('actionUndo'),
           () => {
-            void expenseRepository.deleteExpense(savedId).catch(() => {});
+            void deleteSavedExpense(savedId).catch(() => {});
           },
         );
       } else {

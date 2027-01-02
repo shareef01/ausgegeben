@@ -329,7 +329,33 @@ class AppRepository @Inject constructor(
             .let { if (it.metadata.hasPendingWrites()) null else it.exists() }
 
     /**
-     * Look for transactions an earlier process saved offline and the server then refused:
+     * Whether an edit or deletion is in effect on the server; null while a write to that row is
+     * queued here. Compares the values, not the revision: a later change to other fields must
+     * not make a saved edit look refused. A later change to the same field does, and is then
+     * reported as refused or replaced.
+     */
+    private suspend fun isChangeOnServer(u: String, change: ExpenseChange, content: Expense): Boolean? {
+        val row = expDoc(u, change.documentId).get(Source.SERVER).await()
+        if (row.metadata.hasPendingWrites()) return null
+        val live = row.exists() && row.getBoolean("deleted") != true
+        if (change.deleted) return !live
+        val wanted = canonicalExpenseFields(content)
+        return live && change.fields.all { field ->
+            val value = wanted[field]
+            val stored = row.get(field)
+            if (value is Number) (stored as? Number)?.toDouble() == value.toDouble() else stored == value
+        }
+    }
+
+    /** A stored transaction by id, or null when it is gone. */
+    suspend fun storedExpense(id: String): Expense? {
+        val u = uid() ?: return null
+        return expDoc(u, id).get().await().takeIf { it.exists() }?.let(::expenseFromDoc)?.takeIf { !it.deleted }
+    }
+
+    /**
+     * Look for transactions, edits and deletions an earlier process saved offline and the server
+     * then refused:
      * the SDK resends its stored queue without telling anyone what the answer was. Suspends
      * until the queue has drained, so with no connection it waits for one.
      */
@@ -341,10 +367,11 @@ class AppRepository @Inject constructor(
         preferenceManager.findRefusedExpenses(
             u,
             drained = { firestore.waitForPendingWrites().await() },
-        ) { operationId ->
+        ) { entry ->
             suspend fun ask(): Boolean? {
                 check(uid() == u) { "AUTH_ACCOUNT_CHANGED" }
-                return isExpenseOnServer(u, operationId)
+                val change = entry.change ?: return isExpenseOnServer(u, entry.operationId)
+                return isChangeOnServer(u, change, checkNotNull(entry.content))
             }
             val landed = ask()
             if (landed != false) return@findRefusedExpenses landed
@@ -1023,7 +1050,7 @@ class AppRepository @Inject constructor(
 
     private val journalScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    /** Resolve a queued transaction's journal entry when the server answers in this process. */
+    /** Resolve a queued write's journal entry when the server answers in this process. */
     private fun Task<Void>.followQueuedExpense(operationId: String) {
         addOnCompleteListener { answer ->
             journalScope.launch {
@@ -1032,6 +1059,40 @@ class AppRepository @Inject constructor(
                     else preferenceManager.markExpenseRefused(operationId)
                 }.onFailure { e -> Log.w(TAG, "could not update expense submission journal", e) }
             }
+        }
+    }
+
+    /**
+     * Writes an edit or deletion, keeping what it changed until the server has answered: refused
+     * after a restart, it would otherwise be undone with no one left to hear of it. [content] is
+     * the transaction as the user now sees it.
+     */
+    private suspend fun writeExpenseChange(
+        owner: String,
+        change: ExpenseChange,
+        content: Expense,
+        submit: () -> Task<Void>,
+    ) {
+        val operationId = preferenceManager.beginExpenseChange(owner, change, content)
+        try {
+            val write: Task<Void>
+            val acknowledged: Boolean
+            try {
+                write = submitExpenseWrite(owner, submit)
+                acknowledged = write.awaitOrQueue()
+            } catch (cancelled: CancellationException) {
+                throw cancelled // The write may still go out; the next check decides.
+            } catch (e: Exception) {
+                runSuspendCatching { preferenceManager.completeExpenseSubmission(operationId) }
+                throw e
+            }
+            runSuspendCatching {
+                preferenceManager.supersedeExpenseChanges(operationId, change)
+                if (acknowledged) preferenceManager.completeExpenseSubmission(operationId)
+            }.onFailure { e -> Log.w(TAG, "could not update expense submission journal", e) }
+            if (!acknowledged) write.followQueuedExpense(operationId)
+        } finally {
+            preferenceManager.endExpenseSave(operationId)
         }
     }
 
@@ -1191,7 +1252,9 @@ class AppRepository @Inject constructor(
         payload["idempotencyKey"] = FieldValue.delete()
         payload["writeFence"] = expenseWriteFence(expenseRecoveryGeneration(operation))
         try {
-            submitExpenseWrite(u) { expDoc(u, expense.id).update(payload) }.awaitOrQueue()
+            writeExpenseChange(u, ExpenseChange(expense.id, fields = patch.keys.toSet()), expense) {
+                expDoc(u, expense.id).update(payload)
+            }
         } catch (e: FirebaseFirestoreException) {
             if (e.code == FirebaseFirestoreException.Code.NOT_FOUND) {
                 throw IllegalStateException("EXPENSE_NOT_FOUND", e)
@@ -1215,12 +1278,13 @@ class AppRepository @Inject constructor(
         val snapshot = ref.get().await()
         if (!snapshot.exists() || snapshot.getBoolean("deleted") == true) return@runSuspendCatching
         val generation = expenseRecoveryGeneration(operation)
-        submitExpenseWrite(uid) {
+        val content = expenseFromDoc(snapshot) ?: Expense(id, 0.0, 0L, "", "")
+        writeExpenseChange(uid, ExpenseChange(id, deleted = true), content) {
             ref.update(mapOf(
                 "deleted" to true,
                 "deleteFence" to mapOf("generation" to generation, "revision" to snapshot.get("updatedAt")),
             ))
-        }.awaitOrQueue()
+        }
     }
 
     override suspend fun duplicateRecordExpense(expense: Expense, expectedUid: String): Result<Unit> =

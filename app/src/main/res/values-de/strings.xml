@@ -536,12 +536,16 @@
     </plurals>
     <string name="record_pending_sync">Synchronisierung ausstehend</string>
     <plurals name="unsaved_expenses_warning">
-        <item quantity="one">Nicht gespeichert: %1$d offline erfasste Buchung wurde beim Synchronisieren abgelehnt. Versuche es erneut oder verwirf sie.</item>
-        <item quantity="other">Nicht gespeichert: %1$d offline erfasste Buchungen wurden beim Synchronisieren abgelehnt. Versuche es erneut oder verwirf sie.</item>
+        <item quantity="one">Nicht gespeichert: %1$d Offline-Änderung wurde abgelehnt oder durch eine neuere Änderung ersetzt. Versuche es erneut oder verwirf sie.</item>
+        <item quantity="other">Nicht gespeichert: %1$d Offline-Änderungen wurden abgelehnt oder durch eine neuere Änderung ersetzt. Versuche es erneut oder verwirf sie.</item>
     </plurals>
     <string name="unsaved_expense_retry">Erneut versuchen</string>
     <string name="unsaved_expense_discard_title">Diese Buchung verwerfen?</string>
     <string name="unsaved_expense_discard_body">Sie wurde nie in deinem Konto gespeichert und kann nicht wiederhergestellt werden.</string>
+    <string name="unsaved_expense_edited">Bearbeitung</string>
+    <string name="unsaved_expense_deleted">Löschung</string>
+    <string name="unsaved_change_discard_title">Diese Änderung verwerfen?</string>
+    <string name="unsaved_change_discard_body">Die Buchung bleibt so, wie sie in deinem Konto steht.</string>
     <string name="snackbar_queued_write_failed">Eine Offline-Änderung konnte nicht synchronisiert werden und wurde zurückgesetzt.</string>
     <string name="settings_high_contrast">Hoher Kontrast</string>
     <string name="settings_high_contrast_subtitle">Erhöht Text- und Rahmenkontrast auf diesem Gerät</string>

@@ -514,7 +514,8 @@ class PreferenceManager @Inject constructor(
     //
     // A durable multi-entry journal of unresolved submission attempts, backed by a
     // DataStore string-set of sealed "operationId|createdAt[|content]" members. An app version
-    // from before the content field cannot read a member that has one, and keeps it. The behavioral
+    // from before the content field cannot read a member that has one, and keeps it; so does one
+    // from before edits and deletions with their members, whose content is nested. The behavioral
     // policy (append/complete/reconcile decisions) lives in [PendingExpenseJournal],
     // shared verbatim with test fakes so the two cannot drift.
 
@@ -529,18 +530,28 @@ class PreferenceManager @Inject constructor(
         val stored = fields.getOrNull(2) ?: return PendingExpenseOperation(operationId, createdAt)
         return try {
             val json = JSONObject(stored)
+            val change = json.optJSONObject("change")?.let { changed ->
+                val fields = changed.getJSONArray("fields")
+                ExpenseChange(
+                    changed.getString("documentId"),
+                    deleted = changed.getBoolean("deleted"),
+                    fields = (0 until fields.length()).map(fields::getString).toSet(),
+                )
+            }
+            val values = if (change == null) json else json.getJSONObject("content")
             PendingExpenseOperation(
                 operationId,
                 createdAt,
                 content = Expense(
-                    id = "",
-                    amount = json.getDouble("amount"),
-                    dateMillis = json.getLong("dateMillis"),
-                    categoryId = json.getString("categoryId"),
-                    note = json.getString("note"),
-                    transactionType = json.getString("transactionType"),
+                    id = change?.documentId.orEmpty(),
+                    amount = values.getDouble("amount"),
+                    dateMillis = values.getLong("dateMillis"),
+                    categoryId = values.getString("categoryId"),
+                    note = values.getString("note"),
+                    transactionType = values.getString("transactionType"),
                 ),
                 refused = json.optBoolean("refused"),
+                change = change,
             )
         } catch (_: JSONException) {
             null
@@ -548,15 +559,24 @@ class PreferenceManager @Inject constructor(
     }
 
     private fun PendingExpenseOperation.sealJournalEntry(): String {
-        val stored = content?.let {
+        val values = content?.let {
             JSONObject()
                 .put("amount", it.amount)
                 .put("dateMillis", it.dateMillis)
                 .put("categoryId", it.categoryId)
                 .put("note", it.note)
                 .put("transactionType", it.transactionType)
-                .put("refused", refused)
         }
+        val stored = if (change == null) values else JSONObject()
+            .put("content", values)
+            .put(
+                "change",
+                JSONObject()
+                    .put("documentId", change.documentId)
+                    .put("deleted", change.deleted)
+                    .put("fields", JSONArray(change.fields)),
+            )
+        stored?.put("refused", refused)
         return crypto.seal(listOfNotNull(operationId, createdAt, stored).joinToString(ENTRY_FIELD_SEPARATOR.toString()))
     }
 
@@ -712,16 +732,28 @@ class PreferenceManager @Inject constructor(
      */
     override suspend fun beginExpenseSubmission(ownerUid: String?, content: Expense?, operationId: String?): String {
         val id = operationId ?: UUID.randomUUID().toString()
-        savesInProgress += id
-        val now = System.currentTimeMillis()
+        beginJournalEntry(ownerUid, PendingExpenseOperation(id, System.currentTimeMillis(), content))
+        return id
+    }
+
+    /** Persist an edit or deletion of [content] before it is written; returns its operation id. */
+    suspend fun beginExpenseChange(ownerUid: String, change: ExpenseChange, content: Expense): String {
+        val id = UUID.randomUUID().toString()
+        beginJournalEntry(ownerUid, PendingExpenseOperation(id, System.currentTimeMillis(), content, change = change))
+        return id
+    }
+
+    /** The change is saved, if only on this device: earlier ones it replaces need no answer. */
+    suspend fun supersedeExpenseChanges(operationId: String, newer: ExpenseChange) =
+        changePendingExpenses { PendingExpenseJournal.supersede(it, operationId, newer) }
+
+    private suspend fun beginJournalEntry(ownerUid: String?, entry: PendingExpenseOperation) {
+        savesInProgress += entry.operationId
         context.dataStore.edit { preferences ->
             ownerUid?.let { preferences.selectJournalOwner(archivedJournalKey(it)) }
             val entries = preferences.normalizePendingExpenseJournal()
-            preferences.putPendingExpenseEntries(
-                PendingExpenseJournal.append(entries, PendingExpenseOperation(id, now, content)),
-            )
+            preferences.putPendingExpenseEntries(PendingExpenseJournal.append(entries, entry))
         }
-        return id
     }
 
     /**
@@ -751,7 +783,7 @@ class PreferenceManager @Inject constructor(
     suspend fun markExpenseRefused(operationId: String) =
         changePendingExpenses { PendingExpenseJournal.refuse(it, operationId) }
 
-    /** [uid]'s transactions on this device that the server refused, oldest first. */
+    /** [uid]'s transactions and changes on this device that the server refused, oldest first. */
     fun refusedExpenses(uid: String): Flow<List<PendingExpenseOperation>> {
         val owner = archivedJournalKey(uid).name
         return dataFlow().map { preferences ->
@@ -763,8 +795,8 @@ class PreferenceManager @Inject constructor(
     }
 
     /**
-     * Find [uid]'s transactions saved here that the server does not have, and mark them
-     * refused (SYNC-001).
+     * Find [uid]'s transactions and changes saved here that the server does not have, and mark
+     * them refused (SYNC-001).
      *
      * [drained] returns once every write queued so far has been accepted or refused. The
      * order matters: a save not in progress when the set is read has either failed, which
@@ -775,22 +807,23 @@ class PreferenceManager @Inject constructor(
     suspend fun findRefusedExpenses(
         uid: String,
         drained: suspend () -> Unit,
-        onServer: suspend (String) -> Boolean?,
+        onServer: suspend (PendingExpenseOperation) -> Boolean?,
     ) {
         val owner = archivedJournalKey(uid).name
         val snapshot = dataFlow().first()
         if (snapshot.activeJournalOwner() != owner) return
-        val saved = snapshot.pendingExpenseEntries().filter { it.content != null }
+        val saved = snapshot.pendingExpenseEntries().filter { it.content != null }.sortedBy { it.createdAt }
         if (saved.isEmpty()) return
         val active = savesInProgress.toSet()
         drained()
-        saved.map { it.operationId }.filterNot { it in active }.forEach { operationId ->
-            var landed = onServer(operationId)
+        saved.filterNot { it.operationId in active }.forEach { entry ->
+            val operationId = entry.operationId
+            var landed = onServer(entry)
             // Just after start, [drained] can return before the SDK has loaded this user's queue.
             var attempts = 0
             while (landed == null && attempts++ < 5) {
                 drained()
-                landed = onServer(operationId)
+                landed = onServer(entry)
             }
             if (landed == null) return@forEach
             context.dataStore.edit { preferences ->
@@ -852,6 +885,7 @@ class PreferenceManager @Inject constructor(
                 entries
             }
         }
+            .filter { it.change == null } // Not a new document; [findRefusedExpenses] decides.
         if (pending.isEmpty()) return
 
         // The owner can return after the SDK has been offline for longer than the

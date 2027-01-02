@@ -629,6 +629,36 @@ class PreferenceManagerTest {
     }
 
     @Test
+    fun aRefusedEditOrDeletionIsListedWithWhatItChanged() = runTest {
+        val prefs = newManager()
+        prefs.restoreExpenseJournal("owner")
+        val edit = ExpenseChange("row-1", fields = setOf("note", "amount"))
+        val deletion = ExpenseChange("row-2", deleted = true)
+        val ids = listOf(edit, deletion).map { change ->
+            prefs.beginExpenseChange("owner", change, lunch.copy(id = change.documentId)).also(prefs::endExpenseSave)
+        }
+        val landed = prefs.beginExpenseChange("owner", edit.copy(documentId = "row-3"), lunch).also(prefs::endExpenseSave)
+
+        // They are no new documents, so nothing but the values can settle them.
+        prefs.reconcileExpenseJournal("owner") { error("looked for a document called $it") }
+        prefs.findRefusedExpenses("owner", {}) { it.operationId == landed }
+
+        val listed = newManager().refusedExpenses("owner").first()
+        assertEquals(ids.toSet(), listed.map { it.operationId }.toSet())
+        assertEquals(setOf(edit, deletion), listed.map { it.change }.toSet())
+        listed.forEach { assertEquals(lunch.copy(id = it.change!!.documentId), it.content) }
+
+        // Saving the row again, with a newer value for one of the two fields, leaves the other.
+        val again = prefs.beginExpenseChange("owner", ExpenseChange("row-1", fields = setOf("note")), lunch)
+        prefs.supersedeExpenseChanges(again, ExpenseChange("row-1", fields = setOf("note")))
+        prefs.completeExpenseSubmission(again)
+        assertEquals(
+            setOf(edit.copy(fields = setOf("amount")), deletion),
+            prefs.refusedExpenses("owner").first().map { it.change }.toSet(),
+        )
+    }
+
+    @Test
     fun aRefusedTransactionSurvivesSignOutAndIsRemovedWithTheAccount() = runTest {
         val prefs = newManager()
         prefs.restoreExpenseJournal("owner")

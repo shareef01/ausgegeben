@@ -120,7 +120,10 @@ export async function runExclusive<T>(
   }
 }
 
-/** With `unsaved`, the form retries a transaction the server refused instead of a blank one. */
+/**
+ * With `unsaved`, the form retries what the server refused: a new transaction, or together with
+ * `expenseId` an edit, which opens with the refused values over the stored transaction.
+ */
 export function useAddTransactionViewModel(expenseId?: string, unsaved?: UnsavedExpense) {
   const { t } = useTranslation();
   const [form, setForm] = useState<AddTransactionForm>(defaultForm);
@@ -189,23 +192,25 @@ export function useAddTransactionViewModel(expenseId?: string, unsaved?: Unsaved
         const existing = await expenseRepository.getExpenseById(expenseId);
         if (existing) {
           loadedExpense.current = existing;
+          const shown = { ...existing };
+          for (const field of unsaved?.change?.fields ?? []) Object.assign(shown, { [field]: unsaved!.content[field] });
           // Seed the reconciliation ref before the state commit so the effect below
           // does not read this load as a user-initiated type switch and reset the
           // category we just restored.
-          reconciledType.current = existing.transactionType;
+          reconciledType.current = shown.transactionType;
           const selectable = isStoredCategorySelectable(
             cats,
-            existing.transactionType,
-            existing.categoryId,
+            shown.transactionType,
+            shown.categoryId,
           );
           setCategoryUnresolved(!selectable);
           if (!selectable) setError(t('errorChooseCategory'));
           const loadedForm: AddTransactionForm = {
-            amountInput: formatAmountForInput(existing.amount, usePreferencesStore.getState().locale),
-            transactionType: existing.transactionType,
-            categoryId: existing.categoryId,
-            note: existing.note,
-            dateMillis: existing.dateMillis,
+            amountInput: formatAmountForInput(shown.amount, usePreferencesStore.getState().locale),
+            transactionType: shown.transactionType,
+            categoryId: shown.categoryId,
+            note: shown.note,
+            dateMillis: shown.dateMillis,
           };
           setForm(loadedForm);
           setBaseline(loadedForm);

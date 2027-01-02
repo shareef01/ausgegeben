@@ -152,6 +152,7 @@ proven explanation of those earlier moving rules failures.
 | INT-4 | Recreated production wrappers plus a fresh, empty Firestore memory cache recover a pending durable journal entry through the server. |
 | INT-5 | Completing A late preserves pending B, which reconciles independently. |
 | INT-6 | Pending writes defer sign-out. Completed sign-out parks A's journal under A's account and retains SDK storage for recovery. B starts with an empty active journal and cannot read or reconcile A's expense. |
+| SYNC-001 | New transactions, edits and deletions that the rules refuse, while the app runs or after a restart, are listed for the user; those that land are forgotten. |
 | REL-1..REL-6 | Replace/merge restore and rollback over post-backup edits, failed resumes, legacy rows, future-skewed revisions, retry-margin refusals, and authorization refusals preserve journal/snapshot consistency and restore fencing. |
 | REL-11 / REL-11b | Recurring receipt canonical SHA-256 identity, malformed-document quarantine, and concurrent idempotent materialization. |
 

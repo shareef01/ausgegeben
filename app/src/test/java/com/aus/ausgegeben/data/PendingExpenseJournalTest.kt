@@ -119,4 +119,28 @@ class PendingExpenseJournalTest {
         val entries = PendingExpenseJournal.append(listOf(PendingExpenseOperation("a", 0L)), PendingExpenseOperation("a", 5L, content))
         assertEquals(listOf(PendingExpenseOperation("a", 5L, content)), entries)
     }
+
+    @Test
+    fun aLaterChangeReplacesOnlyEarlierOnesToTheSameFieldsOfTheSameTransaction() {
+        fun change(id: String, at: Long, document: String, vararg fields: String) = PendingExpenseOperation(
+            id, at, change = ExpenseChange(document, deleted = fields.isEmpty(), fields = fields.toSet()),
+        )
+        val both = change("both", 1, "row", "note", "amount")
+        val note = change("note", 2, "row", "note")
+        val other = change("other", 3, "other-row", "note")
+        val newTransaction = PendingExpenseOperation("new", 3)
+        val saved = change("saved", 4, "row", "note")
+        val later = change("later", 5, "row", "note")
+        val entries = listOf(both, note, other, newTransaction, saved, later)
+
+        assertEquals(
+            listOf(change("both", 1, "row", "amount"), other, newTransaction, saved, later),
+            PendingExpenseJournal.supersede(entries, "saved", saved.change!!),
+        )
+        val deletion = change("saved", 4, "row")
+        assertEquals(
+            listOf(other, newTransaction, deletion, later),
+            PendingExpenseJournal.supersede(listOf(both, note, other, newTransaction, deletion, later), "saved", deletion.change!!),
+        )
+    }
 }

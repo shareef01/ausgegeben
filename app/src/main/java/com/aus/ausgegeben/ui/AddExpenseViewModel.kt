@@ -119,7 +119,7 @@ class AddExpenseViewModel @Inject constructor(
     private data class DraftSubmission(val id: String, val form: TransactionDraftSnapshot)
     private var submission: DraftSubmission? = null
     /**
-     * Set while the form retries a transaction the server refused. Saving keeps this
+     * Set while the form retries what the server refused. Saving a new transaction keeps this
      * identity even after a correction, so it can never be recorded twice, and the journal
      * entry stays listed until the attempt has an outcome.
      */
@@ -271,10 +271,28 @@ class AddExpenseViewModel @Inject constructor(
         }
     }
 
-    /** Open a transaction the server refused, to be corrected and saved again (SYNC-001). */
-    fun loadRefused(operation: PendingExpenseOperation, categories: List<Category>, ownerUid: String?) {
-        val content = operation.content ?: return
+    /**
+     * Open what the server refused, to be corrected and saved again (SYNC-001). An edit needs
+     * the transaction as [stored] now: only the refused fields are laid over it.
+     */
+    fun loadRefused(
+        operation: PendingExpenseOperation,
+        categories: List<Category>,
+        ownerUid: String?,
+        stored: Expense? = null,
+    ) {
+        val refused = operation.content ?: return
+        val fields = operation.change?.fields.orEmpty()
+        val content = if (stored == null) refused else stored.copy(
+            amount = if ("amount" in fields) refused.amount else stored.amount,
+            dateMillis = if ("dateMillis" in fields) refused.dateMillis else stored.dateMillis,
+            categoryId = if ("categoryId" in fields) refused.categoryId else stored.categoryId,
+            note = if ("note" in fields) refused.note else stored.note,
+            transactionType = if ("transactionType" in fields) refused.transactionType else stored.transactionType,
+        )
         resetForm()
+        _editingExpenseId.value = stored?.id
+        editingOriginal = stored
         val type = TransactionType.fromKey(content.transactionType)
         retryOperationId = operation.operationId
         _editingOwnerUid.value = ownerUid
@@ -355,6 +373,11 @@ class AddExpenseViewModel @Inject constructor(
                         val result = expenseActions.updateExpenseForAccount(expense, original, owner)
                         excludeIdForBudget = editingId
                         saveError = result.exceptionOrNull()
+                        val retried = retryOperationId
+                        if (saveError == null && retried != null) {
+                            runSuspendCatching { preferenceManager.completeExpenseSubmission(retried) }
+                                .onFailure { e -> Log.w(TAG, "could not update expense submission journal", e) }
+                        }
                     } else {
                         // Only the unchanged, restored draft may retry this operation. A new
                         // draft still receives a fresh ID even when all of its values are identical.
@@ -574,7 +597,7 @@ class AddExpenseViewModel @Inject constructor(
 
         pendingRestoredCategoryId = restoredCategoryId
         retryOperationId = savedStateHandle.get<String>(KEY_RETRY)
-            ?.takeIf { it.isNotBlank() && it.length <= 64 && draftOwnerUid != null && !isEditing }
+            ?.takeIf { it.isNotBlank() && it.length <= 64 && draftOwnerUid != null }
         submission = savedStateHandle.get<String>(KEY_SUBMISSION)
             ?.takeIf { it.isNotBlank() && it.length <= 64 && draftOwnerUid != null && !isEditing }
             ?.let { DraftSubmission(it, currentSnapshot(_draftType.value)) }

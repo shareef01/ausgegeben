@@ -15,7 +15,9 @@ import { categoryWritePayload, expenseUpdatePatch, expenseWritePayload } from '@
 import { expenseDocumentId } from '@/utils/idempotency';
 import { fromMinorUnits, toMinorUnits } from '@/utils/money';
 import { KeyedSingleFlight } from '@/utils/keyedSingleFlight';
-import { reconcilePendingExpenseSubmissions } from '@/services/expenseSubmissionJournal';
+import {
+  reconcilePendingExpenseSubmissions, type ExpenseChange, type SubmissionContent,
+} from '@/services/expenseSubmissionJournal';
 import { allTimeHistoryStore, type HistoryStatus } from '@/services/allTimeHistoryStore';
 import { trackInFlightWrite, trackQueuedWrite } from '@/services/queuedWrites';
 import { expenseRecoveryGeneration, expenseWriteFence } from '@/services/restoreOperation';
@@ -402,6 +404,25 @@ async function settleOrQueue(path: string, ack: Promise<void>, graceMs = isKnown
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** The fields of a row to show again should its change be refused; an old row may lack some. */
+function submissionContent(row: DocumentData): SubmissionContent {
+  return {
+    amount: Number(row.amount) || 0,
+    dateMillis: Number(row.dateMillis) || 0,
+    categoryId: String(row.categoryId ?? ''),
+    note: String(row.note ?? ''),
+    transactionType: row.transactionType === 'income' ? 'income' : 'expense',
+  };
+}
+
+/** Lets the caller of an edit or deletion keep it until the server has answered. */
+export interface ExpenseChangeTracker {
+  /** Runs before the write; not called when there is nothing to write. */
+  begin: (uid: string, change: ExpenseChange, content: SubmissionContent) => Promise<void>;
+  /** The write returned before the server's answer, which `ack` will carry. */
+  queued: (ack: Promise<void>) => void;
 }
 
 async function deleteCategoryInto(userId: string, id: string, targetId?: string, keepBudget = false): Promise<void> {
@@ -855,6 +876,21 @@ export const expenseRepository = {
     if (snap.metadata.hasPendingWrites) return 'pending';
     return snap.exists() ? 'stored' : 'absent';
   },
+  /**
+   * Whether an edit or deletion is in effect on the server. Compares the values, not the
+   * revision: a later change to other fields must not make a saved edit look refused. A later
+   * change to the same field does, and is then reported as refused or replaced.
+   */
+  async expenseChangeServerState(
+    userId: string, change: ExpenseChange & { content: SubmissionContent },
+  ): Promise<ExpenseServerState> {
+    const snap = await getDocFromServer(expDoc(userId, change.expenseId));
+    if (snap.metadata.hasPendingWrites) return 'pending';
+    const row = snap.data();
+    const live = row !== undefined && row.deleted !== true;
+    if (change.deleted) return live ? 'absent' : 'stored';
+    return live && change.fields.every((field) => row[field] === change.content[field]) ? 'stored' : 'absent';
+  },
   /** The operation's document id if the server is known to hold it. */
   async expenseExistsForOperation(userId: string, operationId: string): Promise<string | null> {
     const state = await expenseRepository.expenseServerState(userId, operationId);
@@ -1052,7 +1088,7 @@ export const expenseRepository = {
    * [original] is the transaction as the editor loaded it. With it, only the fields the
    * user changed are written (AUS-104, see expenseUpdatePatch); without it, the whole row.
    */
-  async updateExpense(expense: Expense, original?: Expense): Promise<void> {
+  async updateExpense(expense: Expense, original?: Expense, tracker?: ExpenseChangeTracker): Promise<void> {
     const userId = uid();
     if (!userId) throw new Error('Not signed in');
     if (!expense.id) throw new Error('EXPENSE_NOT_FOUND');
@@ -1067,17 +1103,23 @@ export const expenseRepository = {
     }
     const existingData = existing.data() as Record<string, unknown>;
     const existingUpdatedAt = typeof existingData?.updatedAt === 'number' ? existingData.updatedAt : 0;
+    const edited = expenseWritePayload(expense);
     const patch = expenseUpdatePatch(
-      expenseWritePayload(expense),
+      edited,
       original ? expenseWritePayload(original) : null,
       existingData,
     );
     // Nothing changed: no write, so no new revision and the row keeps its key.
     if (Object.keys(patch).length === 0) return;
+    await tracker?.begin(
+      userId,
+      { expenseId: expense.id, deleted: false, fields: Object.keys(patch) as ExpenseChange['fields'] },
+      submissionContent(edited),
+    );
     if (uid() !== userId) throw new Error('AUTH_ACCOUNT_CHANGED');
     const ref = expDoc(userId, expense.id);
     try {
-      await settleOrQueue(ref.path, updateDoc(
+      const ack = updateDoc(
         ref,
         {
           ...patch,
@@ -1085,7 +1127,8 @@ export const expenseRepository = {
           idempotencyKey: deleteField(),
           writeFence: expenseWriteFence(expenseRecoveryGeneration(operation)),
         } as Record<string, any>,
-      ));
+      );
+      if (await settleOrQueue(ref.path, ack) === 'queued') tracker?.queued(ack);
     } catch (err: any) {
       if (err?.code === 'not-found' || err?.message?.includes('not-found') || err?.message?.includes('No document to update')) {
         throw new Error('EXPENSE_NOT_FOUND');
@@ -1095,7 +1138,7 @@ export const expenseRepository = {
     emitDataChanged();
   },
 
-  async deleteExpense(id: string, expectedUid?: string): Promise<Expense | null> {
+  async deleteExpense(id: string, expectedUid?: string, tracker?: ExpenseChangeTracker): Promise<Expense | null> {
     const userId = uid(); if (!userId) return null;
     if (expectedUid != null && userId !== expectedUid) throw new Error('AUTH_ACCOUNT_CHANGED');
     requireVerifiedEmail();
@@ -1105,14 +1148,16 @@ export const expenseRepository = {
     const snapshot = await (isKnownOffline() ? getDocFromCache(ref) : getDoc(ref));
     const expense = snapshot.data();
     if (!expense || expense.deleted === true) return null;
+    await tracker?.begin(userId, { expenseId: id, deleted: true, fields: [] }, submissionContent(expense));
     if (uid() !== userId) throw new Error('AUTH_ACCOUNT_CHANGED');
-    await settleOrQueue(ref.path, updateDoc(ref, {
+    const ack = updateDoc(ref, {
       deleted: true,
       deleteFence: {
         generation: expenseRecoveryGeneration(operation),
         revision: expense.updatedAt ?? null,
       },
-    }));
+    });
+    if (await settleOrQueue(ref.path, ack) === 'queued') tracker?.queued(ack);
     emitDataChanged();
     return { ...expense, id } as Expense;
   },
