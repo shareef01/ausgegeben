@@ -51,6 +51,8 @@ TESTS = (
     "sync001_queuedCreateRefusedAfterRestart_isFoundByTheStartupCheck",
     "sync001_startupReconciliationKeepsARowThatIsStillQueued",
     "sync001_queuedCreateThatLands_clearsItsEntry_andADuplicateIsJournaledToo",
+    "sync001_changesRefusedAfterRestart_areFoundByTheStartupCheck",
+    "sync001_queuedChangesRefusedWhileRunning_areListedAndCanBeRepeated",
     "fin001_replaceWithAnOlderBackupRecordsLaterRecurringChargesAgain",
     "sync002_anUnusableCategoryIsReportedAndOtherTemplatesAreCharged",
     "fin002_mergeKeepsCurrencyAndBudgetOfAnAccountInUse",

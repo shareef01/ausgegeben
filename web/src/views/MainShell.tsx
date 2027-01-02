@@ -462,7 +462,8 @@ export function MainShell({ storageNotices }: { storageNotices?: ReactNode }) {
           }
         >
           <AddTransactionView
-            expenseId={txnOverlay.type === 'edit' ? txnOverlay.expenseId : undefined}
+            expenseId={txnOverlay.type === 'edit' ? txnOverlay.expenseId
+              : txnOverlay.type === 'retry' ? txnOverlay.unsaved.change?.expenseId : undefined}
             unsaved={txnOverlay.type === 'retry' ? txnOverlay.unsaved : undefined}
             suspended={categoriesOpen}
             onClose={() => setTxnOverlay(null)}

@@ -55,8 +55,9 @@ class AppOverlayState(
         overlayStack.add(Route.AddTransaction)
     }
 
-    fun openRetryFlow(operation: PendingExpenseOperation, ownerUid: String?) {
-        addViewModel.loadRefused(operation, expenseViewModel.uiState.value.data.categories, ownerUid)
+    /** [stored] is the transaction a refused edit belongs to, as it is now. */
+    fun openRetryFlow(operation: PendingExpenseOperation, ownerUid: String?, stored: Expense? = null) {
+        addViewModel.loadRefused(operation, expenseViewModel.uiState.value.data.categories, ownerUid, stored)
         overlayStack.clear()
         overlayStack.add(Route.AddTransaction)
     }

@@ -7,7 +7,7 @@ import { useToastStore } from '@/services/toastStore';
 import { getLocale, useTranslation, type Locale } from '@/i18n';
 import { thisMonthRange, analyticsDateRangeMillis } from '@/utils/periodUtils';
 import { computeDayTotals, rowsCountedToDate, startOfTomorrowMillis, topExpenseCategoryName } from '@/utils/analytics';
-import { writeExpense } from '@/services/expenseSubmission';
+import { deleteSavedExpense, writeExpense } from '@/services/expenseSubmission';
 import { duplicateExpensePayload } from '@/utils/duplicateExpense';
 
 import { fromMinorUnits, toMinorUnits } from '@/utils/money';
@@ -475,7 +475,7 @@ export function useRecordViewModel(active = true) {
       },
       () => {
         if (useAuthStore.getState().user?.uid !== deletingUid) return;
-        void expenseRepository.deleteExpense(id, deletingUid).then((deleted) => {
+        void deleteSavedExpense(id, deletingUid).then((deleted) => {
           if (useAuthStore.getState().user?.uid !== deletingUid) return;
           setSoftDeletedIds((prev) => {
             const next = new Set(prev);

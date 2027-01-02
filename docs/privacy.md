@@ -18,9 +18,9 @@ Insights work inside the clients. Ausgegeben has no advertising or usage analyti
   in IndexedDB. An account-specific All Time cache also keeps loaded rows and scan checkpoints.
   Both can help offline. A different signed-in account gets its own view and must choose
   Trusted Device for itself. The submission journal also keeps the amount, date, category,
-  note and type of a new transaction until the server confirms it. If the server refuses it,
-  the entry stays until you save it again, discard it or delete the account, even if you turn
-  Trusted Device off. Signing out is refused while such a transaction is listed. If the
+  note and type of a new, edited or deleted transaction until the server confirms the change.
+  If the server refuses it, the entry stays until you save it again, discard it or delete the
+  account, even if you turn Trusted Device off. Signing out is refused while one is listed. If the
   session ends another way, the entry stays in this browser profile for its owner.
 - Turning Trusted Device off starts removal of derived All Time history. A previously
   trusted, open tab may still use the durable Firestore queue until it reconnects, flushes
@@ -43,8 +43,8 @@ Insights work inside the clients. Ausgegeben has no advertising or usage analyti
 
 Android uses Firebase Auth persistence and a durable Firestore cache for offline work. Local
 storage can retain view and settings state, unfinished forms, pending submissions, and parts
-of previously loaded history. A pending submission holds the new transaction's amount, date,
-category, note and type until the server confirms it. If the server refuses it, the entry
+of previously loaded history. A pending submission holds the amount, date, category, note and
+type of a new, edited or deleted transaction until the server confirms the change. If the server refuses it, the entry
 stays until you save it again, discard it or delete the account. It is encrypted like the
 settings below. Switching accounts scopes the app's
 queries and state to the active account. SDK files and unresolved submission metadata can

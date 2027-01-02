@@ -1,20 +1,25 @@
 import { waitForPendingWrites } from 'firebase/firestore';
 import type { Expense } from '@/models/types';
-import { expenseRepository } from '@/repositories/expenseRepository';
+import { expenseRepository, type ExpenseChangeTracker } from '@/repositories/expenseRepository';
 import { getFirebaseFirestore, isFirestoreCachePersistent } from '@/services/firebase';
 import {
+  beginExpenseChange,
   beginExpenseSubmission,
   completeExpenseSubmission,
   dropSubmissionContent,
   findRefusedExpenseSubmissions,
   whileSavingExpense,
+  type ExpenseChange,
   type PreparedExpenseSubmission,
   type SubmissionContent,
 } from '@/services/expenseSubmissionJournal';
 import {
+  answeredExpenseChange,
+  awaitExpenseChange,
   refreshUnsavedExpenses,
   reportRefusedExpense,
   resolveUnsavedExpense,
+  supersedeUnsavedChanges,
   type UnsavedExpense,
 } from '@/services/unsavedExpenses';
 
@@ -22,7 +27,8 @@ const CONFIRM_ABSENT_MS = 2_000;
 
 /**
  * Writes one expense: a new document (minting a fresh operation id), an update to
- * `expenseId`, or another attempt at an `unsaved` one the server refused. Separate from the
+ * `expenseId`, or another attempt at an `unsaved` one the server refused (with `expenseId`
+ * when that was an edit). Separate from the
  * React-only concerns (`saving`/`error` state, i18n) of the hook, so tests exercise the
  * exact write path `save()` uses, including against a real Firestore emulator.
  */
@@ -37,7 +43,10 @@ export async function writeExpense(params: {
   const { uid, expenseId, payload, original, unsaved } = params;
   if (!uid) throw new Error('Not signed in');
   if (expenseId) {
-    await expenseRepository.updateExpense({ ...payload, id: expenseId }, original);
+    await followChange((tracker) => (
+      expenseRepository.updateExpense({ ...payload, id: expenseId }, original, tracker)
+    ));
+    if (unsaved) await resolveUnsavedExpense(unsaved).catch(warnJournal);
     return expenseId;
   }
   // A fresh operation id per explicit Save tap — never derived from the field
@@ -88,6 +97,61 @@ export async function writeExpense(params: {
   });
 }
 
+/** Deletes one expense, and keeps the deletion until the server has answered. */
+export function deleteSavedExpense(id: string, expectedUid?: string): Promise<Expense | null> {
+  return followChange((tracker) => expenseRepository.deleteExpense(id, expectedUid, tracker));
+}
+
+/**
+ * Runs an edit or deletion, keeping what it changed until the server has answered: refused
+ * after a restart, it would otherwise be undone with no one left to hear of it.
+ */
+async function followChange<T>(write: (tracker: ExpenseChangeTracker) => Promise<T>): Promise<T> {
+  const operationId = crypto.randomUUID();
+  // Without Trusted Device no financial data may reach the disk (docs/privacy.md).
+  const stored = isFirestoreCachePersistent();
+  return whileSavingExpense(operationId, async () => {
+    let begun: { uid: string; change: ExpenseChange; content: SubmissionContent } | undefined;
+    let prepared: PreparedExpenseSubmission = { operationId, durable: false };
+    let ack: Promise<void> | undefined;
+    let result: T;
+    try {
+      result = await write({
+        begin: async (uid, change, content) => {
+          begun = { uid, change, content };
+          if (stored) prepared = await beginExpenseChange(uid, operationId, change, content);
+        },
+        queued: (pending) => { ack = pending; },
+      });
+    } catch (error) {
+      await completeExpenseSubmission(prepared).catch(warnJournal);
+      throw error;
+    }
+    if (!begun) return result; // Nothing to write.
+    const { uid, change, content } = begun;
+    if (ack) {
+      awaitExpenseChange(uid, operationId, change);
+      ack.then(
+        () => {
+          answeredExpenseChange(operationId);
+          return completeExpenseSubmission(prepared);
+        },
+        async () => {
+          const wanted = answeredExpenseChange(operationId);
+          if (wanted) await reportRefusedExpense(uid, prepared, content, stored, wanted);
+        },
+      ).catch(warnJournal);
+    }
+    try {
+      await supersedeUnsavedChanges(uid, operationId, change);
+      if (!ack) await completeExpenseSubmission(prepared);
+    } catch (journalError) {
+      warnJournal(journalError); // The write itself is done.
+    }
+    return result;
+  });
+}
+
 function followQueuedExpense(
   uid: string,
   prepared: PreparedExpenseSubmission,
@@ -106,7 +170,7 @@ function warnJournal(error: unknown): void {
 }
 
 /**
- * Show `uid`'s refused transactions, and look for ones an earlier page load left behind:
+ * Show `uid`'s refused transactions and changes, and look for ones an earlier page load left behind:
  * the SDK resends its stored queue without telling anyone what the server answered.
  * Returns a function that stops watching.
  */
@@ -124,10 +188,12 @@ export function watchUnsavedExpenses(uid: string): () => void {
       await findRefusedExpenseSubmissions(
         uid,
         () => waitForPendingWrites(db),
-        async (operationId) => {
+        async (operationId, change) => {
           const ask = () => {
             if (stopped) throw new Error('AUTH_ACCOUNT_CHANGED');
-            return expenseRepository.expenseServerState(uid, operationId);
+            return change
+              ? expenseRepository.expenseChangeServerState(uid, change)
+              : expenseRepository.expenseServerState(uid, operationId);
           };
           const state = await ask();
           if (state !== 'absent') return state;
