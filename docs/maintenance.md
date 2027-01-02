@@ -165,7 +165,7 @@ Do not deploy Firestore rules without their indexes. The local emulator serves u
 
 ## Development and test environment
 
-- Android and Firebase emulator work requires a working JDK 21 locally. On Windows, Android Studio's bundled JBR may be broken even when its path exists; confirm with `java -version`. A known working alternative is Microsoft JDK 21.
+- Gradle runs on JDK 21 (`gradle/gradle-daemon-jvm.properties`), whatever `JAVA_HOME` says. The Firebase emulators need JDK 25 from `firebase-tools` 16 on, and use the `java` on `PATH`. The Android recovery suite needs both installed, with 25 on `PATH`. On Windows, Android Studio's bundled JBR may be broken even when its path exists; confirm with `java -version`. Known working alternatives are the Microsoft JDKs.
 - If Gradle or the Firestore emulator reports `Unable to establish loopback connection`, use a short writable directory for both `java.io.tmpdir` and `jdk.net.unixdomain.tmpdir` through `JAVA_TOOL_OPTIONS`.
 - Git Bash rewrites Android device paths unless `MSYS_NO_PATHCONV=1` is set. Do not pipe binary `adb exec-out` output through PowerShell redirection; capture on-device and pull it, or use the Node screenshot script.
 - The Firestore emulator REST API returns 403 without `Authorization: Bearer owner`. A parsed response with no `documents` after that error is not an empty database.

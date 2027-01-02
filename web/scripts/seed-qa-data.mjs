@@ -2,7 +2,7 @@
  * Seeds the local emulators with the design-QA datasets, so layout and number
  * formatting can be checked against more than the tidy README demo account.
  *
- * Requires the emulators (JDK 21+):
+ * Requires the emulators (JDK 25+):
  *   npx firebase emulators:start --only auth,firestore --project demo-ausgegeben
  * Then:
  *   node scripts/seed-qa-data.mjs

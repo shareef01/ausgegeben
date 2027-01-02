@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Requires Python 3.10+, Node, npm ci --prefix web, JDK 21+, and the Android SDK.
+# Requires Python 3.10+, Node, npm ci --prefix web, JDK 21 (Gradle), JDK 25+ on PATH (emulators), and the Android SDK.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 case "$(uname -s)" in
